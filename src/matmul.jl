@@ -92,7 +92,7 @@ function _spmatspmat_dense!(C, A, B, α, β)
     rvA, nzA = getrowval(A), getnzval(A)
     rvB, nzB = getrowval(B), getnzval(B)
     isone(β) || LinearAlgebra._rmul_or_fill!(C, β)
-    if α isa Bool && !α
+    if _iszero(α)
         return
     end
     C = _fix_size(C, mC, nC)
@@ -180,7 +180,9 @@ end
 
 # As for a dense product: the kernels read the dense operand while they write `C`. Its
 # wrappers are stripped first, so that views of one array are compared by their indices.
-# A `false` `α` leaves the operand unread.
+# A `false` `α` leaves the operand unread. In the kernels below, which add `A*B*α` to
+# `C*β`, any zero `α` adds nothing, as for dense factors, so that a NaN in the factors does
+# not reach `C`.
 _densestorage(B::MatrixWrappers) = _densestorage(parent(B))
 _densestorage(B) = B
 @inline function _checknoalias(C, B, α)
@@ -202,7 +204,7 @@ function _spmatmul!(C, A, B, α, β)
     nzv = getnzval(A)
     rv = getrowval(A)
     isone(β) || LinearAlgebra._rmul_or_fill!(C, β)
-    if α isa Bool && !α
+    if _iszero(α)
         return
     end
     B = _fix_size(B, mB, nB)
@@ -226,7 +228,7 @@ function _At_or_Ac_mul_B!(tfun::Function, C, A, B, α, β)
     nzv = getnzval(A)
     rv = getrowval(A)
     isone(β) || LinearAlgebra._rmul_or_fill!(C, β)
-    if α isa Bool && !α
+    if _iszero(α)
         return
     end
     C0 = zero(eltype(C)) # Pre-allocate for BigFloat/BigInt etc
@@ -271,7 +273,7 @@ function _A_mul_Bt_or_Bc!(tfun::F, C::StridedMatrix, A::AbstractMatrix, B::Spars
     rv = getrowval(B)
     nzv = getnzval(B)
     isone(β) || LinearAlgebra._rmul_or_fill!(C, β)
-    if α isa Bool && !α
+    if _iszero(α)
         return
     end
     C = _fix_size(C, mC, nC)
@@ -295,7 +297,7 @@ function _A_mul_Bt_or_Bc!(tfun::F, C::StridedMatrix, A::AdjOrTrans, B::SparseMat
     rv = getrowval(B)
     nzv = getnzval(B)
     isone(β) || LinearAlgebra._rmul_or_fill!(C, β)
-    if α isa Bool && !α
+    if _iszero(α)
         return
     end
     C = _fix_size(C, mC, nC)
@@ -326,7 +328,7 @@ function _A_mul_Bt_or_Bc!(::typeof(identity), C::StridedMatrix, A::AdjOrTrans, B
     rv = getrowval(B)
     nzv = getnzval(B)
     isone(β) || LinearAlgebra._rmul_or_fill!(C, β)
-    if α isa Bool && !α
+    if _iszero(α)
         return
     end
     C = _fix_size(C, mC, nC)
@@ -758,7 +760,7 @@ function _symherm_mul!(rangefun::R, diagop::D, odiagop::O, C::StridedVecOrMat, A
     rv = getrowval(A)
     nzv = getnzval(A)
     isone(β) || LinearAlgebra._rmul_or_fill!(C, β)
-    if α isa Bool && !α
+    if _iszero(α)
         return
     end
     z = zero(eltype(C))
@@ -789,7 +791,7 @@ function _A_mul_symherm!(rangefun::Function, diagop::Function, odiagop::Function
     rv = getrowval(A)
     nzv = getnzval(A)
     isone(β) || LinearAlgebra._rmul_or_fill!(C, β)
-    if α isa Bool && !α
+    if _iszero(α)
         return
     end
     C = _fix_size(C, mC, nC)
