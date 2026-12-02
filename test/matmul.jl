@@ -854,19 +854,28 @@ end
 end
 
 @static if COMPREHENSIVE
-@testset "an operand that shares memory with the destination throws" begin
+@testset "an operand that shares memory with the destination" begin
     S = sparse([1.0 2 0; 0 3 4; 5 0 6])
     D = [1.0 2 3; 4 5 6; 7 8 10]
     # one aliased call for each kernel that reads a dense operand, one through a wrapper, and
     # one with a `false` `alpha`, which leaves the operand unread
     for f in (C -> mul!(C, S, C), C -> mul!(C, S', C), C -> mul!(C, C, S), C -> mul!(C, C', S),
               C -> mul!(C, transpose(C), transpose(S)), C -> mul!(C, Symmetric(S), C),
-              C -> mul!(C, C, Symmetric(S)), C -> mul!(C, UpperTriangular(S), C'),
-              C -> mul!(C, Symmetric(C), UpperTriangular(S)), C -> mul!(C, S, UpperTriangular(C)),
-              C -> mul!(C, S, C, false, 2.0))
+              C -> mul!(C, C, Symmetric(S)), C -> mul!(C, UpperTriangular(S), C', 2.0, false),
+              C -> mul!(C, S, UpperTriangular(C)), C -> mul!(C, S, C, false, 2.0))
         C = copy(D)
         @test_throws ArgumentError f(C)
         @test C == D
+    end
+    # as for dense, a triangle of a sparse matrix is applied in place, as `lmul!` and `rmul!`
+    # apply it, so the other factor may share memory with the destination: copied into it,
+    # or a triangle of the destination itself
+    for (f, P) in ((C -> mul!(C, UpperTriangular(S), C'), UpperTriangular(Matrix(S)) * D'),
+                   (C -> mul!(C, Symmetric(C), UpperTriangular(S)), Symmetric(D) * UpperTriangular(Matrix(S))),
+                   (C -> mul!(C, LowerTriangular(S), UpperTriangular(C)), LowerTriangular(Matrix(S)) * UpperTriangular(D)))
+        C = copy(D)
+        @test f(C) === C
+        @test C == P
     end
     # views of one array that do not overlap are distinct operands
     X = [D D]
