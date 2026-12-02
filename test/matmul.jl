@@ -877,6 +877,11 @@ end
         @test f(C) === C
         @test C == P
     end
+    # a triangle of the destination gives the signed zeros that a copy of it gives
+    Sz = sparse([-1.0 2 0; 0 -3 4; 5 0 -6]); Dz = [-0.0 2 3; 0.0 -0.0 6; 7 8 0.0]
+    C = copy(Dz)
+    @test isequal(mul!(C, UpperTriangular(Sz), LowerTriangular(C)),
+                  mul!(similar(Dz), UpperTriangular(Sz), LowerTriangular(copy(Dz))))
     # views of one array that do not overlap are distinct operands
     X = [D D]
     @test mul!(view(X, :, 1:3), S, UpperTriangular(view(X, :, 4:6))) == S * UpperTriangular(D)

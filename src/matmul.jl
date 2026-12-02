@@ -170,13 +170,12 @@ mul!(C::StridedVecOrMat, tA, A::SparseMatrixCSCOrSubArray, B::AbstractVector, al
     _sp_dense_mul_dispatch!(C, tA, 'N', _compressed(A), B, alpha, beta)
 
 function LinearAlgebra._mul!(C::StridedMatrix, A::QuasiSparseMatrix, B::AbstractTriangular, alpha::Number, beta::Number)
-    # LinearAlgebra's `mul!` passes a triangle of `C` itself as `B` only when it applies a
-    # triangular `A` in place, as `lmul!` does (`alpha == 1`, `beta == 0`). The kernels below
-    # scale `C` before they read `B`, so the triangular kernel takes that case, with `C` as `B`.
-    A isa UpperOrLowerTriangular && LinearAlgebra.deepmightalias(C, B) &&
-        return lmul!(A, copyto!(C, B))
+    # The kernels scale `C` before they read `B`, which LinearAlgebra's `mul!` passes as a
+    # triangle of `C` itself when `A` is a triangle, `alpha == 1` and `beta == 0`. A copy of
+    # `B` keeps that call on the same kernel, and so the same result, as any other.
+    B′ = LinearAlgebra.deepmightalias(C, B) ? copy(B) : B
     tA, P = _trimul_factor(A)
-    return _sp_dense_mul_dispatch!(C, tA, LinearAlgebra.wrapper_char(B), P, B, alpha, beta)
+    return _sp_dense_mul_dispatch!(C, tA, LinearAlgebra.wrapper_char(B′), P, B′, alpha, beta)
 end
 # The kernels read an adjoint, transpose, symmetric or Hermitian wrapper of compressed
 # storage in place. A triangle and an `UpperHessenberg` have no such kernel and are
