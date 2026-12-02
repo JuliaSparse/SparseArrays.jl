@@ -170,6 +170,11 @@ mul!(C::StridedVecOrMat, tA, A::SparseMatrixCSCOrSubArray, B::AbstractVector, al
     _sp_dense_mul_dispatch!(C, tA, 'N', _compressed(A), B, alpha, beta)
 
 function LinearAlgebra._mul!(C::StridedMatrix, A::QuasiSparseMatrix, B::AbstractTriangular, alpha::Number, beta::Number)
+    # LinearAlgebra's `mul!` passes a triangle of `C` itself as `B` only when it applies a
+    # triangular `A` in place, as `lmul!` does (`alpha == 1`, `beta == 0`). The kernels below
+    # scale `C` before they read `B`, so the triangular kernel takes that case, with `C` as `B`.
+    A isa UpperOrLowerTriangular && LinearAlgebra.deepmightalias(C, B) &&
+        return lmul!(A, copyto!(C, B))
     tA, P = _trimul_factor(A)
     return _sp_dense_mul_dispatch!(C, tA, LinearAlgebra.wrapper_char(B), P, B, alpha, beta)
 end
