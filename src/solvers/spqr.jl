@@ -685,7 +685,7 @@ _promoted_factor(F::QRSparse, ::Type{T}) where {T<:LinearAlgebra.BlasFloat} = QR
 _promoted_factor(F::QRSparse, ::Type) = F
 _promoted_factor(F::AdjointQRSparse, B) = adjoint(_promoted_factor(parent(F), B))
 
-# `F` and `F'`, the factorizations whose `\\` the methods below define
+# `F` and `F'`, the factorizations whose `\` the methods below define
 const QRSparseOrAdjoint{Tv} = Union{QRSparse{Tv},AdjointQRSparse{Tv}}
 
 ## Two helper methods
