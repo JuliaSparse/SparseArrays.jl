@@ -1622,11 +1622,6 @@ function LinearAlgebra.axpy!(a::Number, x::SparseVectorOrView, y::AbstractVector
 end
 
 
-function (/)(x::SparseVectorOrView, a::Number)
-    # an entry that is not stored divides to `0 / a`, which is not zero for a zero or NaN `a`
-    (iszero(a) || a != a) && return x ./ a
-    return SparseVector(length(x), Vector(nonzeroinds(x)), nonzeros(x) / a)
-end
 # dot
 function dot(x::AbstractVector, y::SparseVectorOrView)
     require_one_based_indexing(x, y)
@@ -1777,123 +1772,6 @@ function LinearAlgebra.lowrankupdate!(A::StridedMatrix, x::AbstractVector, y::Sp
     return A
 end
 
-# define matrix division operations involving triangular matrices and sparse vectors
-# the valid left-division operations are A[t|c]_ldiv_B[!] and \
-# the valid right-division operations are A(t|c)_rdiv_B[t|c][!]
-# see issue #14005 for discussion of these methods
-
-# a triangular wrapper of a strided matrix, or of the adjoint or transpose of one: a view of
-# its diagonal block is again strided, so the solve on the block can reach tuned BLAS; the
-# generic LinearAlgebra methods handle every other backing
-const StridedTriangularMaybeAdjOrTrans{T} =
-    UpperOrLowerTriangular{T,<:Union{StridedMatrix, AdjOrTrans{<:Any,<:StridedMatrix}}}
-
-# the indices of the solution that a triangular solve with right-hand side `b` can touch: a
-# lower triangular solve reads nothing above the first stored entry, an upper one nothing
-# below the last, and the rest of the solution is zero
-_activerange(::LowerOrUnitLowerTriangular, b::AbstractCompressedVector) =
-    Int(first(nonzeroinds(b))):Int(length(b))
-_activerange(::UpperOrUnitUpperTriangular, b::AbstractCompressedVector) =
-    1:Int(last(nonzeroinds(b)))
-
-# the diagonal block `xA[r, r]` as the same triangular wrapper over a strided view
-_subblock(xA::StridedTriangularMaybeAdjOrTrans, r::AbstractUnitRange) = _rewrap(xA, _subblock(parent(xA), r))
-_subblock(A::StridedMatrix, r::AbstractUnitRange) = view(A, r, r)
-_subblock(A::AdjOrTrans{<:Any,<:StridedMatrix}, r::AbstractUnitRange) = wrapperop(A)(view(parent(A), r, r))
-for tri in (:LowerTriangular, :UnitLowerTriangular, :UpperTriangular, :UnitUpperTriangular)
-    @eval _rewrap(::$tri, A::AbstractMatrix) = $tri(A)
-end
-
-# What a dense triangular solve checks whatever the right-hand side holds: the shapes, and
-# that no diagonal entry is zero. The solve on the active block alone sees neither a
-# right-hand side of another length nor the diagonal outside the block.
-function _checktrisolve(xA::UpperOrLowerTriangular, b::AbstractVector)
-    n = LinearAlgebra.checksquare(xA)
-    length(b) == n || throw(DimensionMismatch(LazyString(
-        "the triangular matrix has ", n, " rows but the right-hand side has length ", length(b))))
-    xA isa UnitUpperOrUnitLowerTriangular && return nothing
-    A = parent(xA)
-    for i in 1:n
-        iszero(A[i, i]) && throw(SingularException(i))
-    end
-    return nothing
-end
-
-# the eltype of the solution of a triangular solve: a unit triangle does not divide
-_trisolve_eltype(xA::UpperOrLowerTriangular{TA}, ::AbstractVector{Tb}) where {TA<:Number,Tb<:Number} =
-    xA isa UnitUpperOrUnitLowerTriangular ?
-        typeof(zero(TA)*zero(Tb) + zero(TA)*zero(Tb)) :
-        typeof((zero(TA)*zero(Tb) + zero(TA)*zero(Tb))/one(TA))
-
-function \(xA::StridedTriangularMaybeAdjOrTrans{TA}, b::AbstractCompressedVector{Tb}) where {TA<:Number,Tb<:Number}
-    _checktrisolve(xA, b)
-    TAb = _trisolve_eltype(xA, b)
-    r = convert(Array{TAb}, b)
-    if nnz(b) != 0
-        active = _activerange(xA, b)
-        LinearAlgebra.ldiv!(convert(AbstractArray{TAb}, _subblock(xA, active)), view(r, active))
-    end
-    return r
-end
-
-function ldiv!(xA::StridedTriangularMaybeAdjOrTrans, b::AbstractCompressedVector)
-    LinearAlgebra.checkaliasing(b, xA)
-    _checktrisolve(xA, b)
-    nnz(b) == 0 && return b
-    active = _activerange(xA, b)
-    # a solution that may not convert to the eltype of `b` is solved out of place and checked,
-    # so that a failed conversion throws before `b` takes the dense pattern
-    if eltype(xA) <: Number && eltype(b) <: Number && !_storesafely(eltype(b), _trisolve_eltype(xA, b))
-        x = view(xA \ b, active)
-        _checkconvertible(eltype(b), x)
-        copyto!(view(nonzeros(b), _densify!(b, active)), x)
-        return b
-    end
-    # store the whole active section up front rather than entry by entry during the solve,
-    # which also lets the solve run on a dense vector and reach tuned BLAS
-    stored = _densify!(b, active)
-    LinearAlgebra.ldiv!(_subblock(xA, active), view(nonzeros(b), stored))
-    return b
-end
-
-"""
-    _densify!(x::AbstractCompressedVector, active::AbstractUnitRange{Int})
-
-Make every index of `active` a stored entry of `x`, filling the new ones with zero, and
-return the range of storage positions that then holds `x[active]`. A fixed pattern cannot
-grow, so it must already cover `active`, which is checked before anything is written.
-"""
-function _densify!(x::AbstractCompressedVector, active::AbstractUnitRange{Int})
-    inds = nonzeroinds(x)
-    vals = nonzeros(x)
-    k1 = searchsortedfirst(inds, first(active))
-    k2 = searchsortedlast(inds, last(active))
-    extra = length(active) - (k2 - k1 + 1)
-    extra == 0 && return k1:k2
-    _is_fixed(x) && throw(ArgumentError(LazyString("the pattern of the fixed sparse vector does not cover the entries ",
-        first(active), ":", last(active), " that the in-place triangular solve stores; `A \\ b` returns a dense solution")))
-    oldnnz = length(inds)
-    resize!(inds, oldnnz + extra)
-    resize!(vals, oldnnz + extra)
-    for k in oldnnz:-1:k2+1
-        inds[k+extra] = inds[k]
-        vals[k+extra] = vals[k]
-    end
-    # spread the stored entries of the active section over their new positions from the
-    # back, so that no entry is overwritten before it has been moved
-    src = k2
-    for i in last(active):-1:first(active)
-        dst = k1 + (i - first(active))
-        if src >= k1 && inds[src] == i
-            vals[dst] = vals[src]
-            src -= 1
-        else
-            vals[dst] = 0
-        end
-        inds[dst] = i
-    end
-    return k1:k2+extra
-end
 
 """
     sort!(x::AbstractCompressedVector; kws...)
