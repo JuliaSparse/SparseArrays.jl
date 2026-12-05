@@ -1,6 +1,8 @@
 # This file is a part of Julia. License is MIT: https://julialang.org/license
 
-# Products: `*`, `mul!`, `lmul!`, `rmul!` and the kernels behind them.
+# Products: `*`, `mul!`, `lmul!`, `rmul!` and the kernels behind them, and the division by a
+# number or a `Diagonal` (`/`, `ldiv!`, `rdiv!`), which scales the stored entries as those
+# products do. The solves are in `solve.jl`.
 #
 # The product kernels are named `_<A>_<B>_mul[_<result>][!]` after their two factors:
 #   sp       a sparse matrix (CSC, or a view of one)
@@ -27,8 +29,8 @@
 # - Sparse * sparse
 # - Sparse destination
 # - Triangular
-# - Diagonal and banded
-# - Scaling by a number
+# - Diagonal and banded, and division by a `Diagonal`
+# - Scaling by a number, and division by one
 # - Dense matrix * sparse vector
 # - Sparse matrix * sparse vector, dense result
 # - Sparse matrix * sparse vector, sparse result
@@ -848,7 +850,7 @@ function _mattrimul!(C, upper::Bool, unit::Bool, f::Function, X, B)
 end
 
 
-# ---- Diagonal and banded ----
+# ---- Diagonal and banded, and division by a `Diagonal` ----
 
 # A banded factor has O(n) entries, so the product is formed from the stored entries of both
 # factors; LinearAlgebra's kernel for a banded factor visits every entry of the other one.
@@ -1204,7 +1206,7 @@ function ldiv!(D::Diagonal, x::AbstractSparseVector)
 end
 
 
-# ---- Scaling by a number ----
+# ---- Scaling by a number, and division by one ----
 
 # An entry that is not stored multiplies to `0 * b`, which is not zero for an infinite or
 # NaN `b`. An eltype without a `zero` (`Any`, a matrix type) has only its stored values scaled.
