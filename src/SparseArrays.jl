@@ -490,6 +490,7 @@ include("concatenation.jl")
 include("higherorderfns.jl")
 include("linalg.jl")
 include("matmul.jl")
+include("solve.jl")
 
 
 

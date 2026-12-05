@@ -1,6 +1,8 @@
 # This file is a part of Julia. License is MIT: https://julialang.org/license
 
-# Products: `*`, `mul!`, `lmul!`, `rmul!` and the kernels behind them.
+# Products: `*`, `mul!`, `lmul!`, `rmul!` and the kernels behind them, and the division by a
+# number or a `Diagonal` (`/`, `ldiv!`, `rdiv!`), which scales the stored entries as those
+# products do. The solves are in `solve.jl`.
 #
 # The product kernels are named `_<A>_<B>_mul[_<result>][!]` after their two factors:
 #   sp       a sparse matrix (CSC, or a view of one)
@@ -27,8 +29,8 @@
 # - Sparse * sparse
 # - Sparse destination
 # - Triangular
-# - Diagonal and banded
-# - Scaling by a number
+# - Diagonal and banded, and division by a `Diagonal`
+# - Scaling by a number, and division by one
 # - Dense matrix * sparse vector
 # - Sparse matrix * sparse vector, dense result
 # - Sparse matrix * sparse vector, sparse result
@@ -848,7 +850,7 @@ function _mattrimul!(C, upper::Bool, unit::Bool, f::Function, X, B)
 end
 
 
-# ---- Diagonal and banded ----
+# ---- Diagonal and banded, and division by a `Diagonal` ----
 
 # A banded factor has O(n) entries, so the product is formed from the stored entries of both
 # factors; LinearAlgebra's kernel for a banded factor visits every entry of the other one.
@@ -1108,6 +1110,63 @@ function _diagadjtransmul(A, D, ::Val{L}) where {L}
     return C
 end
 
+# Scale the stored entries of `A` into `C`, which either is `A` or takes its pattern:
+# `C[i, j] = op(A[i, j], d[j])` columnwise, `C[i, j] = op(d[i], A[i, j])` rowwise. The
+# argument order of `op` is kept for non-commutative eltypes. The callers check that
+# `length(d)` matches the scaled dimension and that `size(C) == size(A)`. When a value might
+# not convert to `eltype(C)`, the values go to a new vector that `C` takes once all are written.
+function _scalecols!(C::AbstractSparseMatrixCSC, A::AbstractSparseMatrixCSC, d::AbstractVector, op::F) where {F}
+    Anzval = getnzval(A)
+    direct = _storesafely(eltype(C), promote_op(op, eltype(A), eltype(d)))
+    Cnzval = direct ? _takepattern!(C, A) : Vector{eltype(C)}(undef, nnz(A))
+    @inbounds for col in axes(A, 2)
+        dcol = d[col]
+        for p in nzrange(A, col)
+            Cnzval[p] = op(Anzval[p], dcol)
+        end
+    end
+    direct || _storescaled!(C, A, Cnzval)
+    return C
+end
+
+function _scalerows!(C::AbstractSparseMatrixCSC, A::AbstractSparseMatrixCSC, d::AbstractVector, op::F) where {F}
+    Anzval = getnzval(A)
+    Arowval = getrowval(A)
+    direct = _storesafely(eltype(C), promote_op(op, eltype(d), eltype(A)))
+    Cnzval = direct ? _takepattern!(C, A) : Vector{eltype(C)}(undef, nnz(A))
+    @inbounds for col in axes(A, 2), p in nzrange(A, col)
+        Cnzval[p] = op(d[Arowval[p]], Anzval[p])
+    end
+    direct || _storescaled!(C, A, Cnzval)
+    return C
+end
+
+function _scalerows!(x::AbstractSparseVector, d::AbstractVector, op::F) where {F}
+    xnzval = nonzeros(x)
+    xnzind = nonzeroinds(x)
+    direct = _storesafely(eltype(x), promote_op(op, eltype(d), eltype(x)))
+    vals = direct ? xnzval : similar(xnzval)
+    @inbounds for p in eachindex(xnzind, xnzval)
+        vals[p] = op(d[xnzind[p]], xnzval[p])
+    end
+    direct || copyto!(xnzval, vals)
+    return x
+end
+
+function _checkscaledims(C, A, D::Diagonal, dim::Int)
+    n = size(A, dim)
+    k = length(D.diag)
+    n == k || throw(DimensionMismatch("A has size $(size(A)) but D has size ($k, $k)"))
+    size(C) == size(A) || throw(DimensionMismatch("A has size $(size(A)) but C has size $(size(C))"))
+    return nothing
+end
+
+function _checknonsingular(D::Diagonal)
+    i = findfirst(iszero, D.diag)
+    isnothing(i) || throw(SingularException(i))
+    return nothing
+end
+
 function rmul!(A::AbstractSparseMatrixCSC, D::Diagonal)
     _checkscaledims(A, A, D, 2)
     LinearAlgebra.checkaliasing(A, D)
@@ -1120,8 +1179,34 @@ function lmul!(D::Diagonal, A::AbstractSparseMatrixCSC)
     return _scalerows!(A, A, D.diag, *)
 end
 
+function LinearAlgebra._rdiv!(C::AbstractSparseMatrixCSC, A::AbstractSparseMatrixCSC, D::Diagonal)
+    _checkscaledims(C, A, D, 2)
+    _checknonsingular(D)
+    return _scalecols!(C, A, D.diag, /)
+end
 
-# ---- Scaling by a number ----
+rdiv!(A::AbstractSparseMatrixCSC, D::Diagonal) =
+    (LinearAlgebra.checkaliasing(A, D); LinearAlgebra._rdiv!(A, A, D))
+
+# `C` may be `A`, as in the 2-argument `ldiv!(D, A)`
+function ldiv!(C::AbstractSparseMatrixCSC, D::Diagonal, A::AbstractSparseMatrixCSC)
+    LinearAlgebra.checkaliasing(C, D)
+    _checkscaledims(C, A, D, 1)
+    _checknonsingular(D)
+    return _scalerows!(C, A, D.diag, \)
+end
+
+ldiv!(D::Diagonal, A::AbstractSparseMatrixCSC) = ldiv!(A, D, A)
+
+function ldiv!(D::Diagonal, x::AbstractSparseVector)
+    LinearAlgebra.checkaliasing(x, D)
+    _checkscaledims(x, x, D, 1)
+    _checknonsingular(D)
+    return _scalerows!(x, D.diag, \)
+end
+
+
+# ---- Scaling by a number, and division by one ----
 
 # An entry that is not stored multiplies to `0 * b`, which is not zero for an infinite or
 # NaN `b`. An eltype without a `zero` (`Any`, a matrix type) has only its stored values scaled.
@@ -1169,6 +1254,12 @@ lmul!(a::Number, x::SparseVectorOrView) =
     SparseVector(length(x), Vector(nonzeroinds(x)), nonzeros(x) * a) : x .* a
 (*)(a::Number, x::SparseVectorOrView) = _lmulkeepszeros(a, x) ?
     SparseVector(length(x), Vector(nonzeroinds(x)), a * nonzeros(x)) : a .* x
+
+function (/)(x::SparseVectorOrView, a::Number)
+    # an entry that is not stored divides to `0 / a`, which is not zero for a zero or NaN `a`
+    (iszero(a) || a != a) && return x ./ a
+    return SparseVector(length(x), Vector(nonzeroinds(x)), nonzeros(x) / a)
+end
 
 
 # ---- Dense matrix * sparse vector ----
