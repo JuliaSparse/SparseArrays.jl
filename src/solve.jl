@@ -274,12 +274,10 @@ end
 
 # ---- Sparse matrix \ dense: the method by structure ----
 
-# For an integer eltype the Hermitian branches of `\` and `factorize` below would reach
+# For an integer eltype the Hermitian branch of `factorize` below would reach
 # LinearAlgebra's generic `factorize(::HermOrSym)`, a dense Bunch-Kaufman in floating
-# point, so they take the sparse `lu` branch instead, which converts to floating
-# point like dense `\` does. Every other eltype keeps its path: floating point goes to
-# the sparse Cholesky/LDLt, and `Rational` to LinearAlgebra's Hermitian solve, which
-# converts it to floating point.
+# point, so it takes the sparse `lu` branch instead, which converts to floating
+# point like dense `\` does.
 _hermitian_solve(A::AbstractSparseMatrixCSC) =
     !(eltype(A) <: Union{Integer, Complex{<:Integer}}) && ishermitian(A)
 
@@ -325,13 +323,17 @@ _qr_matrix(A, ::Nothing) = A
 # `A` takes the QR factorization; a tall `op(A)`, for a wide `A`, needs that of `op(A)`
 # itself, while a wide `op(A)` takes the LQ factorization of `A`, or its QR when `op` is
 # a transpose or adjoint, either of which gives the minimum-norm solution.
-function _sparse_ldiv(op::F, A::AbstractSparseMatrixCSC, B::AbstractVecOrMat) where {F}
+# A Hermitian `A` is solved as `Hermitian(A)`, which a solver may take, unless `hermitian`
+# is `false`, when it takes the LU factorization as any other square matrix.
+function _sparse_ldiv(op::F, A::AbstractSparseMatrixCSC, B::AbstractVecOrMat,
+                      ::Val{hermitian} = Val(true)) where {F,hermitian}
     require_one_based_indexing(A, B)
     solve = X -> _sparse_solve(op, X, B)
     solversolve = X -> _sparse_solversolve(op, X, A, B)
+    square = A -> solversolve(lu(A))
     return _bystructure(A, A -> solve(Diagonal(diag(A))), A -> solve(LowerTriangular(A)),
-                        A -> solve(UpperTriangular(A)), A -> solve(Hermitian(A)),
-                        A -> solversolve(lu(A)), A -> solversolve(qr(_qr_matrix(A, B))),
+                        A -> solve(UpperTriangular(A)), hermitian ? A -> solve(Hermitian(A)) : square,
+                        square, A -> solversolve(qr(_qr_matrix(A, B))),
                         A -> _sparse_wide_ldiv(op, A, B))
 end
 _sparse_wide_ldiv(::typeof(identity), A, B) = _sparse_solversolve(identity, lq(_qr_matrix(A, B)), A, B)
@@ -342,6 +344,23 @@ _sparse_wide_ldiv(op, A, B) = _sparse_solversolve(identity, qr(op(_qr_matrix(A, 
     _sparse_ldiv(wrapperop(xA), parent(xA), B)
 
 \(A::Transpose{<:Complex,<:Hermitian{<:Complex,<:AbstractSparseMatrixCSC}}, B::VecOrMat) = copy(A) \ B
+
+# A `Symmetric` or `Hermitian` sparse matrix that no solver takes would reach LinearAlgebra's
+# dense Bunch-Kaufman, in O(n^3). When its parent is not a `SparseMatrixCSC`, such as a view, the parent
+# is copied, and the wrapper of the copy may reach a solver. Otherwise the full matrix is
+# solved by its structure, by the LU factorization where it is not triangular.
+_symherm_wrap(A::Symmetric, P) = Symmetric(P, sym_uplo(A.uplo))
+_symherm_wrap(A::Hermitian, P) = Hermitian(P, sym_uplo(A.uplo))
+# The right-hand sides are the dense ones that CHOLMOD takes, with a method for vectors and
+# one for matrices, as there, so that its methods stay more specific. Other right-hand sides
+# keep LinearAlgebra's methods.
+for TB in (:StridedVector, :(Union{StridedMatrix, AdjOrTrans{<:Any,<:StridedVecOrMat}}))
+    @eval begin
+        \(A::HermOrSym{<:Any,<:SparseMatrixCSC}, B::$TB) = _sparse_ldiv(identity, sparse(A), B, Val(false))
+        \(A::HermOrSym{<:Any,<:SparseMatrixCSCOrView}, B::$TB) =
+            _symherm_wrap(A, SparseMatrixCSC(parent(A))) \ B
+    end
+end
 
 
 # ---- `factorize` ----
