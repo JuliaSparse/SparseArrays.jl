@@ -683,12 +683,16 @@ _promoted_factor(F::QRSparse, B) = _promoted_factor(F, _solve_eltype(F, B))
 _promoted_factor(F::QRSparse{T}, ::Type{T}) where {T} = F
 _promoted_factor(F::QRSparse, ::Type{T}) where {T<:LinearAlgebra.BlasFloat} = QRSparse{T}(F)
 _promoted_factor(F::QRSparse, ::Type) = F
+_promoted_factor(F::AdjointQRSparse, B) = adjoint(_promoted_factor(parent(F), B))
+
+# `F` and `F'`, the factorizations whose `\\` the methods below define
+const QRSparseOrAdjoint{Tv} = Union{QRSparse{Tv},AdjointQRSparse{Tv}}
 
 ## Two helper methods
 _ret_size(F::Union{QRSparse,AdjointQRSparse}, b::AbstractVector) = (size(F, 2),)
 _ret_size(F::Union{QRSparse,AdjointQRSparse}, B::AbstractMatrix) = (size(F, 2), size(B, 2))
 
-function (\)(F::QRSparse{T}, B::VecOrMat{Complex{T}}) where T<:LinearAlgebra.BlasReal
+function (\)(F::QRSparseOrAdjoint{T}, B::VecOrMat{Complex{T}}) where T<:LinearAlgebra.BlasReal
 # |z1|z3|  reinterpret  |x1|x2|x3|x4|  transpose  |x1|y1|  reshape  |x1|y1|x3|y3|
 # |z2|z4|      ->       |y1|y2|y3|y4|     ->      |x2|y2|     ->    |x2|y2|x4|y4|
 #                                                 |x3|y3|
@@ -736,7 +740,7 @@ function _get_ldiv_workspace(workspace, F::QRSparse{Tv}, B::StridedVecOrMat) whe
     return W
 end
 
-function (\)(F::QRSparse{T}, B::StridedVecOrMat{T}) where {T}
+function (\)(F::QRSparseOrAdjoint{T}, B::StridedVecOrMat{T}) where {T}
     X = similar(B, ntuple(i -> i == 1 ? size(F, 2) : size(B, 2), Val(ndims(B))))
     return ldiv!(X, F, B)
 end
@@ -764,7 +768,10 @@ julia> qr(A)\\fill(1.0, 4)
  0.0
 ```
 """
-(\)(F::QRSparse, B::AbstractVecOrMat) = (G = _promoted_factor(F, B); G\_rhs_array(G, B))
+(\)(F::QRSparse, B::AbstractVecOrMat)
+
+# Any other right-hand side is copied into an Array that the methods above accept.
+(\)(F::QRSparseOrAdjoint, B::AbstractVecOrMat) = (G = _promoted_factor(F, B); G\_rhs_array(G, B))
 
 function LinearAlgebra.ldiv!(X::StridedVecOrMat{T}, F::QRSparse{T}, B::StridedVecOrMat{T};
                              workspace::Union{Nothing,SpqrWS{T}} = nothing) where {T}
@@ -830,19 +837,6 @@ function LinearAlgebra.ldiv!(X::StridedVecOrMat{T}, F::QRSparse{T}, B::StridedVe
     return X
 end
 
-function (\)(Fadj::AdjointQRSparse{T}, B::VecOrMat{Complex{T}}) where T<:LinearAlgebra.BlasReal
-    # See the QRSparse method above for the layout of the reinterpretation
-    require_one_based_indexing(Fadj, B)
-    c2r = reshape(copy(transpose(reinterpret(T, reshape(B, (1, length(B)))))), size(B, 1), 2*size(B, 2))
-    x = Fadj\c2r
-    return collect(reshape(reinterpret(Complex{T}, copy(transpose(reshape(x, (length(x) >> 1), 2)))), _ret_size(Fadj, B)))
-end
-
-function (\)(Fadj::AdjointQRSparse{T}, B::StridedVecOrMat{T}) where {T}
-    X = similar(B, ntuple(i -> i == 1 ? size(Fadj, 2) : size(B, 2), Val(ndims(B))))
-    return ldiv!(X, Fadj, B)
-end
-
 """
     (\\)(F::AdjointFactorization{<:Any,<:QRSparse}, B::StridedVecOrMat)
 
@@ -875,8 +869,7 @@ julia> A'x
  0.0
 ```
 """
-(\)(Fadj::AdjointQRSparse, B::AbstractVecOrMat) =
-    (G = adjoint(_promoted_factor(parent(Fadj), B)); G\_rhs_array(G, B))
+(\)(F::AdjointQRSparse, B::AbstractVecOrMat)
 
 function LinearAlgebra.ldiv!(X::StridedVecOrMat{T}, Fadj::AdjointQRSparse{T}, B::StridedVecOrMat{T};
                              workspace::Union{Nothing,SpqrWS{T}} = nothing) where {T}
