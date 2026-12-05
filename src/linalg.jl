@@ -1558,27 +1558,22 @@ end
 _hermitian_solve(A::AbstractSparseMatrixCSC) =
     !(eltype(A) <: Union{Integer, Complex{<:Integer}}) && ishermitian(A)
 
-# `\` and `factorize` choose the same method from the structure of `A`; `f` (or `fsolver`,
-# for the LU, QR and LQ factorizations) is applied in each branch so that the result stays
-# inferrable, and the QR and LQ factorizations are of `fqr(A)`. A Hermitian matrix is only
-# wrapped, because `\` and `factorize` finish it differently.
-function _sparse_factorize(f, A::AbstractSparseMatrixCSC, fsolver = f, fqr = identity)
+# `\` and `factorize` choose their method from the structure of `A`: the function for the
+# branch that `A` falls in is applied to `A`. Every branch is a separate function, so that
+# each caller's result stays inferrable.
+function _bystructure(A::AbstractSparseMatrixCSC, diagonal, lower, upper, hermitian, square, tall, wide)
     m, n = size(A)
     if m == n
         if istril(A)
-            return istriu(A) ? f(Diagonal(diag(A))) : f(LowerTriangular(A))
+            return istriu(A) ? diagonal(A) : lower(A)
         elseif istriu(A)
-            return f(UpperTriangular(A))
+            return upper(A)
         elseif _hermitian_solve(A)
-            return f(Hermitian(A))
+            return hermitian(A)
         end
-        return fsolver(lu(A))
-    elseif m > n
-        return fsolver(qr(fqr(A)))
-    else
-        # A is wide, so the LQ factorization gives the minimum-norm solution
-        return fsolver(lq(fqr(A)))
+        return square(A)
     end
+    return m > n ? tall(A) : wide(A)
 end
 
 # the solution is dense, so a diagonal is densified for the solve
@@ -1601,30 +1596,29 @@ _qr_matrix(A, B) = _qr_matrix(A, _ldiv_eltype(A, B))
 _qr_matrix(A, T::Type) = convert(AbstractMatrix{promote_type(float(eltype(A)), real(T))}, A)
 _qr_matrix(A, ::Nothing) = A
 
-function \(A::AbstractSparseMatrixCSC, B::AbstractVecOrMat)
+# `op(A) \ B` for a sparse `A`, where `op` is `identity`, `adjoint` or `transpose`. A tall
+# `A` takes the QR factorization; a tall `op(A)`, for a wide `A`, needs that of `op(A)`
+# itself, while a wide `op(A)` takes the LQ factorization of `A`, or its QR when `op` is
+# a transpose or adjoint, either of which gives the minimum-norm solution.
+function _sparse_ldiv(op::F, A::AbstractSparseMatrixCSC, B::AbstractVecOrMat) where {F}
     require_one_based_indexing(A, B)
-    return _sparse_factorize(F -> _sparse_solve(identity, F, B), A,
-                             F -> _sparse_solversolve(identity, F, A, B), A -> _qr_matrix(A, B))
+    solve = X -> _sparse_solve(op, X, B)
+    solversolve = X -> _sparse_solversolve(op, X, A, B)
+    return _bystructure(A, A -> solve(Diagonal(diag(A))), A -> solve(LowerTriangular(A)),
+                        A -> solve(UpperTriangular(A)), A -> solve(Hermitian(A)),
+                        A -> solversolve(lu(A)), A -> solversolve(qr(_qr_matrix(A, B))),
+                        A -> _sparse_wide_ldiv(op, A, B))
 end
-for (xformtype, xformop) in ((:Adjoint, :adjoint), (:Transpose, :transpose))
-    @eval function \(xformA::($xformtype){<:Any,<:AbstractSparseMatrixCSC}, B::AbstractVecOrMat)
-        A = parent(xformA)
-        require_one_based_indexing(A, B)
-        m, n = size(A)
-        if m < n
-            # A' is tall, so the least squares solve needs a factorization of A' itself
-            return _sparse_solversolve(identity, qr($xformop(_qr_matrix(A, B))), A, B)
-        end
-        # Otherwise the transformed choice for A serves. For a wide A' that is the
-        # factorization of A, which gives the minimum-norm solution.
-        return _sparse_factorize(F -> _sparse_solve($xformop, F, B), A,
-                                 F -> _sparse_solversolve($xformop, F, A, B), A -> _qr_matrix(A, B))
-    end
-end
+_sparse_wide_ldiv(::typeof(identity), A, B) = _sparse_solversolve(identity, lq(_qr_matrix(A, B)), A, B)
+_sparse_wide_ldiv(op, A, B) = _sparse_solversolve(identity, qr(op(_qr_matrix(A, B))), A, B)
 
-_factorize_choice(F) = F
-_factorize_choice(H::Hermitian) = factorize(H)
-factorize(A::AbstractSparseMatrixCSC) = _sparse_factorize(_factorize_choice, A)
+\(A::AbstractSparseMatrixCSC, B::AbstractVecOrMat) = _sparse_ldiv(identity, A, B)
+\(xA::AdjOrTrans{<:Any,<:AbstractSparseMatrixCSC}, B::AbstractVecOrMat) =
+    _sparse_ldiv(wrapperop(xA), parent(xA), B)
+
+factorize(A::AbstractSparseMatrixCSC) =
+    _bystructure(A, A -> Diagonal(diag(A)), A -> LowerTriangular(A), A -> UpperTriangular(A),
+                 A -> factorize(Hermitian(A)), lu, qr, lq)
 
 function factorize(A::RealHermSymComplexHerm{<:Union{Float32,Float64},<:AbstractSparseMatrixCSC})
     F = cholesky(A; check = false)
