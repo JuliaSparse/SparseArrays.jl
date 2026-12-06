@@ -365,6 +365,21 @@ for S in (:SparseMatrixCSCOrView, :(AdjOrTrans{<:Any,<:AbstractSparseMatrixCSC})
     @eval copyto!(dest::Array, src::$S) = _sparse_copyto!(dest, src)
     @eval copyto!(dest::Matrix, src::$S) = _sparse_copyto!(dest, src)   # ambiguity resolution
 end
+# A sparse destination takes the pattern of the source, as from a sparse matrix, in O(nnz):
+# the dense kernels above would write every position of it. A destination of the shape and
+# types of the source is transposed into directly; any other takes a sparse copy.
+function copyto!(dest::AbstractSparseMatrixCSC, src::AdjOrTrans{<:Any,<:AbstractSparseMatrixCSC})
+    P = parent(src)
+    _checkbuffers(P)
+    size(dest) == size(src) && eltype(dest) === eltype(src) && indtype(dest) === indtype(P) &&
+        !_is_fixed(dest) && !_sourcealiases(dest, src) &&
+        return halfperm!(dest, P, axes(P, 2), _adjtrans_fun(src))
+    return copyto!(dest, copy(src))
+end
+function copyto!(dest::AbstractSparseMatrixCSC, src::AdjOrTransSparseVectorOrView)
+    p = parent(src)
+    return copyto!(dest, _rowmatrix(length(p), nonzeroinds(p), map(wrapperop(src), nonzeros(p))))
+end
 
 # The zero of an element type need not be of that type (a variable of an optimization model
 # has an affine expression for a zero), so a dense copy made without naming an element type

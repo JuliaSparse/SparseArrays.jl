@@ -1198,6 +1198,16 @@ end
     @test mismatch(copyto!(A, sparse(ones(12, 10))), [ones(12, 10) zeros(12, 2)]; Ti=Int8) === nothing
     end
 
+    @static if COMPREHENSIVE
+    # an adjoint or transpose source gives a sparse destination its own pattern, not the
+    # destination's old pattern as stored zeros
+    S = fixture(ComplexF64, 4, 3)
+    for src in (S', transpose(S), view(S, :, 1)'), T in (ComplexF64, ComplexF32)
+        D = sparse(ones(T, size(src)))
+        @test copyto!(D, src) === D && exact_equal(D, SparseMatrixCSC{T}(src))
+    end
+    end
+
     # Test correct error for too small destination array
     @test_throws BoundsError copyto!(zeros(2,2), fixture(Float64, 3, 3))
 end
