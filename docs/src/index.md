@@ -750,6 +750,7 @@ SparseArrays.transpose!(::SparseArrays.AbstractSparseMatrixCSC{Tv,Ti}, ::SparseA
 SparseArrays.adjoint!(::SparseArrays.AbstractSparseMatrixCSC{Tv,Ti}, ::SparseArrays.AbstractSparseMatrixCSC{Tv,Ti}) where {Tv,Ti}
 Base.sort!(::SparseArrays.AbstractSparseMatrixCSC)
 Base.sort(::SparseArrays.AbstractSparseMatrixCSC)
+Base.sortslices(::SparseArrays.AbstractSparseMatrixCSC)
 Base.sort!(::Union{SparseArrays.AbstractCompressedVector, SparseArrays.SparseColumnView})
 ```
 

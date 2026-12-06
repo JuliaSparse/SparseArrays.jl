@@ -1552,6 +1552,79 @@ Base.sort(A::AbstractSparseMatrixCSC; kws...) =
     # not return a `SparseMatrixCSC` for `dims = 1`
     sort!(_writablecopy(A); kws...)
 
+"""
+    sortslices(A::AbstractSparseMatrixCSC; dims, kws...)
+
+Sort the rows (`dims = 1`) or the columns (`dims = 2`) of `A` into the order of the dense
+`sortslices`, and return a `SparseMatrixCSC` that stores the entries of `A`, each moved
+with its row or column. The keyword arguments are those of the dense `sortslices`. Under
+the default ordering, forward or reversed, two slices are compared by walking their stored
+entries, and a structural zero compares as `zero(eltype(A))`.
+"""
+function Base.sortslices(A::AbstractSparseMatrixCSC; dims::Union{Integer,Tuple{Vararg{Integer}}}, kws...)
+    d = dims isa Tuple{Integer} ? only(dims) : dims
+    if d == 2
+        return getindex_cols(A, _sortcolumnsperm(A; kws...))
+    elseif d == 1
+        # the rows of `A` are the columns of its transpose, which is cheap to form and
+        # cheap to transpose back once its columns are permuted
+        At = ftranspose(A, identity)
+        return ftranspose(getindex_cols(At, _sortcolumnsperm(At; kws...)), identity)
+    else
+        return _sortslices_generic(A, dims; kws...)
+    end
+end
+
+# the order `sortperm` gives the column views of `S` under the keywords `kws...`
+function _sortcolumnsperm(S::AbstractSparseMatrixCSC; lt=isless, by=identity,
+                          rev::Union{Bool,Nothing}=nothing,
+                          order::Base.Order.Ordering=Forward, kws...)
+    o = Base.Order.ord(lt, by, rev, order)
+    # a fully stored `S` takes the generic route, so that its eltype needs no `zero`
+    if o isa Union{Base.Order.ForwardOrdering, Base.Order.ReverseOrdering{Base.Order.ForwardOrdering}} &&
+            nnz(S) < length(S)
+        z = _densezero(S)
+        return sortperm(collect(axes(S, 2)); kws..., lt=(i, j) -> _columnisless(S, z, i, j),
+                        rev=o isa Base.Order.ReverseOrdering)
+    end
+    return sortperm(eachslice(S; dims=2); kws..., lt, by, rev, order)
+end
+
+# `isless` of the columns `i` and `j` of `S`, which compares them lexicographically, element
+# by element, walking only their stored entries. A structural zero compares as `z`.
+function _columnisless(S::AbstractSparseMatrixCSC, z, i::Int, j::Int)
+    colptr, rowval, nzval = getcolptr(S), getrowval(S), getnzval(S)
+    p, pstop = Int(colptr[i]), Int(colptr[i+1])
+    q, qstop = Int(colptr[j]), Int(colptr[j+1])
+    while p < pstop || q < qstop
+        if q == qstop || (p < pstop && rowval[p] < rowval[q])
+            a, b = nzval[p], z
+            p += 1
+        elseif p == pstop || rowval[q] < rowval[p]
+            a, b = z, nzval[q]
+            q += 1
+        else
+            a, b = nzval[p], nzval[q]
+            p += 1
+            q += 1
+        end
+        isequal(a, b) || return isless(a, b)
+    end
+    return false
+end
+
+# Base's generic `sortslices`, for the `dims` that are not a single 1 or 2: a trailing
+# dimension, whose one slice is all of `A`, or both dimensions, whose slices are the entries
+function _sortslices_generic(A::AbstractSparseMatrixCSC, dims; kws...)
+    B = similar(A)
+    ves = vec(eachslice(A; dims))
+    perm = sortperm(ves; kws...)
+    for (slice, i) in zip(eachslice(B; dims), perm)
+        slice .= ves[i]
+    end
+    return B
+end
+
 ## fkeep! and children tril!, triu!, droptol!, dropzeros[!]
 
 # The predicates of `tril!` and `triu!` do not throw, and call this with no `progress`. Those
@@ -2542,6 +2615,7 @@ for T in (:SparseMatrixCSCSubArray, :(AdjOrTrans{<:Any,<:AbstractSparseMatrixCSC
         circshift(X::$T, s::Real) = circshift(_writablecopy(X), s)
         Base.permutedims(A::$T, perm) = permutedims(_writablecopy(A), perm)
         Base.sort(A::$T; kws...) = sort!(_writablecopy(A); kws...)
+        Base.sortslices(A::$T; kws...) = sortslices(_writablecopy(A); kws...)
         copy(R::ReshapedArray{<:Any,2,<:$T}) = copy(reshape(_writablecopy(parent(R)), size(R)))
     end
 end
