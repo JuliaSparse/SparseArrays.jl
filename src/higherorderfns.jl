@@ -1472,11 +1472,26 @@ function _reevaluate!(C, bc, S, I::Tuple{Vararg{Int}})
     return C
 end
 
+# The dense copy of a sparse argument of the shape and element type of the result is the
+# result's own array: broadcast writes each entry after reading it, so no other is allocated.
 function _densebroadcast(bc::Broadcasted)
     # an empty result reads no entry, so the sparse arguments are left as they are
     dbc = any(isempty, axes(bc)) ? bc : Broadcast.instantiate(_densifysparse(bc))
-    return copy(convert(Broadcasted{Broadcast.DefaultArrayStyle{length(axes(dbc))}}, dbc))
+    dense = convert(Broadcasted{Broadcast.DefaultArrayStyle{length(axes(dbc))}}, dbc)
+    T = Broadcast.combine_eltypes(dense.f, dense.args)
+    # as `copy` would allocate it: dense broadcast gives a `BitArray` for `Bool` entries
+    (isconcretetype(T) && T !== Bool && dbc !== bc) || return copy(dense)
+    dest = _densecopyof(T, axes(dbc), bc.args, dbc.args)
+    return dest === nothing ? copy(dense) : copyto!(dest, dense)
 end
+# the dense copy made of a sparse argument that can hold the result, or `nothing`
+_densecopyof(::Type, ax, ::Tuple{}, ::Tuple{}) = nothing
+function _densecopyof(::Type{T}, ax, args::Tuple, dargs::Tuple) where {T}
+    d = _densecopyof(T, ax, first(args), first(dargs))
+    return d === nothing ? _densecopyof(T, ax, tail(args), tail(dargs)) : d
+end
+_densecopyof(::Type{T}, ax, bc::Broadcasted, dbc::Broadcasted) where {T} = _densecopyof(T, ax, bc.args, dbc.args)
+_densecopyof(::Type{T}, ax, x, d) where {T} = d !== x && d isa Array{T} && axes(d) == ax ? d : nothing
 
 const SparseLike = Union{SparseVecOrMat,AdjOrTrans{<:Any,<:SparseVecOrMat},SparseViewOfColumns,BandedMatrix}
 _fillszeros(f::F, args::Vararg{SparseLike,N}) where {F,N} = !_preserveszeros(f, args...)

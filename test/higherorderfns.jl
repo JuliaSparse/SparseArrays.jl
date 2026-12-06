@@ -856,6 +856,10 @@ densesum(x, y) = x .+ y
     long = spzeros(10^6)
     densesum(long, e)
     @test @allocated(densesum(long, e)) == @allocated(densesum(s, e))
+    # a sum with a dense array is written into the dense copy of the sparse argument
+    G = fill(2.0, 400, 3)
+    @test isequal(densesum(L, G)::Matrix{Float64}, Array(L) .+ G)
+    @test @allocated(densesum(L, G)) < 2 * sizeof(G)
     end
 end
 
