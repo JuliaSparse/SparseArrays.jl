@@ -35,8 +35,9 @@ factorization.
   entries even when that matrix is well conditioned; `lu(A)` and `A \ b` pivot.
 * Other square: [`lu`](@ref SparseArrays.UMFPACK.lu).
 * Tall: [`qr`](@ref SparseArrays.SPQR.qr), giving the least squares solution.
-* Wide: [`lq`](@ref SparseArrays.SPQR.lq), giving the minimum-norm solution, as dense `\`
-  does. `qr(A) \ b` instead returns a basic solution, with the free variables zero.
+* Wide: [`lq`](@ref SparseArrays.SPQR.lq), giving the minimum-norm solution, or the
+  minimum-norm least-squares solution if `A` is rank deficient, as dense `\` does.
+  `qr(A) \ b` instead returns a basic solution, with the free variables zero.
 
 The structure is read from the stored values, so a symmetric matrix does not need a
 `Symmetric` wrapper. `A' \ b` and `transpose(A) \ b` make the same choices.

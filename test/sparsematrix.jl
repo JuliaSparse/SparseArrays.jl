@@ -964,6 +964,16 @@ end
         end
     end
 
+    @static if COMPREHENSIVE
+    @testset "stored values equal to zero under the ordering" begin
+        # they keep their order relative to the structural zeros, as in the stable dense sort
+        A = sparse([1, 3, 2, 3, 2], [1, 1, 2, 2, 3], [0.3, 0.2, 0.4, -0.3, 0.1], 4, 3)
+        for dims in (1, 2), kws in ((; by=round), (; by=round, rev=true))
+            @test mismatch(sort(A; dims, kws...), sort(Matrix(A); dims, kws...)) === nothing
+        end
+    end
+    end
+
     @testset "shared scratch buffer" begin
         # each column is sorted with one shared scratch buffer rather than a fresh one
         # per column, so the allocation count does not grow with the number of columns;
@@ -1198,6 +1208,16 @@ end
     @test mismatch(copyto!(A, sparse(ones(12, 10))), [ones(12, 10) zeros(12, 2)]; Ti=Int8) === nothing
     end
 
+    @static if COMPREHENSIVE
+    # an adjoint or transpose source gives a sparse destination its own pattern, not the
+    # destination's old pattern as stored zeros
+    S = fixture(ComplexF64, 4, 3)
+    for src in (S', transpose(S), view(S, :, 1)'), T in (ComplexF64, ComplexF32)
+        D = sparse(ones(T, size(src)))
+        @test copyto!(D, src) === D && exact_equal(D, SparseMatrixCSC{T}(src))
+    end
+    end
+
     # Test correct error for too small destination array
     @test_throws BoundsError copyto!(zeros(2,2), fixture(Float64, 3, 3))
 end
@@ -1246,6 +1266,21 @@ end
     small = fill(-1.0, 2, 2)
     @test_throws BoundsError copyto!(small, S)
     @test all(small .== -1)
+    @static if COMPREHENSIVE
+    # a stored value that does not convert is found before the destination is zeroed; only
+    # the values copied are checked
+    S = sparse([2, 1], [1, 2], [3.5, 4.0], 3, 2); x = sparsevec([2], [3.5], 3)
+    for src in (S, view(S, :, 1:2), S', x, view(x, :), x')
+        d = fill(9, size(src))
+        @test_throws InexactError copyto!(d, src)
+        @test all(==(9), d)
+    end
+    d = fill(9, 3, 2)
+    @test_throws InexactError copyto!(d, CartesianIndices(d), S, CartesianIndices(S))
+    @test all(==(9), d)
+    @test copyto!(fill(9, 3, 1), view(S, :, 2:2)) == [4; 0; 0;;]
+    @test copyto!(fill(9, 1, 2), CartesianIndices((1, 2)), S, CartesianIndices((1:1, 1:2))) == [0 4]
+    end
 end
 
 @testset "error conditions for reshape, and dropdims" begin
@@ -1834,6 +1869,13 @@ end
     A = fixture(Float64, 5, 3)
     @test count(iszero, A) == count(iszero, Matrix(A))
     @test count(iszero, view(A, :, 1:2)) == count(iszero, Matrix(A)[:, 1:2])
+    @static if COMPREHENSIVE
+    # `init` takes the type dense gives it: a small integer or `Bool` widens to `Int`, except
+    # over an empty array
+    for (B, init) in ((A, Int8(0)), (sparsevec([2, 5], [1.0, 3.0], 6), false), (spzeros(0), false))
+        @test count(iszero, B; init) === count(iszero, collect(B); init)
+    end
+    end
 end
 
 @testset "show" begin

@@ -47,7 +47,8 @@ include("testhelpers.jl")
     end
     @test count(SparseVector(8, [2, 5, 6], [true,false,true])) == 2
     @static if COMPREHENSIVE
-    @test count(SparseVector(8, [2, 5, 6], [true,false,true]), init=Int16(2))::Int16 == 4
+    # widened like dense
+    @test count(SparseVector(8, [2, 5, 6], [true,false,true]), init=Int16(2)) === 4
     y = SparseVector(8, Int8[4], [5.0])
     @test y isa SparseVector{Float64,Int8}
     @test @inferred size(y) == (@inferred(length(y))::Int8,)
@@ -1583,6 +1584,11 @@ end
     # the ordering is only evaluated at zero when there are structural zeros to place
     let x = sparsevec(1:4, [3, 1, -2, 2])
         @test Vector(sort(x, by = v -> 1 ÷ v)) == sort(Vector(x), by = v -> 1 ÷ v)
+    end
+    # stored values equal to zero under the ordering keep their order relative to the
+    # structural zeros, as in the stable dense sort
+    let x = sparsevec([1, 3], [0.3, 0.2], 4)
+        @test mismatch(sort(x, by=round), sort(Vector(x), by=round)) === nothing
     end
     end
     # fixed vectors have read-only indices: `sort!` refuses and `sort` copies
