@@ -1127,6 +1127,19 @@ _fliptri(A::UnitUpperTriangular) = UnitLowerTriangular(parent(parent(A)))
 _fliptri(A::LowerTriangular) = UpperTriangular(parent(parent(A)))
 _fliptri(A::UnitLowerTriangular) = UnitUpperTriangular(parent(parent(A)))
 
+# LinearAlgebra scales a unit triangular matrix by copying it into `similar` of the
+# non-unit wrapper, which keeps a sparse parent's pattern with its values undefined, and
+# then scaling the whole parent. Scale instead the sparse copy, which stores the diagonal
+# and nothing outside the triangle.
+for (T, UT) in ((:UpperTriangular, :UnitUpperTriangular), (:LowerTriangular, :UnitLowerTriangular))
+    @eval begin
+        (*)(A::$UT{<:Any,<:SparseMatrixCSCOrView}, x::Number) = $T(sparse(A)) * x
+        (*)(x::Number, A::$UT{<:Any,<:SparseMatrixCSCOrView}) = x * $T(sparse(A))
+        (/)(A::$UT{<:Any,<:SparseMatrixCSCOrView}, x::Number) = $T(sparse(A)) / x
+        (\)(x::Number, A::$UT{<:Any,<:SparseMatrixCSCOrView}) = x \ $T(sparse(A))
+    end
+end
+
 # The kernels for a product with a sparse vector write `y` entry by entry, so the product
 # for a fixed `y` is formed in a dense vector and copied, which checks it against the pattern
 _mul_fixed!(y, tA, A, x, alpha, beta) = copyto!(y, mul!(Vector(y), tA, A, x, alpha, beta))
