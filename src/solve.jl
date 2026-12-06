@@ -12,8 +12,8 @@
 # `factorize` from the structure of a sparse matrix, `_sparse_ldiv` is that method for `\`,
 # and the other `_sparse_*` helpers convert its factor and solution; `_hermitian_ldiv` is the
 # method of `\` for a Hermitian matrix that a solver factorizes by `cholesky`; `_lu_eltype`
-# is the eltype a solver takes a sparse matrix in for `lu`, and `_lu_fallback` is `lu` for a
-# matrix that no solver takes.
+# is the eltype a solver takes a sparse matrix in for `lu`, `_lu_fallback` is `lu` for a
+# matrix that no solver takes, and `_generic_lu` is LinearAlgebra's generic `lu`.
 #
 # Sections, in order:
 # - Result containers for `\` and `/`
@@ -378,11 +378,13 @@ function lu(A::AbstractSparseMatrixCSC; kws...)
     return _lu_fallback(A; kws...)
 end
 
-# `lu` of a sparse matrix that no solver takes, in the eltype and index type it has. This is
-# LinearAlgebra's generic `lu`, which factorizes a copy in place with its dense algorithm,
-# spelled out so as to reach it without `invoke`. A solver that adds methods here decides
-# instead what happens to the eltypes it does not take, such as converting them by `float`.
-_lu_fallback(A; kws...) =
+# `lu` of a sparse matrix that no solver takes, in the eltype and index type it has: by
+# default `_generic_lu`, LinearAlgebra's generic `lu`, which factorizes a copy in place with
+# its dense algorithm, spelled out so as to reach it without `invoke`. A solver that adds
+# methods to `_lu_fallback` decides instead what happens to the eltypes it does not take,
+# such as converting them by `float`.
+_lu_fallback(A; kws...) = _generic_lu(A; kws...)
+_generic_lu(A; kws...) =
     lu!(LinearAlgebra._lucopy(A, LinearAlgebra.lutype(LinearAlgebra._valeltype(A))); kws...)
 
 # LinearAlgebra's generic `lu` of a wrapper or a view copies it into a sparse matrix, and hands

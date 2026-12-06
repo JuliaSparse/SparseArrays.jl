@@ -16,7 +16,7 @@ using SparseArrays
 using SparseArrays: getcolptr, getrowval, getnzval, AbstractSparseMatrixCSC, _checkconvertible,
     _check_workspace_aliasing
 import SparseArrays: nnz, _lu_eltype, _lu_fallback
-using SparseArrays: _sparse_ldiv, _convert_solution, _ldiv_eltype, FixedSparseCSC
+using SparseArrays: _sparse_ldiv, _convert_solution, _ldiv_eltype, _generic_lu, FixedSparseCSC
 
 import Serialization: AbstractSerializer, deserialize, serialize
 using Serialization
@@ -477,6 +477,10 @@ function _lu_fallback(A::AbstractSparseMatrixCSC; kws...)
     eltype(B) === eltype(A) && _throw_lu_unsupported(A)
     return lu(B; kws...)
 end
+# Whether `lu` of a sparse matrix of eltype `Tv` and index type `Ti` reaches UMFPACK, as it is
+# or converted by `float` as above, rather than throwing.
+umfpack_takes(::Type{Tv}, ::Type{Ti}) where {Tv,Ti} = _lu_eltype(Tv, Ti) !== nothing ||
+    (Tv <: Number && isconcretetype(Tv) && _lu_eltype(float(Tv), Ti) !== nothing)
 _throw_lu_unsupported(A) =
     throw(ArgumentError(string("matrix type ", typeof(A), " not supported. ",
     "Try lu(convert(SparseMatrixCSC{Float64/ComplexF64,Int}, A)) for ",
@@ -486,7 +490,12 @@ _throw_lu_unsupported(A) =
 # We could do this as lu(A') = lu(A)' with UMFPACK, but the user could want to do one over the other
 lu(A::AdjOrTrans{T,S}; kws...) where {T<:UMFVTypes, S<:AbstractSparseMatrixCSC{T}} =
     lu(copy(A); kws...)
-lu(A::HermOrSym{<:Any,<:Union{AbstractSparseMatrixCSC,SubArray{<:Any,2,<:AbstractSparseMatrixCSC}}}; kws...) = lu(sparse(A); kws...)
+# A `Symmetric` or `Hermitian` sparse matrix that UMFPACK does not take, such as one of
+# `BigFloat` or with `Int16` indices, takes LinearAlgebra's generic `lu`, as a dense one does.
+function lu(A::HermOrSym{<:Any,<:Union{AbstractSparseMatrixCSC,SubArray{<:Any,2,<:AbstractSparseMatrixCSC}}}; kws...)
+    S = sparse(A)
+    return umfpack_takes(eltype(S), indtype(S)) ? lu(S; kws...) : _generic_lu(S; kws...)
+end
 
 LinearAlgebra._lu(::AbstractSparseMatrixCSC, ::LinearAlgebra.PivotingStrategy; kwargs...) =
     error("Pivoting Strategies are not supported by `SparseMatrixCSC`s")
@@ -1285,13 +1294,20 @@ sparsecopy(P::SubArray{<:Any,2,<:AbstractSparseMatrixCSC}) = SparseMatrixCSC(par
 # Any other wrapper of a `SparseMatrixCSC`, such as a complex symmetric one or one of
 # integers, is solved as the full sparse matrix by its structure, with the LU where it is
 # not triangular, and its solution has the eltype that dense `\` gives. An index type that
-# UMFPACK does not take is widened to `Int` first.
+# UMFPACK does not take is widened to `Int` first. An eltype that UMFPACK does not take, such
+# as `BigFloat`, is solved as LinearAlgebra solves it, in that eltype.
 umfindices(S::SparseMatrixCSC{<:Any,<:UMFITypes}) = S
 umfindices(S::SparseMatrixCSC) = SparseMatrixCSC{eltype(S),Int}(S)
 function symherm_ldiv(A, B)
+    umfpack_takes(eltype(A), Int) || return generic_symherm_ldiv(A, B)
     S = umfindices(sparse(A))
     return _convert_solution(_ldiv_eltype(S, B), _sparse_ldiv(identity, S, B, Val(false)))
 end
+
+# LinearAlgebra's `\` for a `Symmetric` or `Hermitian` matrix, written out to reach it without
+# `invoke`; its `lu` is the generic one above
+generic_symherm_ldiv(A, B::AbstractVector) = factorize(A) \ B
+generic_symherm_ldiv(A, B) = (isdiag(A) ? Diagonal(A) : lu(A)) \ B
 
 for TB in SymHermSolveRHS
     @eval begin

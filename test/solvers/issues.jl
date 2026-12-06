@@ -303,6 +303,18 @@ end
     @test cond(sparse(Float32[1 2; 3 4]), 1) isa Float32
 end
 
+@testset "Symmetric sparse matrices with eltypes or index types UMFPACK does not take" begin
+    # they take LinearAlgebra's generic LU, as in Julia 1.12, instead of throwing
+    A = sparse(big.([4.0 1 0; 1 4 1; 0 1 4]))
+    b = big.([1.0, 2, 3])
+    @test (A \ b)::Vector{BigFloat} ≈ Matrix(A) \ b
+    @test (Symmetric(A) \ [b b])::Matrix{BigFloat} ≈ Matrix(A) \ [b b]
+    @test det(Symmetric(A)) ≈ 56
+    A16 = SparseMatrixCSC{Float64,Int16}(A)
+    @test lu(Symmetric(A16)) isa LU{Float64,SparseMatrixCSC{Float64,Int16}}
+    @test A16 \ sparse([1.0 2; 3 4; 5 6]) ≈ Matrix(A) \ [1.0 2; 3 4; 5 6]
+end
+
 @testset "the names SuiteSparse.jl binds exist" begin
     # JuliaSparse/SuiteSparse.jl, which Julia ships as a stdlib, binds these at load time
     for name in (:increment, :increment!, :decrement, :decrement!, :LibSuiteSparse,
