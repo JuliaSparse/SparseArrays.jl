@@ -54,11 +54,14 @@ public sparse!, spzeros!
 
 # Whether scalar `setindex!` can leave `v` unstored. `===` keeps `-0.0`, `missing` and duals
 # with nonzero partials stored (#296), but a fresh `big(0)` is never `===` `zero(BigInt)` (#389).
+# `zero(Tv)` is taken only for a concrete or a numeric eltype: one such as `Any` or a `Union`
+# with `Nothing` has none, and is decided by `iszero` like a non-bits value.
 @inline function _isimplicitzero(v, ::Type{Tv}) where Tv
     v isa AbstractArray && return false
-    isbits(v) && return v === zero(Tv)
+    isbits(v) && _haszero(Tv) && return v === zero(Tv)
     return iszero(v) === true && !(v isa AbstractFloat && signbit(v))
 end
+_haszero(::Type{Tv}) where Tv = isconcretetype(Tv) || nonmissingtype(Tv) <: Number
 
 ## Functions to switch to 0-based indexing to call external sparse solvers
 
@@ -193,6 +196,8 @@ const SparseMatrixCSCSymmHerm{Tv,Ti} = HermOrSym{Tv,<:SparseMatrixCSCOrView{Tv,T
 
 # dense operands of the sparse-dense kernels
 const DenseMatrixUnion = Union{StridedMatrix, BitMatrix}
+# dense operands of the solvers, which copy an adjoint or transpose
+const StridedVecOrMatMaybeAdjOrTrans{Tv} = Union{StridedVecOrMat{Tv}, AdjOrTrans{Tv,<:StridedVecOrMat}}
 # LinearAlgebra wrappers of a matrix of type MT, and those plus 2-d views (for dot)
 const MatrixWrappers{T,MT} = Union{AdjOrTrans{T,MT}, HermOrSym{T,MT}, UpperOrLowerTriangular{T,MT}, UpperHessenberg{T,MT}}
 const MatrixWrappersOrView{T,MT} = Union{SubArray{T,2,MT}, MatrixWrappers{T,MT}}

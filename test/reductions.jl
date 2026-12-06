@@ -96,6 +96,11 @@ along(f::F, X, dims) where {F} = f(X; dims)
         end
         @static if COMPREHENSIVE
         @test mapreduce(x -> iszero(x) ? Int8(100) : 1000.0, +, sparse([1, 0, 0])) === 1200.0
+        # a `Rational` or `Complex` of small integers keeps its type, and the `Complex` wraps
+        R = sparse([1], [1], Rational{Int8}[1//2], 2, 2)
+        @test sum(view(R, :, 1:2)) === sum(Matrix(R))
+        c = sparsevec([1], Complex{Int8}[1 + 2im], 300)
+        @test sum(x -> x + one(x), c) === sum(x -> x + one(x), Vector(c))
         # a stored `Inf` or `NaN` is not absorbed by an unstored zero
         @test isnan(prod(sparse([0.0 Inf; 1.0 2.0])))
         # nor is an unstored zero lost when the product of the stored entries overflows

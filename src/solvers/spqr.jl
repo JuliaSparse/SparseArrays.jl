@@ -2,10 +2,10 @@
 
 module SPQR
 
-import Base: \, *
+import Base: \, *, /
 using Base: require_one_based_indexing
 using LinearAlgebra
-using LinearAlgebra: AbstractQ, AdjOrTrans, AdjointQ, AdjointAbsVec, AdjointFactorization, copy_similar
+using LinearAlgebra: AbstractQ, AdjOrTrans, AdjointQ, AdjointAbsVec, TransposeAbsVec, AdjointFactorization, copy_similar
 using ..LibSuiteSparse: SuiteSparseQR_C, SuiteSparseQR_i_C
 
 # ordering options */
@@ -31,6 +31,7 @@ const ORDERINGS = [ORDERING_FIXED, ORDERING_NATURAL, ORDERING_COLAMD, ORDERING_C
 using ..SparseArrays
 using ..SparseArrays: getcolptr, getrowval, getnzval, FixedSparseCSC, AbstractSparseMatrixCSC,
     _unsafe_unfix, SparseQMatOperand, SparseQVecOperand, _check_workspace_aliasing
+using ..SparseArrays: StridedVecOrMatMaybeAdjOrTrans
 using ..CHOLMOD
 using ..CHOLMOD: change_stype!, free!
 
@@ -623,8 +624,9 @@ for the keyword arguments and the sparse `Q`.
 The factorization `F` satisfies `A[F.prow, F.pcol] == F.L * F.Q`, where `F.L` is a lower
 triangular sparse matrix and `F.Q` the adjoint of the `Q` of the QR factorization. `F \\ b`
 solves the underdetermined system `A * x == b` for a wide `A` and returns the minimum-norm
-solution, as for dense `lq`. `F'` is the QR factorization of `A'`, and `lq(A')` reuses `qr(A)`
-without a copy.
+solution, as for dense `lq`. When `A` is rank deficient and the system has no solution, it
+returns the minimum-norm least-squares solution, as dense `\\` does. `F'` is the QR
+factorization of `A'`, and `lq(A')` reuses `qr(A)` without a copy.
 
 # Examples
 ```jldoctest
@@ -773,8 +775,8 @@ julia> qr(A)\\fill(1.0, 4)
 # Any other right-hand side is copied into an Array that the methods above accept.
 (\)(F::QRSparseOrAdjoint, B::AbstractVecOrMat) = (G = _promoted_factor(F, B); G\_rhs_array(G, B))
 
-function LinearAlgebra.ldiv!(X::StridedVecOrMat{T}, F::QRSparse{T}, B::StridedVecOrMat{T};
-                             workspace::Union{Nothing,SpqrWS{T}} = nothing) where {T}
+function _ldiv_qr!(X::StridedVecOrMat{T}, F::QRSparse{T}, B::StridedVecOrMat{T},
+                   workspace::Union{Nothing,SpqrWS{T}}) where {T}
     LinearAlgebra.checkaliasing(X, F) # X may be B, which is read into the workspace first
     _check_workspace_aliasing(workspace, X, B, F)
     if size(F, 1) != size(B, 1)
@@ -842,10 +844,9 @@ end
 
 Solve the underdetermined system ``A^*x=b`` when `F` is the sparse QR factorization of the
 tall matrix ``A``, i.e. `F = qr(A)` with `size(A, 1) >= size(A, 2)`. The minimum-norm
-solution is returned; when ``A`` is rank deficient, the equations corresponding to the
-dependent columns of ``A`` are dropped, mirroring the basic solution returned by
-`F \\ B`. Overdetermined systems are not supported here as they would require a
-factorization of ``A^*`` rather than of ``A``.
+solution is returned, as dense `\\` does; when ``A`` is rank deficient and the system has
+no solution, it is the minimum-norm least-squares solution. Overdetermined systems are not
+supported here as they would require a factorization of ``A^*`` rather than of ``A``.
 
 # Examples
 ```jldoctest
@@ -871,8 +872,8 @@ julia> A'x
 """
 (\)(F::AdjointQRSparse, B::AbstractVecOrMat)
 
-function LinearAlgebra.ldiv!(X::StridedVecOrMat{T}, Fadj::AdjointQRSparse{T}, B::StridedVecOrMat{T};
-                             workspace::Union{Nothing,SpqrWS{T}} = nothing) where {T}
+function _ldiv_qr!(X::StridedVecOrMat{T}, Fadj::AdjointQRSparse{T}, B::StridedVecOrMat{T},
+                   workspace::Union{Nothing,SpqrWS{T}}) where {T}
     LinearAlgebra.checkaliasing(X, Fadj)
     _check_workspace_aliasing(workspace, X, B, Fadj)
     F = parent(Fadj)
@@ -904,20 +905,27 @@ function LinearAlgebra.ldiv!(X::StridedVecOrMat{T}, Fadj::AdjointQRSparse{T}, B:
         end
     end
 
-    # Zero the free variables so that Q*W is the minimum-norm solution. When A is
-    # rank deficient this also drops the equations that the leading block of R
-    # cannot represent, which is the counterpart of the basic solution above.
+    W_rnk = @view(W[Base.OneTo(rnk), :])
+    if 0 < rnk < n
+        # A is rank deficient, so Pcol'*B need not lie in the range of R', and a
+        # triangular solve with the leading block would drop the equations past the
+        # rank. The leading rnk rows of R have full row rank, so R[1:rnk, :]'*W = Pcol'*B
+        # has a unique least-squares solution, which their QR factorization gives.
+        Rl = copy(adjoint(F.R[Base.OneTo(rnk), :]))
+        W_rnk .= qr(Rl) \ @view(W[Base.OneTo(n), :])
+    else
+        # Solve R'*W = Pcol'*B by forward substitution. See the ldiv! above for why
+        # generic_trimatdiv! is called directly rather than through LowerTriangular.
+        LinearAlgebra.generic_trimatdiv!(W_rnk, 'U', 'N', adjoint,
+                                         @view(F.R[:, Base.OneTo(rnk)]), W_rnk)
+    end
+
+    # Zero the free variables so that Q*W is the minimum-norm least-squares solution
     for j in axes(W, 2)
         for i in (rnk + 1):m
             W[i, j] = zero(T)
         end
     end
-
-    # Solve R'*W = Pcol'*B by forward substitution. See the ldiv! above for why
-    # generic_trimatdiv! is called directly rather than through LowerTriangular.
-    W_rnk = @view(W[Base.OneTo(rnk), :])
-    LinearAlgebra.generic_trimatdiv!(W_rnk, 'U', 'N', adjoint,
-                                     @view(F.R[:, Base.OneTo(rnk)]), W_rnk)
 
     # Multiply by Q and undo the row permutation, i.e. X[prow] = Q*W. W has
     # exactly m rows, which is what Q acts on.
@@ -932,37 +940,89 @@ function LinearAlgebra.ldiv!(X::StridedVecOrMat{T}, Fadj::AdjointQRSparse{T}, B:
 end
 
 const TransposeQRSparse{Tv} = LinearAlgebra.TransposeFactorization{Tv,<:QRSparse{Tv}}
+# `F`, `F'` and `transpose(F)`
+const QRSparseFactors{Tv} = Union{QRSparse{Tv},AdjointQRSparse{Tv},TransposeQRSparse{Tv}}
 
 # transpose(A) == conj(A'), so a transposed solve is a conjugated adjoint solve
-LinearAlgebra.ldiv!(X::StridedVecOrMat{T}, Ft::TransposeQRSparse{T}, B::StridedVecOrMat{T};
-                    workspace::Union{Nothing,SpqrWS{T}} = nothing) where {T<:Real} =
-    ldiv!(X, parent(Ft)', B; workspace)
-function LinearAlgebra.ldiv!(X::StridedVecOrMat{T}, Ft::TransposeQRSparse{T}, B::StridedVecOrMat{T};
-                             workspace::Union{Nothing,SpqrWS{T}} = nothing) where {T<:Complex}
+_ldiv_qr!(X::StridedVecOrMat{T}, Ft::TransposeQRSparse{T}, B::StridedVecOrMat{T},
+          workspace::Union{Nothing,SpqrWS{T}}) where {T<:Real} =
+    _ldiv_qr!(X, parent(Ft)', B, workspace)
+function _ldiv_qr!(X::StridedVecOrMat{T}, Ft::TransposeQRSparse{T}, B::StridedVecOrMat{T},
+                   workspace::Union{Nothing,SpqrWS{T}}) where {T<:Complex}
     _check_workspace_aliasing(workspace, X, B, Ft)
-    return conj!(ldiv!(X, parent(Ft)', conj(B); workspace))
+    return conj!(_ldiv_qr!(X, parent(Ft)', conj(B), workspace))
 end
 
 # A complex right-hand side with a real factorization is solved for its real and its
 # imaginary part. The first solve checks the sizes, before X is written.
-function LinearAlgebra.ldiv!(X::StridedVecOrMat{Complex{T}},
-                             F::Union{QRSparse{T},AdjointQRSparse{T},TransposeQRSparse{T}},
-                             B::StridedVecOrMat{Complex{T}};
-                             workspace::Union{Nothing,SpqrWS{T}} = nothing) where {T<:Real}
+function _ldiv_qr!(X::StridedVecOrMat{Complex{T}}, F::QRSparseFactors{T},
+                   B::StridedVecOrMat{Complex{T}}, workspace::Union{Nothing,SpqrWS{T}}) where {T<:Real}
     LinearAlgebra.checkaliasing(X, F)
     _check_workspace_aliasing(workspace, X, B, F)
-    Xr = ldiv!(similar(X, T), F, real(B); workspace)
-    Xi = ldiv!(similar(X, T), F, imag(B); workspace)
+    Xr = _ldiv_qr!(similar(X, T), F, real(B), workspace)
+    Xi = _ldiv_qr!(similar(X, T), F, imag(B), workspace)
     return map!(complex, X, Xr, Xi)
 end
 
+# Any other operands: one copy of B, of the eltype of X, so that the kernels above check
+# the sizes before X is written. An output that is not strided is solved into a copy.
+function _ldiv_qr!(X::AbstractVecOrMat, F::QRSparseFactors, B::AbstractVecOrMat,
+                   workspace::Union{Nothing,SpqrWS})
+    require_one_based_indexing(X, B)
+    LinearAlgebra.checkaliasing(X, F)
+    _check_workspace_aliasing(workspace, X, B, F)
+    Bc = copyto!(Array{eltype(X)}(undef, size(B)), B)
+    Xc = X isa StridedVecOrMat ? X : Array{eltype(X)}(undef, size(X))
+    _ldiv_qr!(Xc, F, Bc, workspace)
+    Xc === X || copyto!(X, Xc)
+    return X
+end
+
+# As `transpose(F) \ B` does, conjugate B before converting it, so that both give the same
+# signs of zero.
+_ldiv_qr!(X::AbstractVecOrMat, Ft::TransposeQRSparse{<:Complex}, B::AbstractVecOrMat,
+          workspace::Union{Nothing,SpqrWS}) =
+    conj!(_ldiv_qr!(X, parent(Ft)', conj(B), workspace))
+
+# The output is strided, or an adjoint or transpose of a strided matrix, of the eltype of
+# the factorization or complex for a real one. Any right-hand side converts. The methods for
+# a vector and for a matrix resolve ambiguities with LinearAlgebra's `ldiv!(Y, ::Factorization, B)`.
+for (TX, TB) in ((:StridedVecOrMatMaybeAdjOrTrans, :AbstractVecOrMat), (:StridedVector, :AbstractVector),
+                 (:StridedVecOrMatMaybeAdjOrTrans, :AbstractMatrix))
+    @eval begin
+        LinearAlgebra.ldiv!(X::$TX{T}, F::QRSparseFactors{T}, B::$TB;
+                            workspace::Union{Nothing,SpqrWS{T}} = nothing) where {T} =
+            _ldiv_qr!(X, F, B, workspace)
+        LinearAlgebra.ldiv!(X::$TX{Complex{T}}, F::QRSparseFactors{T}, B::$TB;
+                            workspace::Union{Nothing,SpqrWS{T}} = nothing) where {T<:Real} =
+            _ldiv_qr!(X, F, B, workspace)
+    end
+end
+
 # In place, only for a square A, whose solution has the size of B.
-function LinearAlgebra.ldiv!(F::Union{QRSparse{T},AdjointQRSparse{T},TransposeQRSparse{T}},
-                             B::StridedVecOrMat{<:Union{T,Complex{T}}};
+function LinearAlgebra.ldiv!(F::QRSparseFactors{T},
+                             B::Union{StridedVecOrMat{<:Union{T,Complex{T}}},
+                                      AdjOrTrans{<:Union{T,Complex{T}},<:StridedVecOrMat}};
                              workspace::Union{Nothing,SpqrWS{T}} = nothing) where {T}
     LinearAlgebra.checkaliasing(B, F)
     LinearAlgebra.checksquare(F)
     return copyto!(B, ldiv!(similar(B), F, B; workspace))
 end
+
+# `B / F` is `(F' \ B')'`, as for dense matrices: the minimum-norm solution for the QR
+# factorization of a tall matrix, and the least squares solution for its adjoint.
+(/)(B::AbstractMatrix, F::QRSparseOrAdjoint) = _rdiv_qr(B, F)
+# resolve the ambiguities with LinearAlgebra's `/` of a complex B by a real factorization
+(/)(B::Union{Matrix{Complex{T}},AdjOrTrans{Complex{T},Vector{Complex{T}}}},
+    F::QRSparseOrAdjoint{T}) where {T<:LinearAlgebra.BlasReal} = _rdiv_qr(B, F)
+(/)(B::Matrix{Complex{T}}, F::AdjointQRSparse{T}) where {T<:LinearAlgebra.BlasReal} = _rdiv_qr(B, F)
+(/)(B::Adjoint{Complex{T},Vector{Complex{T}}}, F::AdjointQRSparse{T}) where {T<:LinearAlgebra.BlasReal} =
+    _rdiv_qr(B, F)
+_rdiv_qr(B::AbstractMatrix, F) = copy(adjoint(adjoint(F) \ adjoint(B)))
+_rdiv_qr(B::AdjointAbsVec, F) = adjoint(adjoint(F) \ parent(B))
+_rdiv_qr(B::TransposeAbsVec, F) = transpose(conj!(adjoint(F) \ conj(parent(B))))
+
+# In place, only for a square A, as LinearAlgebra does for `F'` and `transpose(F)`.
+LinearAlgebra.rdiv!(B::AbstractMatrix, F::QRSparse) = transpose(ldiv!(transpose(F), transpose(B)))
 
 end # module

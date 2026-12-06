@@ -352,8 +352,9 @@ nnz(S::Union{SparseMatrixCSCColumnSubset,_SparseTriOrSymHerm}) = nnz1(S)
 nnz(S::SparseMatrixCSCView) = length(_storedinds(S))
 nnz1(S) = @inbounds sum(length.(getnzrange.(Ref(S), axes(S, 2))))
 
-function Base._simple_count(pred, S::SparseMatrixCSCOrColumnSubset, init::T) where T
-    init + T(count(pred, nzvalview(S)) + pred(zero(eltype(S)))*(widelength(S) - nnz(S)))
+function Base._simple_count(pred, S::SparseMatrixCSCOrColumnSubset, init)
+    n = count(pred, nzvalview(S)) + pred(zero(eltype(S)))*(widelength(S) - nnz(S))
+    return _count_total(init, n, widelength(S))
 end
 # the entries of a lazy adjoint or transpose are those of its parent, each under the wrapper
 Base._simple_count(pred, S::AdjOrTrans{<:Any,<:SparseMatrixCSCOrColumnSubset}, init) =
@@ -878,7 +879,7 @@ function copyto!(dest::AbstractMatrix, Rdest::CartesianIndices{2},
     checkbounds(dest, Rdest)
     checkbounds(src, Rsrc)
     src′ = Base.unalias(dest, src)
-    _is_fixed(dest) && _checkfixedcopyto(dest, Rdest, src′, Rsrc)
+    _is_fixed(dest) ? _checkfixedcopyto(dest, Rdest, src′, Rsrc) : _checkblockconvert(eltype(dest), src′, Rsrc)
     for I in Rdest
         @inbounds dest[I] = zero(T) # implicitly convert to eltype(dest), throw if not possible
     end
@@ -893,6 +894,17 @@ function copyto!(dest::AbstractMatrix, Rdest::CartesianIndices{2},
         end
     end
     return dest
+end
+
+# Find the stored entry of the block that does not convert before the block is zeroed. A
+# check that cannot fail compiles away.
+_checkblockconvert(::Type{Tv}, ::AbstractSparseMatrixCSC{<:Tv}, ::CartesianIndices{2}) where {Tv} = nothing
+function _checkblockconvert(::Type{Tv}, src::AbstractSparseMatrixCSC, Rsrc::CartesianIndices{2}) where {Tv}
+    rows, cols = Rsrc.indices
+    for col in cols, ptr in nzrange(src, col)
+        getrowval(src)[ptr] in rows && convert(Tv, getnzval(src)[ptr])
+    end
+    return nothing
 end
 
 # A fixed destination takes a stored entry of `src` only where it has one itself. Find the
@@ -1483,19 +1495,14 @@ end
 
 ## Sorting
 
-#sorting TODO: integrate with `Base.Sort.IEEEFloatOptimization`'s partitioning by zero
-searchsortedfirst_discard_keywords(v::AbstractVector, x; lt=isless, by=identity,
-    rev::Union{Bool,Nothing}=nothing, order::Base.Order.Ordering=Forward, kws...) =
-        searchsortedfirst(v, x, Base.Order.ord(lt,by,rev,order))
-
 """
     sort!(A::AbstractSparseMatrixCSC; dims::Integer, kws...)
 
 Sort `A` in place along dimension `dims`, moving its stored entries to their sorted
-positions without adding new stored entries, so that `nnz(A)` is unchanged. Within each
-column (or row), stored values that compare equal to zero under the ordering are grouped
-after the structural zeros, so the result may differ from the dense `sort!` for orderings
-that do not distinguish stored values from zero (such as `by = iszero`).
+positions without adding new stored entries, so that `nnz(A)` is unchanged. The result
+equals the stable dense `sort!`: within each column (or row), stored values that compare
+equal to zero under the ordering keep their original order relative to the structural
+zeros.
 
 `A` may not be a `FixedSparseCSC`, since its row indices are read-only; use
 [`sort`](@ref) instead.
@@ -1518,13 +1525,15 @@ function Base.sort!(A::AbstractSparseMatrixCSC; dims::Integer, kws...)
     return A
 end
 
-# each column view is sorted through the sparse vector `sort!`; one scratch buffer is
-# shared between the columns so that Base does not allocate a fresh one per column
+# each column view is sorted through the kernel of the sparse vector `sort!`; one scratch
+# buffer is shared between the columns so that Base does not allocate a fresh one per
+# column, and so is the kernel's buffer
 function _sortcolumns!(A::AbstractSparseMatrixCSC; scratch=nothing, kws...)
     require_one_based_indexing(A)
     scratch = something(scratch, Vector{eltype(A)}(undef, 0))
+    zpos = Int[]
     for j in axes(A, 2)
-        sort!(view(A, :, j); scratch, kws...)
+        _sortstored!(view(A, :, j), zpos; scratch, kws...)
     end
     # with no columns there is nothing to sort, but the keywords are still validated
     size(A, 2) == 0 && sort!(view(getnzval(A), 1:0); scratch, kws...)
