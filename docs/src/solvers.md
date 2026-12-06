@@ -23,9 +23,17 @@ Sparse factorizations call SuiteSparse:
 | [`qr`](@ref SparseArrays.SPQR.qr) | [`SPQR.QRSparse`](@ref SparseArrays.SPQR.QRSparse) | SPQR |
 | [`lq`](@ref SparseArrays.SPQR.lq) | `SPQR.AdjointQRSparse`, the adjoint of `qr(A')` | SPQR |
 
+UMFPACK works in `Float64` and `ComplexF64` with `Int32` or `Int64` indices, and `lu`
+converts matrices of other standard number types, such as `Float32` or `Int`, to these.
+For any other matrix, such as one of `BigFloat` or of dual numbers, or one with another
+index type, `lu` returns a `LinearAlgebra.LU` with sparse factors, computed in Julia with
+partial pivoting and no fill-reducing column ordering. Builds without the GPL-licensed
+libraries use it for every sparse matrix.
+
 For a sparse `A` and a dense `b`, `A \ b` picks a method from the structure of `A` and
 returns a dense result. `factorize(A)` makes the same choice and returns the
-factorization.
+factorization. With a sparse `b` the result is sparse, as described under *Sparse
+right-hand sides* in the SparseArrays manual.
 
 * Diagonal or triangular: substitution, no factorization.
 * Hermitian (symmetric, if real): [`cholesky`](@ref SparseArrays.CHOLMOD.cholesky). If

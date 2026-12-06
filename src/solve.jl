@@ -4,18 +4,20 @@
 # sparse vector, and the kernels behind them. Division by a number or a `Diagonal` scales the
 # stored entries, so it lives with the products in `matmul.jl`. The factorizations belong to
 # the solvers, in `solvers/`, and are reached only through the generic `lu`, `qr`, `lq`,
-# `cholesky`, `factorize` and `\`. Sparse `lu` picks here the eltype a matrix is factorized in
-# and the solver that factorizes it, and the determinant of a Hermitian matrix the factorization
-# that it is taken from.
+# `cholesky`, `factorize` and `\`, except the kernels written in Julia for a sparse
+# right-hand side, the triangular solve and `sparselu`, in `sparselu.jl`. Sparse `lu`
+# picks here the eltype a matrix is factorized in and the solver that factorizes it, and the
+# determinant of a Hermitian matrix the factorization that it is taken from.
 #
 # Names: `_trimatdiv!` solves with a sparse triangle into a dense destination, and is what
 # LinearAlgebra's `generic_trimatdiv!` calls; `_bystructure` picks the method of `\` and
-# `factorize` from the structure of a sparse matrix, `_sparse_ldiv` is that method for `\`,
-# and the other `_sparse_*` helpers convert its factor and solution; `_hermitian_ldiv` is the
-# method of `\` for a Hermitian matrix that a solver factorizes by `cholesky`; `_lu_eltype`
-# is the eltype a solver takes a sparse matrix in for `lu`, and `_lu_fallback` is `lu` for a
-# matrix that no solver takes; `_symherm_det`, `_symherm_logdet` and `_symherm_logabsdet` are
-# `det`, `logdet` and `logabsdet` of a `Symmetric` or `Hermitian` matrix that the solvers take;
+# `factorize` from the structure of a sparse matrix, `_sparse_ldiv` is that method for `\`
+# with a dense right-hand side and `_sparse_rhs_solve` for a sparse one, and the other
+# `_sparse_*` helpers convert its factor and solution; `_hermitian_ldiv` is the method of `\`
+# for a Hermitian matrix that a solver factorizes by `cholesky`; `_lu_eltype` is the eltype a
+# solver takes a sparse matrix in for `lu`, and `_lu_fallback` is `lu` for a matrix that no
+# solver takes; `_symherm_det`, `_symherm_logdet` and `_symherm_logabsdet` are `det`, `logdet`
+# and `logabsdet` of a `Symmetric` or `Hermitian` matrix that the solvers take;
 # `_rdiv_factorization!` is `rdiv!` with a factorization of a solver, or its adjoint or transpose.
 #
 # Sections, in order:
@@ -23,6 +25,7 @@
 # - Sparse triangle \ dense
 # - Dense triangle \ sparse vector
 # - Sparse matrix \ dense: the method by structure
+# - Sparse \ sparse and sparse / sparse triangle: a sparse solution
 # - Sparse `lu`: the solver by eltype
 # - `factorize`
 # - `det`, `logdet` and `logabsdet` of a Hermitian matrix
@@ -368,27 +371,157 @@ function _hermitian_ldiv(A::HermOrSym{<:Any,<:SparseMatrixCSC}, B)
 end
 
 
+# ---- Sparse \ sparse and sparse / sparse triangle: a sparse solution ----
+
+# Whether the stored values of `A` are finite. The sparse kernels skip the parts of `A` that
+# `B` does not reach, where a dense solve can turn an Inf or a NaN of `A` into a NaN of the
+# solution, or throw; a matrix with one is solved as with a dense `B`, for the same result.
+_allfinite(A::AbstractSparseMatrixCSC) = _allfinite(view(nonzeros(A), 1:nnz(A)))
+# a view of columns stores its values in its parent; a value outside the view gives the same
+# result on both routes
+_allfinite(A::SparseMatrixCSCView) = _allfinite(parent(A))
+# x - x is zero for a finite float and NaN otherwise; a sum without a branch, or an `init`,
+# vectorizes
+_allfinite(v::AbstractVector{<:Union{Base.IEEEFloat,Complex{<:Base.IEEEFloat}}}) =
+    isempty(v) || iszero(sum(x -> x - x, v))
+_allfinite(v::AbstractVector) = all(_isfinite, v)
+_isfinite(x::Number) = isfinite(x)
+_isfinite(x) = true
+
+# A solution computed with a dense right-hand side, stored sparse. The assertion keeps the
+# result inferred when inference gives up on the dense solve, as it does for an index type
+# that the solvers do not take.
+_sparse_solution(X, ::Type{T}, ::Type{Ti}) where {T,Ti} =
+    convert(SparseMatrixCSC{T,Ti}, sparse(X))::SparseMatrixCSC{T,Ti}
+
+# The eltype a sparse right-hand side is solved in when `A` is factorized, and `A` in the
+# eltype it is factorized in: floating point for rationals, as `_ldiv_eltype` gives.
+const _RationalOrComplex = Union{Rational, Complex{<:Rational}}
+_factoreltype(::Type{T}) where {T} = T
+_factoreltype(::Type{T}) where {T<:_RationalOrComplex} = float(T)
+_floatmatrix(A::AbstractSparseMatrixCSC) = A
+_floatmatrix(A::AbstractSparseMatrixCSC{<:_RationalOrComplex}) =
+    convert(SparseMatrixCSC{float(eltype(A)),indtype(A)}, A)
+
+# `A \ B` for a sparse `B`: substitution for a triangular `A` and `sparselu` for any other
+# square `A`, Hermitian or not, so that the result does not depend on the GPL solvers.
+# Each branch returns the same sparse type, so the result is inferrable, except for rationals,
+# whose triangle is solved exactly, as with a dense right-hand side. A rectangular `A`,
+# or one that stores an Inf or a NaN, goes through its dense-right-hand-side solve.
+function _sparse_rhs_solve(A::AbstractSparseMatrixCSC, B::SparseMatrixCSCOrView)
+    require_one_based_indexing(A, B)
+    m = size(A, 1)
+    size(B, 1) == m ||
+        throw(DimensionMismatch(lazy"the matrix has $m rows, but the right-hand side has $(size(B, 1))"))
+    return _sparse_rhs_solve(A, B, _solve_eltype(eltype(A), eltype(B)), promote_type(indtype(A), _rhs_indtype(B)))
+end
+function _sparse_rhs_solve(A::AbstractSparseMatrixCSC, B::SparseMatrixCSCOrView, ::Type{T}, ::Type{Ti}) where {T,Ti}
+    # As with a dense right-hand side, a triangle of rationals is solved exactly, while a matrix
+    # of rationals that is factorized is factorized, and solved, in floating point: exact
+    # elimination overflows `Rational{Int}`.
+    Tf = _factoreltype(T)
+    dense = A -> _sparse_solution(A \ Matrix(B), Tf, Ti)
+    _allfinite(A) || return dense(A)
+    lower = A -> _sptrisolve(A, true, false, B, T, Ti)
+    square = A -> _lusolve(_sparselu(_floatmatrix(A), nothing, :auto, true), B, Tf, Ti)
+    return _bystructure(A, lower, lower, A -> _sptrisolve(A, false, false, B, T, Ti), square,
+                        square, dense, dense)
+end
+
+# The kernels start the solution from the zero of its eltype, which an abstract eltype does
+# not have, so a matrix or right-hand side of one is solved as with a dense right-hand side,
+# as `\` with a sparse one did before it returned a sparse solution
+_sparse_rhs_eltypes(A, B) = isconcretetype(eltype(A)) && isconcretetype(eltype(B))
+
+function \(A::AbstractSparseMatrixCSC, B::SparseSolveRHS)
+    _sparse_rhs_eltypes(A, B) || return A \ Array(B)
+    return _rhs_shape(_sparse_rhs_solve(A, _rhs_matrix(B)), B)
+end
+for xformtype in (:Adjoint, :Transpose)
+    @eval function \(A::($xformtype){<:Any,<:AbstractSparseMatrixCSC}, B::SparseSolveRHS)
+        _sparse_rhs_eltypes(A, B) || return A \ Array(B)
+        return _rhs_shape(_sparse_rhs_solve(copy(A), _rhs_matrix(B)), B)
+    end
+end
+# a view, its adjoint or transpose, and a `Symmetric` or `Hermitian` wrapper are copied once,
+# in O(nnz), into the matrix they stand for
+\(A::SparseMatrixCSCView, B::SparseSolveRHS) = SparseMatrixCSC(A) \ B
+\(A::AdjOrTrans{<:Any,<:SparseMatrixCSCView}, B::SparseSolveRHS) =
+    wrapperop(A)(SparseMatrixCSC(parent(A))) \ B
+\(A::SparseMatrixCSCSymmHerm, B::SparseSolveRHS) = sparse(A) \ B
+
+_tri_eltype(A::UnitUpperOrUnitLowerTriangular, B) =
+    LinearAlgebra._inner_type_promotion(\, eltype(A), eltype(B))
+_tri_eltype(A, B) = _solve_eltype(eltype(A), eltype(B))
+
+function \(A::SparseTriangular, B::SparseSolveRHS)
+    _sparse_rhs_eltypes(A, B) || return A \ Array(B)
+    Bm = _rhs_matrix(B)
+    T = _tri_eltype(A, Bm)
+    Ti = promote_type(indtype(A), _rhs_indtype(Bm))
+    _allfinite(parent(A)) ||
+        return _rhs_shape(_sparse_solution(A \ Matrix(Bm), T, Ti), B)
+    X = _sptrisolve(parent(A), A isa LowerOrUnitLowerTriangular, A isa UnitUpperOrUnitLowerTriangular,
+                    Bm, T, Ti)
+    return _rhs_shape(X, B)
+end
+\(A::SparseAdjOrTransTriangular, B::SparseSolveRHS) = _sptriangular(A) \ B
+
+# `B / T` for a sparse triangular `T` and a sparse `B` is sparse as well: X * T == B is
+# transpose(T) * transpose(X) == transpose(B)
+_sparsecsc(B::AbstractSparseMatrixCSC) = B
+_sparsecsc(B::Union{SparseMatrixCSCView,AdjOrTrans{<:Any,<:SparseMatrixCSCOrView}}) = SparseMatrixCSC(B)
+function /(B::Union{SparseMatrixCSCOrView,AdjOrTrans{<:Any,<:SparseMatrixCSCOrView}},
+           T::Union{SparseTriangular,SparseAdjOrTransTriangular})
+    return copy(transpose(transpose(T) \ transpose(_sparsecsc(B))))
+end
+
+
 # ---- Sparse `lu`: the solver by eltype ----
 
 # A solver in `solvers/` adds a method of `lu` for the eltypes and index types it takes, and a
 # method of `_lu_eltype` that gives the eltype it takes a matrix of eltype `Tv` and index type
 # `Ti` in: that eltype itself, or a wider one that the matrix is converted to. `nothing` means
-# that no solver takes it.
+# that no solver takes it, and `lu` then factorizes the matrix in Julia.
 _lu_eltype(::Type, ::Type) = nothing
 
 function lu(A::AbstractSparseMatrixCSC; kws...)
-    Tv, Ti = eltype(A), indtype(A)
-    T = _lu_eltype(Tv, Ti)
+    Ti = indtype(A)
+    T = _lu_eltype(eltype(A), Ti)
     T === nothing || return lu(convert(SparseMatrixCSC{T,Ti}, A); kws...)
-    return _lu_fallback(A; kws...)
+    # A solver may take the eltype in floating point, as for integers or rationals, once an
+    # abstract eltype is narrowed to the values stored. Otherwise the matrix is factorized in
+    # the eltype that LinearAlgebra's generic `lu` takes.
+    V = _storedeltype(A)
+    T = isconcretetype(V) && V <: Number ? _lu_eltype(float(V), Ti) : nothing
+    T === nothing || return lu(convert(SparseMatrixCSC{T,Ti}, A); kws...)
+    return _lu_fallback(A, LinearAlgebra.lutype(V); kws...)
 end
 
-# `lu` of a sparse matrix that no solver takes, in the eltype and index type it has. This is
-# LinearAlgebra's generic `lu`, which factorizes a copy in place with its dense algorithm,
-# spelled out so as to reach it without `invoke`. A solver that adds methods here decides
-# instead what happens to the eltypes it does not take, such as converting them by `float`.
-_lu_fallback(A; kws...) =
-    lu!(LinearAlgebra._lucopy(A, LinearAlgebra.lutype(LinearAlgebra._valeltype(A))); kws...)
+# the eltype of a sparse matrix, or for an abstract one the type its stored values promote
+# to, as LinearAlgebra's `_valeltype` gives it for a dense matrix, in O(nnz)
+function _storedeltype(A::AbstractSparseMatrixCSC)
+    T = eltype(A)
+    isconcretetype(T) && return T
+    V = Union{}
+    nz = nonzeros(A)
+    for j in axes(A, 2), k in nzrange(A, j)
+        V = promote_type(V, typeof(nz[k]))
+    end
+    return V === Union{} ? T : V
+end
+
+# `lu` of a sparse matrix that no solver takes, such as one of `BigFloat` or of dual numbers,
+# in the eltype `T`: the sparse LU with partial pivoting of `sparselu.jl`, which returns a
+# `LinearAlgebra.LU` with sparse factors. It takes the keywords of LinearAlgebra's `lu`, but
+# none of the solvers'.
+function _lu_fallback(A::AbstractSparseMatrixCSC, ::Type{T}; check::Bool = true,
+                      allowsingular::Bool = false, kws...) where {T}
+    isempty(kws) || throw(ArgumentError(string("`lu` of a ", typeof(A), " takes only the keywords ",
+        "`check` and `allowsingular`, not `", join(keys(kws), "`, `"), "`: those are for the sparse ",
+        "solvers, which take `Float64` and `ComplexF64` matrices with `Int32` or `Int64` indices")))
+    return _generic_lu(A, T; check, allowsingular)
+end
 
 # LinearAlgebra's generic `lu` of a wrapper or a view copies it into a sparse matrix, and hands
 # that copy to this hook

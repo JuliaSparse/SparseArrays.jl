@@ -61,8 +61,9 @@ Everything that depends on the GPL SuiteSparse libraries lives in `src/solvers/`
 `@static`: where `SparseArrays.jl` includes the solvers and where `test/runtests.jl` lists
 their suites. Other code reaches a solver only through the generic LinearAlgebra
 functions (`lu`, `qr`, `cholesky`, `\`), never by naming a solver module. A test that
-factorizes or solves with a sparse matrix goes in `test/solvers/`, whatever feature it is
-about: the other suites must pass on a build without GPL libraries.
+factorizes or solves with a sparse matrix through those libraries, which is any solve with
+a dense right-hand side, goes in `test/solvers/`, whatever feature it is about: the other
+suites must pass on a build without GPL libraries.
 `.ci/check-gpl-usage.jl` enforces this, but cannot see a factorization of a sparse
 variable.
 
@@ -74,6 +75,9 @@ vectors except products (`matmul.jl`), solves (`solve.jl`) and concatenation
 which scales like a product; `solve.jl` holds `\`, `/`, `ldiv!` with triangles,
 `factorize` and the choice of eltype and solver for sparse `lu`, and reaches the
 factorizations only through the generic functions;
+`btfperm.jl` and `sparselu.jl` hold the solves written in Julia, the block triangular form
+and the sparse triangular solve and LU behind `\` with a sparse right-hand side, which call
+of SuiteSparse only the BSD-licensed orderings AMD and COLAMD, present on every build;
 `linalg.jl` holds `dot`, `kron`, norms and the LinearAlgebra wrappers; the shared dispatch
 aliases live in `SparseArrays.jl`.
 
@@ -155,11 +159,12 @@ How an operation dispatches:
   already know, never `findnz` to materialize.
 - **Follow dense semantics** where sparse behaviour is in doubt: shapes, promotion,
   aliasing, NaN and signed zeros. Products and solves follow the dense factor: sparse
-  times dense is dense, sparse times a banded structured type stays sparse, solves return
-  dense. A result that would store every entry is dense (sparse `+` or `-` with a dense
-  array or a scalar, a broadcast of a function that is not zero at zero). Decide it from
-  the function and argument types so it stays inferable, and look at the shape of the
-  result before densifying an argument.
+  times dense is dense, sparse times a banded structured type stays sparse, a solve returns
+  dense unless both the matrix and the right-hand side are sparse. A result that would
+  store every entry is dense (sparse `+` or `-` with a dense array or a scalar, a
+  broadcast of a function that is not zero at zero). Decide it from the function and
+  argument types so it stays inferable, and look at the shape of the result before
+  densifying an argument.
 - **Extend, don't shadow.** Qualify any definition that shares a Base or LinearAlgebra name.
 - **Dispatch narrowly.** Cross-file `Union` aliases live in one section of
   `SparseArrays.jl`; reuse LinearAlgebra's, and do not add one when an existing one fits.
@@ -195,8 +200,11 @@ How an operation dispatches:
   `with_aqua` so a failure leaves Base CI's worker usable.
 - Placement: triangular products and solves in `triangular.jl`; all concatenation in
   `concatenation.jl`; every other product in `matmul.jl`, except the vector `axpy!` and
-  `dot` in `sparsevector.jl`; `transpose`, `adjoint` and `permute` in `sparsematrix.jl`.
-  The files in `test/solvers/` carry no GPL guards of their own.
+  `dot` in `sparsevector.jl`; `transpose`, `adjoint` and `permute` in `sparsematrix.jl`;
+  `btfperm`, `sprank`, `sparselu` and `\` with a sparse right-hand side in `btfperm.jl` and
+  `sparselu.jl`, which run on every build, except a rectangular matrix, which goes
+  through `qr`, in `solvers/solvers.jl`. The files in `test/solvers/` carry no GPL
+  guards of their own.
 - `solvers/threads.jl` owns the tests that need a fresh process, through
   `testprocess.jl`. Standard mode starts one child, `threads_child.jl`, with four
   threads; the other cases, including `cholmod_lifetime.jl`, are guarded.
