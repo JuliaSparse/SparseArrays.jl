@@ -204,29 +204,38 @@ _aliasesbuffers(Cbuffers, b) = isempty(b) ? any(c -> c === b, Cbuffers) : any(c 
         end
     return r
 end
-# A zero-preserving kernel rebuilds the pattern of C as it goes. When `f` or the conversion
-# of its result throws part-way, a C that had the pattern of the result is left partly
-# written, as a dense destination is, and any other C structurally empty rather than with a
+# A zero-preserving kernel rebuilds the pattern of C as it goes. When the results of `f` may
+# not convert to the element type of C, the kernel writes a scratch array that C takes only
+# once it is complete, so that a throw leaves C as it was. When `f` itself throws part-way,
+# a C is left partly written, as a dense destination is, if it had the column pointers of
+# the result of one argument and now has that argument's pattern: its unwritten entries are
+# then still where they were. Any other C is left structurally empty rather than with a
 # pattern that is half its own. A fixed C keeps its pattern throughout.
 function _guardpattern(kernel!::K, f::Tf, C::SparseVecOrMat, As::Vararg{SparseVecOrMat,N}) where {K,Tf,N}
+    _resultfits(f, C, As...) || return _takescratch!(C, kernel!(f, _scratch(C, As...), As...))
+    samecolptr = !_is_fixed(C) && _samecolptr(C, As...)
     try
         return kernel!(f, C, As...)
     catch
-        _is_fixed(C) || _keepspattern(C, As...) || _emptypattern!(C)
+        _is_fixed(C) || samecolptr && _keepspattern(C, As...) || _emptypattern!(C)
         rethrow()
     end
 end
-# The result of one argument of the shape of C has the pattern of that argument, so C held
-# it all along if it still does. The pattern of another result depends on its values.
-_keepspattern(C, A) = _aresameshape(C, A) && _samepattern(C, A)
+# Checked before the kernel, which rewrites the column pointers from the first column on.
+_samecolptr(C::AbstractSparseMatrixCSC, A::AbstractSparseMatrixCSC) = size(C) == size(A) && getcolptr(C) == getcolptr(A)
+_samecolptr(C::AbstractCompressedVector, A::AbstractCompressedVector) = length(C) == length(A) && nnz(C) == nnz(A)
+_samecolptr(C, As...) = false
+_keepspattern(C, A) = _samepattern(C, A)
 _keepspattern(C, As...) = false
 _emptypattern!(C) = (trimstorage!(C, 0); _finishempty!(C))
 # A kernel that fills C stores every entry of it first. What can be checked is checked before
-# that, the conversion of the fill value included, and leaves C as it was. A later failure
-# leaves a C that is not fixed structurally empty, as its values are no longer its own.
+# that, the conversion of the fill value included, and leaves C as it was; so do the results
+# that may not convert, through a scratch array as above. A later failure of `f` leaves a C
+# that is not fixed structurally empty, as its values are no longer its own.
 function _guardfill(kernel!::K, f::Tf, fillvalue, C::SparseVecOrMat, As::Vararg{SparseVecOrMat,N}) where {K,Tf,N}
     _checkdensestructure(C)
     isempty(C) || convert(eltype(C), fillvalue)
+    _resultfits(f, C, As...) || return _takescratch!(C, kernel!(f, fillvalue, _scratch(C, As...), As...))
     try
         return kernel!(f, fillvalue, C, As...)
     catch
@@ -234,6 +243,19 @@ function _guardfill(kernel!::K, f::Tf, fillvalue, C::SparseVecOrMat, As::Vararg{
         rethrow()
     end
 end
+# Whether every result of `f` converts to the element type of C without throwing: it is of
+# that type, or a real or complex number of Base's going to a floating-point type.
+_resultfits(f::Tf, C, As::Vararg{Any,N}) where {Tf,N} =
+    _convertsnothrow(Base.promote_typejoin_union(Base.promote_op(f, map(eltype, As)...)), eltype(C))
+const _BaseReal = Union{Bool,Base.BitInteger,Base.IEEEFloat}
+_convertsnothrow(::Type{T}, ::Type{S}) where {T,S} = T <: S
+_convertsnothrow(::Type{<:_BaseReal}, ::Type{<:Base.IEEEFloat}) = true
+_convertsnothrow(::Type{<:Union{_BaseReal,Complex{<:_BaseReal}}}, ::Type{<:Complex{<:Base.IEEEFloat}}) = true
+# A scratch array that the kernels write as they would C: a fixed C shares its pattern with it.
+_scratch(C::SparseVecOrMat, As::Vararg{SparseVecOrMat,N}) where {N} = _is_fixed(C) ? copy(C) :
+    _allocres(size(C), indtype(C), eltype(C), Int(min(widelength(C), _sumnnzs(As...))))
+_takescratch!(C::SparseVecOrMat, S::SparseVecOrMat) =
+    _is_fixed(C) ? (copyto!(storedvals(C), storedvals(S)); C) : copyto!(C, S)
 
 # Whether `f` at the zeros is a zero. A value of a type that has none, such as a `String`,
 # a `Tuple` or `nothing`, is not one, and fills the result like any other nonzero.
