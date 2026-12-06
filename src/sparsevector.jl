@@ -1802,10 +1802,18 @@ Base.sort(x::AbstractCompressedVector; kws...) =
 _sortordering(; lt=isless, by=identity, rev::Union{Bool,Nothing}=nothing,
               order::Base.Order.Ordering=Forward, kws...) = Base.Order.ord(lt, by, rev, order)
 
+# Under `isless`, forward or reversed, a value that ties with zero is `isequal` to it, so
+# the order of the stored and structural zeros does not change the values of the result.
+_tiesarezero(::Union{Base.Order.ForwardOrdering,
+                     Base.Order.ReverseOrdering{Base.Order.ForwardOrdering}}) = true
+_tiesarezero(::Base.Order.Ordering) = false
+
 # Sort the stored values of `x` and rewrite its stored indices to match the stable dense
 # sort. `zpos` is a buffer for the stored values that compare equal to zero: each is given
 # its offset in the block of values equal to zero, which in a stable sort is the number of
-# values equal to zero, stored or structural, before it in `x`.
+# values equal to zero, stored or structural, before it in `x`. Where ties with zero are
+# zeros, the stored ones go after the structural ones and the pass that finds them is
+# skipped.
 function _sortstored!(x, zpos::Vector{Int}; kws...)
     nz = nonzeros(x)
     I = nonzeroinds(x)
@@ -1820,30 +1828,31 @@ function _sortstored!(x, zpos::Vector{Int}; kws...)
     end
     o = _sortordering(; kws...)
     z = _densezero(x)
-    # read-only pass, so that an ordering that throws leaves `x` untouched
-    nbefore = 0
     empty!(zpos)
-    for p in eachindex(nz, I)
-        v = nz[p]
-        if Base.Order.lt(o, v, z)
-            nbefore += 1
-        elseif !Base.Order.lt(o, z, v)
-            # `length(zpos)` stored and `I[p] - p` structural zeros precede this value
-            push!(zpos, length(zpos) + Int(I[p]) - p)
+    if _tiesarezero(o)
+        sort!(nz; kws...)
+        nbefore = searchsortedfirst(nz, z, o) - 1
+    else
+        # read-only pass, so that an ordering that throws leaves `x` untouched
+        nbefore = 0
+        for p in eachindex(nz, I)
+            v = nz[p]
+            if Base.Order.lt(o, v, z)
+                nbefore += 1
+            elseif !Base.Order.lt(o, z, v)
+                # `length(zpos)` stored and `I[p] - p` structural zeros precede this value
+                push!(zpos, length(zpos) + Int(I[p]) - p)
+            end
         end
+        # a stable sort keeps the stored values equal to zero in their original order
+        sort!(nz; kws...)
     end
-    # a stable sort keeps the stored values equal to zero in their original order
-    sort!(nz; kws...)
     nzero = length(zpos)
-    for t in 1:nbefore
-        I[t] = t
-    end
+    I[1:nbefore] .= 1:nbefore
     for t in 1:nzero
         I[nbefore + t] = nbefore + 1 + zpos[t]
     end
-    for t in nbefore+nzero+1:k
-        I[t] = t + n - k
-    end
+    I[nbefore+nzero+1:k] .= nbefore+nzero+1+n-k:n
     return x
 end
 
