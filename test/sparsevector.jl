@@ -47,7 +47,8 @@ include("testhelpers.jl")
     end
     @test count(SparseVector(8, [2, 5, 6], [true,false,true])) == 2
     @static if COMPREHENSIVE
-    @test count(SparseVector(8, [2, 5, 6], [true,false,true]), init=Int16(2))::Int16 == 4
+    # widened like dense
+    @test count(SparseVector(8, [2, 5, 6], [true,false,true]), init=Int16(2)) === 4
     y = SparseVector(8, Int8[4], [5.0])
     @test y isa SparseVector{Float64,Int8}
     @test @inferred size(y) == (@inferred(length(y))::Int8,)
