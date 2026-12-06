@@ -4,19 +4,23 @@
 # sparse vector, and the kernels behind them. Division by a number or a `Diagonal` scales the
 # stored entries, so it lives with the products in `matmul.jl`. The factorizations belong to
 # the solvers, in `solvers/`, and are reached only through the generic `lu`, `qr`, `lq`,
-# `cholesky`, `factorize` and `\`.
+# `cholesky`, `factorize` and `\`. Sparse `lu` picks here the eltype a matrix is factorized in
+# and the solver that factorizes it.
 #
 # Names: `_trimatdiv!` solves with a sparse triangle into a dense destination, and is what
 # LinearAlgebra's `generic_trimatdiv!` calls; `_bystructure` picks the method of `\` and
 # `factorize` from the structure of a sparse matrix, `_sparse_ldiv` is that method for `\`,
 # and the other `_sparse_*` helpers convert its factor and solution; `_hermitian_ldiv` is the
-# method of `\` for a Hermitian matrix that a solver factorizes by `cholesky`.
+# method of `\` for a Hermitian matrix that a solver factorizes by `cholesky`; `_lu_eltype`
+# is the eltype a solver takes a sparse matrix in for `lu`, and `_lu_fallback` is `lu` for a
+# matrix that no solver takes.
 #
 # Sections, in order:
 # - Result containers for `\` and `/`
 # - Sparse triangle \ dense
 # - Dense triangle \ sparse vector
 # - Sparse matrix \ dense: the method by structure
+# - Sparse `lu`: the solver by eltype
 # - `factorize`
 
 
@@ -357,6 +361,33 @@ function _hermitian_ldiv(A::HermOrSym{<:Any,<:SparseMatrixCSC}, B)
     full = SparseMatrixCSC{eltype(A), indtype(A)}(A)
     return convert(AbstractArray{T}, \(lu(full), B))
 end
+
+
+# ---- Sparse `lu`: the solver by eltype ----
+
+# A solver in `solvers/` adds a method of `lu` for the eltypes and index types it takes, and a
+# method of `_lu_eltype` that gives the eltype it takes a matrix of eltype `Tv` and index type
+# `Ti` in: that eltype itself, or a wider one that the matrix is converted to. `nothing` means
+# that no solver takes it.
+_lu_eltype(::Type, ::Type) = nothing
+
+function lu(A::AbstractSparseMatrixCSC; kws...)
+    Tv, Ti = eltype(A), indtype(A)
+    T = _lu_eltype(Tv, Ti)
+    T === nothing || return lu(convert(SparseMatrixCSC{T,Ti}, A); kws...)
+    return _lu_fallback(A; kws...)
+end
+
+# `lu` of a sparse matrix that no solver takes, in the eltype and index type it has. This is
+# LinearAlgebra's generic `lu`, which factorizes a copy in place with its dense algorithm,
+# spelled out so as to reach it without `invoke`. A solver that adds methods here decides
+# instead what happens to the eltypes it does not take, such as converting them by `float`.
+_lu_fallback(A; kws...) =
+    lu!(LinearAlgebra._lucopy(A, LinearAlgebra.lutype(LinearAlgebra._valeltype(A))); kws...)
+
+# LinearAlgebra's generic `lu` of a wrapper or a view copies it into a sparse matrix, and hands
+# that copy to this hook
+LinearAlgebra._lu(A::AbstractSparseMatrixCSC; kwargs...) = lu(A; kwargs...)
 
 
 # ---- `factorize` ----

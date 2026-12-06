@@ -15,7 +15,7 @@ import LinearAlgebra: Factorization, AdjointFactorization, TransposeFactorizatio
 using SparseArrays
 using SparseArrays: getcolptr, getrowval, getnzval, AbstractSparseMatrixCSC, _checkconvertible,
     _check_workspace_aliasing
-import SparseArrays: nnz
+import SparseArrays: nnz, _lu_eltype, _lu_fallback
 using SparseArrays: _sparse_ldiv, _convert_solution, _ldiv_eltype, FixedSparseCSC
 
 import Serialization: AbstractSerializer, deserialize, serialize
@@ -462,25 +462,32 @@ function lu(S::AbstractSparseMatrixCSC{Tv, Ti};
     check && (issuccess(res) || throw(LinearAlgebra.SingularException(0)))
     return res
 end
-lu(A::AbstractSparseMatrixCSC{<:Union{Float16,Float32},Ti}; kws...) where {Ti<:UMFITypes} =
-    lu(convert(SparseMatrixCSC{Float64,Ti}, A); kws...)
-lu(A::AbstractSparseMatrixCSC{<:Union{ComplexF16,ComplexF32},Ti}; kws...) where {Ti<:UMFITypes} =
-    lu(convert(SparseMatrixCSC{ComplexF64,Ti}, A); kws...)
-lu(A::Union{AbstractSparseMatrixCSC{T},AbstractSparseMatrixCSC{Complex{T}}};
-   kws...) where {T<:AbstractFloat} =
+# the eltypes UMFPACK takes, the narrower floats in double precision
+_lu_eltype(::Type{Float64}, ::Type{<:UMFITypes}) = Float64
+_lu_eltype(::Type{ComplexF64}, ::Type{<:UMFITypes}) = ComplexF64
+_lu_eltype(::Type{<:Union{Float16,Float32}}, ::Type{<:UMFITypes}) = Float64
+_lu_eltype(::Type{<:Union{ComplexF16,ComplexF32}}, ::Type{<:UMFITypes}) = ComplexF64
+
+# A matrix that UMFPACK does not take: a float throws, and any other eltype is converted by
+# `float` and tried again, unless `float` keeps it, as it does for a dual number.
+_lu_fallback(A::Union{AbstractSparseMatrixCSC{T},AbstractSparseMatrixCSC{Complex{T}}};
+    kws...) where {T<:AbstractFloat} = _throw_lu_unsupported(A)
+function _lu_fallback(A::AbstractSparseMatrixCSC; kws...)
+    B = float(A)
+    eltype(B) === eltype(A) && _throw_lu_unsupported(A)
+    return lu(B; kws...)
+end
+_throw_lu_unsupported(A) =
     throw(ArgumentError(string("matrix type ", typeof(A), " not supported. ",
     "Try lu(convert(SparseMatrixCSC{Float64/ComplexF64,Int}, A)) for ",
     "sparse floating point LU using UMFPACK or lu(Array(A)) for generic ",
     "dense LU.")))
-lu(A::AbstractSparseMatrixCSC; kws...) = lu(float(A); kws...)
 
 # We could do this as lu(A') = lu(A)' with UMFPACK, but the user could want to do one over the other
 lu(A::AdjOrTrans{T,S}; kws...) where {T<:UMFVTypes, S<:AbstractSparseMatrixCSC{T}} =
     lu(copy(A); kws...)
 lu(A::HermOrSym{<:Any,<:Union{AbstractSparseMatrixCSC,SubArray{<:Any,2,<:AbstractSparseMatrixCSC}}}; kws...) = lu(sparse(A); kws...)
 
-LinearAlgebra._lu(A::AbstractSparseMatrixCSC; kwargs...) =
-    lu(A; kwargs...)
 LinearAlgebra._lu(::AbstractSparseMatrixCSC, ::LinearAlgebra.PivotingStrategy; kwargs...) =
     error("Pivoting Strategies are not supported by `SparseMatrixCSC`s")
 
