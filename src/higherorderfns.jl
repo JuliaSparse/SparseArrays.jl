@@ -313,6 +313,12 @@ function _diffshape_broadcast(f::Tf, A::SparseVecOrMat, Bs::Vararg{SparseVecOrMa
 end
 # helper functions for map[!]/broadcast[!] entry points (and related methods below)
 @inline _haszeros(A) = nnz(A) ≠ length(A)
+# The zero-preserving kernels leave a zero result unstored. They also serve an `f` that is not
+# zero at the zeros, such as `/`, when an argument stores every entry: every entry of the
+# result is then `f` of actual values. A zero such as `-0.0` that the implicit zero does not
+# reproduce is then stored, as the dense result has it. Otherwise any zero is left unstored.
+_storessignedzeros(f::Tf, As::Vararg{Any,N}) where {Tf,N} = !all(_haszeros, As) && !_preserveszeros(f, As...)
+@inline _isstoredresult(x, signedzeros::Bool) = _isnotzero(x) || (signedzeros && !isequal(x, zero(x)))
 @inline _sumnnzs(A) = nnz(A)
 @inline _sumnnzs(A, Bs...) = nnz(A) + _sumnnzs(Bs...)
 @inline _zeros_eltypes(A) = (zero(eltype(A)),)
@@ -397,6 +403,7 @@ end
 function _map_zeropres!(f::Tf, C::SparseVecOrMat, A::SparseVecOrMat, B::SparseVecOrMat) where Tf
     _is_fixed(C) && !_fitsfixedpattern(C, A, B) && return _copyto_fixed_broadcast!(f, C, A, B)
     isfixed = _is_fixed(C)
+    signedzeros = _storessignedzeros(f, A, B)
     spaceC::Int = length(getnzval(C))
     W = promote_type(Int, _promote_indtype(A, B))
     rowsentinelA = W(numrows(C)) + one(W)
@@ -427,7 +434,7 @@ function _map_zeropres!(f::Tf, C::SparseVecOrMat, A::SparseVecOrMat, B::SparseVe
             # cases are equally or more likely than the Ai < Bi and Bi < Ai cases. Hence
             # the ordering of the conditional chain above differs from that in the
             # corresponding broadcast code (below).
-            if isfixed || _isnotzero(Cx)
+            if isfixed || _isstoredresult(Cx, signedzeros)
                 Ck > spaceC && (spaceC = expandstorage!(C, Ck + (nnz(A) - (Ak - 1)) + (nnz(B) - (Bk - 1))))
                 storedinds(C)[Ck] = Ci
                 storedvals(C)[Ck] = Cx
@@ -479,6 +486,7 @@ function _map_zeropres!(f::Tf, C::SparseVecOrMat, As::Vararg{SparseVecOrMat,N}) 
     _is_fixed(C) && !_fitsfixedpattern(C, As...) && return _copyto_fixed_broadcast!(f, C, As...)
     spaceC::Int = length(getnzval(C))
     isfixed = _is_fixed(C)
+    signedzeros = _storessignedzeros(f, As...)
     W = promote_type(Int, _promote_indtype(As...))
     rowsentinel = W(numrows(C)) + one(W)
     Ck = 1
@@ -492,7 +500,7 @@ function _map_zeropres!(f::Tf, C::SparseVecOrMat, As::Vararg{SparseVecOrMat,N}) 
         while activerow < rowsentinel
             vals, ks, rows = _fusedupdate_all(rowsentinel, activerow, rows, ks, stopks, As)
             Cx = f(vals...)
-            if isfixed || _isnotzero(Cx)
+            if isfixed || _isstoredresult(Cx, signedzeros)
                 Ck > spaceC && (spaceC = expandstorage!(C, Int(min(widelength(C), Ck + _sumnnzs(As...) - (sum(ks) - N)))))
                 storedinds(C)[Ck] = activerow
                 storedvals(C)[Ck] = Cx
@@ -691,6 +699,7 @@ function _broadcast_zeropres!(f::Tf, C::SparseVecOrMat, A::SparseVecOrMat, B::Sp
     W = promote_type(Int, _promote_indtype(A, B))
     rowsentinelA = W(numrows(C)) + one(W)
     rowsentinelB = W(numrows(C)) + one(W)
+    signedzeros = _storessignedzeros(f, A, B)
     # C, A, and B cannot all have the same shape, as we directed that case to map in broadcast's
     # entry point; here we need efficiently handle only heterogeneous combinations of mats/vecs
     # with no singleton dimensions, one singleton dimension, and two singleton dimensions.
@@ -708,10 +717,10 @@ function _broadcast_zeropres!(f::Tf, C::SparseVecOrMat, A::SparseVecOrMat, B::Sp
     # Cases without vertical expansion
     Ck = 1
     fswapped = (y, x) -> f(x, y)
-    if numrows(A) == numrows(B) == numrows(C) && _scalesrows(f, C, A, B)
-        Ck = _broadcast_scalerows!(f, C, A, B, spaceC)
-    elseif numrows(A) == numrows(B) == numrows(C) && _scalesrows(fswapped, C, B, A)
-        Ck = _broadcast_scalerows!(fswapped, C, B, A, spaceC)
+    if numrows(A) == numrows(B) == numrows(C) && _scalesrows(f, C, A, B, signedzeros)
+        Ck = _broadcast_scalerows!(f, C, A, B, spaceC, signedzeros)
+    elseif numrows(A) == numrows(B) == numrows(C) && _scalesrows(fswapped, C, B, A, signedzeros)
+        Ck = _broadcast_scalerows!(fswapped, C, B, A, spaceC, signedzeros)
     elseif numrows(A) == numrows(B) == numrows(C)
         @inbounds for j in columns(C)
             setcolptr!(C, j, Ck)
@@ -746,7 +755,7 @@ function _broadcast_zeropres!(f::Tf, C::SparseVecOrMat, A::SparseVecOrMat, B::Sp
                 # pattern) the Ai < Bi and Bi < Ai cases are equally or more likely than the
                 # Ai == Bi and termination cases. Hence the ordering of the conditional
                 # chain above differs from that in the corresponding map code.
-                if _isnotzero(Cx)
+                if _isstoredresult(Cx, signedzeros)
                     Ck > spaceC && (spaceC = _growstorage!(C, spaceC, Ck, j, _unchecked_maxnnzbcres(size(C), A, B)))
                     storedinds(C)[Ck] = Ci
                     storedvals(C)[Ck] = Cx
@@ -763,7 +772,7 @@ function _broadcast_zeropres!(f::Tf, C::SparseVecOrMat, A::SparseVecOrMat, B::Sp
             Ax = Ak < stopAk ? storedvals(A)[Ak] : zero(eltype(A))
             Bx = Bk < stopBk ? storedvals(B)[Bk] : zero(eltype(B))
             Cx = f(Ax, Bx)
-            if _isnotzero(Cx)
+            if _isstoredresult(Cx, signedzeros)
                 for Ci in 1:numrows(C)
                     Ck > spaceC && (spaceC = _growstorage!(C, spaceC, Ck, j, _unchecked_maxnnzbcres(size(C), A, B)))
                     storedinds(C)[Ck] = Ci
@@ -779,13 +788,13 @@ function _broadcast_zeropres!(f::Tf, C::SparseVecOrMat, A::SparseVecOrMat, B::Sp
             Bk, stopBk = numcols(B) == 1 ? (colstartind(B, 1), colboundind(B, 1)) : (colstartind(B, j), colboundind(B, j))
             Ax = Ak < stopAk ? storedvals(A)[Ak] : zero(eltype(A))
             fvAzB = f(Ax, zero(eltype(B)))
-            if _iszero(fvAzB)
+            if !_isstoredresult(fvAzB, signedzeros)
                 # either A's jth column is empty, or A's jth column contains a nonzero value
                 # Ax but f(Ax, zero(eltype(B))) is nonetheless zero, so we can scan through
                 # B's jth column without storing every entry in C's jth column
                 while Bk < stopBk
                     Cx = f(Ax, storedvals(B)[Bk])
-                    if _isnotzero(Cx)
+                    if _isstoredresult(Cx, signedzeros)
                         Ck > spaceC && (spaceC = _growstorage!(C, spaceC, Ck, j, _unchecked_maxnnzbcres(size(C), A, B)))
                         storedinds(C)[Ck] = storedinds(B)[Bk]
                         storedvals(C)[Ck] = Cx
@@ -804,7 +813,7 @@ function _broadcast_zeropres!(f::Tf, C::SparseVecOrMat, A::SparseVecOrMat, B::Sp
                     else
                         Cx = fvAzB
                     end
-                    if _isnotzero(Cx)
+                    if _isstoredresult(Cx, signedzeros)
                         Ck > spaceC && (spaceC = _growstorage!(C, spaceC, Ck, j, _unchecked_maxnnzbcres(size(C), A, B)))
                         storedinds(C)[Ck] = Ci
                         storedvals(C)[Ck] = Cx
@@ -820,13 +829,13 @@ function _broadcast_zeropres!(f::Tf, C::SparseVecOrMat, A::SparseVecOrMat, B::Sp
             Bk, stopBk = numcols(B) == 1 ? (colstartind(B, 1), colboundind(B, 1)) : (colstartind(B, j), colboundind(B, j))
             Bx = Bk < stopBk ? storedvals(B)[Bk] : zero(eltype(B))
             fzAvB = f(zero(eltype(A)), Bx)
-            if _iszero(fzAvB)
+            if !_isstoredresult(fzAvB, signedzeros)
                 # either B's jth column is empty, or B's jth column contains a nonzero value
                 # Bx but f(zero(eltype(A)), Bx) is nonetheless zero, so we can scan through
                 # A's jth column without storing every entry in C's jth column
                 while Ak < stopAk
                     Cx = f(storedvals(A)[Ak], Bx)
-                    if _isnotzero(Cx)
+                    if _isstoredresult(Cx, signedzeros)
                         Ck > spaceC && (spaceC = _growstorage!(C, spaceC, Ck, j, _unchecked_maxnnzbcres(size(C), A, B)))
                         storedinds(C)[Ck] = storedinds(A)[Ak]
                         storedvals(C)[Ck] = Cx
@@ -845,7 +854,7 @@ function _broadcast_zeropres!(f::Tf, C::SparseVecOrMat, A::SparseVecOrMat, B::Sp
                     else
                         Cx = fzAvB
                     end
-                    if _isnotzero(Cx)
+                    if _isstoredresult(Cx, signedzeros)
                         Ck > spaceC && (spaceC = _growstorage!(C, spaceC, Ck, j, _unchecked_maxnnzbcres(size(C), A, B)))
                         storedinds(C)[Ck] = Ci
                         storedvals(C)[Ck] = Cx
@@ -961,10 +970,11 @@ function _broadcast_notzeropres!(f::Tf, fillvalue, C::SparseVecOrMat, A::SparseV
     return _checkbuffers(C)
 end
 # Row scaling, e.g. `v .* A` or `A ./ v`: `v` is one fully stored column, so its row `i` is its
-# `i`th stored entry, and `f` maps a structural zero of `A` to zero against the entry of `v`
-# in every row where `A` has one. C then has (at most) A's pattern, and scanning A's stored
+# `i`th stored entry, and `f` maps a structural zero of `A` to a zero that C leaves unstored
+# against the entry of `v` in every row where `A` has one (for `A ./ v`, a positive entry, as
+# `0 / -1` is `-0.0`). C then has (at most) A's pattern, and scanning A's stored
 # entries replaces merging `v` against every column of `A`, which is O(m * n).
-function _scalesrows(f::Tf, C, A, v) where Tf
+function _scalesrows(f::Tf, C, A, v, signedzeros::Bool) where Tf
     numcols(v) == 1 != numcols(C) && numcols(A) == numcols(C) || return false
     nnz(v) == numrows(C) || return false
     # Probe only the rows where `A` has a structural zero: for a row stored in full the
@@ -977,11 +987,11 @@ function _scalesrows(f::Tf, C, A, v) where Tf
     voffset = colstartind(v, 1) - 1
     @inbounds for i in 1:numrows(C)
         nstoredinrow[i] == numcols(C) && continue
-        _iszero(f(zero(eltype(A)), storedvals(v)[voffset + i])) || return false
+        _isstoredresult(f(zero(eltype(A)), storedvals(v)[voffset + i]), signedzeros) && return false
     end
     return true
 end
-function _broadcast_scalerows!(f::Tf, C, A, v, spaceC::Int) where Tf
+function _broadcast_scalerows!(f::Tf, C, A, v, spaceC::Int, signedzeros::Bool) where Tf
     voffset = colstartind(v, 1) - 1
     Ck = 1
     @inbounds for j in columns(C)
@@ -989,7 +999,7 @@ function _broadcast_scalerows!(f::Tf, C, A, v, spaceC::Int) where Tf
         for Ak in colstartind(A, j):(colboundind(A, j) - 1)
             Ai = storedinds(A)[Ak]
             Cx = f(storedvals(A)[Ak], storedvals(v)[voffset + Ai])
-            if _isnotzero(Cx)
+            if _isstoredresult(Cx, signedzeros)
                 Ck > spaceC && (spaceC = _growstorage!(C, spaceC, Ck, j, _unchecked_maxnnzbcres(size(C), A, v)))
                 storedinds(C)[Ck] = Ai
                 storedvals(C)[Ck] = Cx
@@ -1068,6 +1078,7 @@ function _broadcast_zeropres!(f::Tf, C::SparseVecOrMat, As::Vararg{SparseVecOrMa
     expandshorzs = _expandshorz_all(C, As)
     W = promote_type(Int, _promote_indtype(As...))
     rowsentinel = W(numrows(C)) + one(W)
+    signedzeros = _storessignedzeros(f, As...)
     Ck = 1
     @inbounds for j in columns(C)
         setcolptr!(C, j, Ck)
@@ -1080,11 +1091,11 @@ function _broadcast_zeropres!(f::Tf, C::SparseVecOrMat, As::Vararg{SparseVecOrMa
         rows = _initrowforcol_all(j, rowsentinel, isemptys, expandsverts, ks, As)
         defaultCx = f(defargs...)
         activerow = min(rows...)
-        if _iszero(defaultCx) # zero-preserving column scan
+        if !_isstoredresult(defaultCx, signedzeros) # zero-preserving column scan
             while activerow < rowsentinel
                 args, ks, rows = _fusedupdatebc_all(rowsentinel, activerow, rows, defargs, ks, stopks, As)
                 Cx = f(args...)
-                if _isnotzero(Cx)
+                if _isstoredresult(Cx, signedzeros)
                     Ck > spaceC && (spaceC = _growstorage!(C, spaceC, Ck, j, _unchecked_maxnnzbcres(size(C), As)))
                     storedinds(C)[Ck] = activerow
                     storedvals(C)[Ck] = Cx
@@ -1101,7 +1112,7 @@ function _broadcast_zeropres!(f::Tf, C::SparseVecOrMat, As::Vararg{SparseVecOrMa
                 else
                     Cx = defaultCx
                 end
-                if _isnotzero(Cx)
+                if _isstoredresult(Cx, signedzeros)
                     Ck > spaceC && (spaceC = _growstorage!(C, spaceC, Ck, j, _unchecked_maxnnzbcres(size(C), As)))
                     storedinds(C)[Ck] = Ci
                     storedvals(C)[Ck] = Cx
