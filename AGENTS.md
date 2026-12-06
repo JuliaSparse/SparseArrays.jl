@@ -34,7 +34,9 @@ Procedures for particular tasks live in skills. Read the one that fits before yo
 - [`release-history`](.agents/skills/release-history/SKILL.md): `HISTORY.md`, a high-level
   record of what each release changes for users.
 - [`backport`](.agents/skills/backport/SKILL.md): a backport PR from the branch
-  `backports-release-1.x` into `release-1.x`, for the PRs labelled `backport 1.x`.
+  `backports-release-1.x` into `release-1.x`, for the PRs labelled `backport 1.x`. Each
+  PR is cherry-picked with `-x` and then loses its label. Unlike other PRs, the backport
+  PR is merged with a merge commit, so each pick stays one commit on the release branch.
 - [`suitesparse-wrappers`](.agents/skills/suitesparse-wrappers/SKILL.md): regenerating
   `src/solvers/wrappers.jl`, and upgrading SuiteSparse, Clang.jl or JuliaFormatter.
 
