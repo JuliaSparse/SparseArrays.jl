@@ -193,6 +193,8 @@ const SparseMatrixCSCSymmHerm{Tv,Ti} = HermOrSym{Tv,<:SparseMatrixCSCOrView{Tv,T
 
 # dense operands of the sparse-dense kernels
 const DenseMatrixUnion = Union{StridedMatrix, BitMatrix}
+# dense operands of the solvers, which copy an adjoint or transpose
+const StridedVecOrMatMaybeAdjOrTrans{Tv} = Union{StridedVecOrMat{Tv}, AdjOrTrans{Tv,<:StridedVecOrMat}}
 # LinearAlgebra wrappers of a matrix of type MT, and those plus 2-d views (for dot)
 const MatrixWrappers{T,MT} = Union{AdjOrTrans{T,MT}, HermOrSym{T,MT}, UpperOrLowerTriangular{T,MT}, UpperHessenberg{T,MT}}
 const MatrixWrappersOrView{T,MT} = Union{SubArray{T,2,MT}, MatrixWrappers{T,MT}}

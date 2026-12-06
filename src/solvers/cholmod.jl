@@ -113,7 +113,7 @@ const VTypes = Union{ComplexF64, Float64, ComplexF32, Float32}
 const VRealTypes = Union{Float64, Float32}
 const VComplexTypes = Union{ComplexF64, ComplexF32}
 
-const StridedVecOrMatMaybeAdjOrTrans{Tv} = Union{StridedVecOrMat{Tv}, AdjOrTrans{Tv,<:StridedVecOrMat}}
+using SparseArrays: StridedVecOrMatMaybeAdjOrTrans
 # the concrete pair that Sparse(::SparseVector)/Sparse(::SparseMatrixCSC) accept
 const SparseVectorOrMatrixCSC{Tv,Ti} = Union{SparseVector{Tv,Ti}, SparseMatrixCSC{Tv,Ti}}
 
