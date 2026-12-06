@@ -63,8 +63,9 @@ length(x::FixedSparseVector) = getfield(x, :n)
 size(x::SparseVector) = (getfield(x, :n),)
 size(x::FixedSparseVector) = (getfield(x, :n),)
 
-function Base._simple_count(f, x::Union{SparseVectorOrView,SparseVectorPartialView}, init::T) where T
-    init + T(count(f, nonzeros(x)) + f(_densezero(x))*(length(x) - nnz(x)))
+function Base._simple_count(f, x::Union{SparseVectorOrView,SparseVectorPartialView}, init)
+    n = count(f, nonzeros(x)) + f(_densezero(x))*(length(x) - nnz(x))
+    return _count_total(init, n, length(x))
 end
 
 # implement the nnz - nzrange - nonzeros - rowvals interface for sparse vectors

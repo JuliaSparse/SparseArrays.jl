@@ -1834,6 +1834,13 @@ end
     A = fixture(Float64, 5, 3)
     @test count(iszero, A) == count(iszero, Matrix(A))
     @test count(iszero, view(A, :, 1:2)) == count(iszero, Matrix(A)[:, 1:2])
+    @static if COMPREHENSIVE
+    # `init` takes the type dense gives it: a small integer or `Bool` widens to `Int`, except
+    # over an empty array
+    for (B, init) in ((A, Int8(0)), (sparsevec([2, 5], [1.0, 3.0], 6), false), (spzeros(0), false))
+        @test count(iszero, B; init) === count(iszero, collect(B); init)
+    end
+    end
 end
 
 @testset "show" begin
