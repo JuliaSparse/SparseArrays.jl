@@ -24,7 +24,7 @@ import LinearAlgebra: (\), AdjointFactorization, TransposeFactorization,
 
 using SparseArrays
 using SparseArrays: getcolptr, getrowval, getnzval, AbstractSparseVecOrMat, FixedSparseCSC, _unsafe_unfix,
-    _hermitian_ldiv
+    _hermitian_ldiv, _symherm_det, _symherm_logdet, _symherm_logabsdet
 export
     Dense,
     Factor,
@@ -2288,6 +2288,29 @@ _throw_sparse_rhs() =
 \(::RealHermSymComplexHermSSL, ::AbstractSparseVector) = _throw_sparse_rhs()
 \(::RealHermSymComplexHermSSL, ::Union{AbstractSparseMatrix, AdjOrTrans{<:Any,<:AbstractSparseVecOrMat}}) =
     _throw_sparse_rhs()
+
+# `det`, `logdet` and `logabsdet` of a `Symmetric` or `Hermitian` sparse matrix take the
+# factorization of `solve.jl`, as `\` does, for the eltypes whose floating-point type CHOLMOD
+# and UMFPACK take; other eltypes keep LinearAlgebra's methods. Any other such matrix, such as a
+# view, a `FixedSparseCSC`, one of integers or one whose index type the solvers do not take, is
+# first copied, in O(nnz), into a `SparseMatrixCSC` of its floating-point eltype.
+const DetReals = Union{Float16, Float32, Float64, Base.BitInteger, Rational{<:Base.BitInteger}}
+const DetParents = Union{SparseMatrixCSC, FixedSparseCSC, SubArray{<:Any,2,<:AbstractSparseMatrixCSC}}
+detmatrix(A::HermOrSym{<:Union{Float16, VTypes},<:SparseMatrixCSC{<:Any,<:ITypes}}) = A
+function detmatrix(A::HermOrSym)
+    P = parent(A)
+    Ti = indtype(P isa SubArray ? parent(P) : P)
+    S = SparseMatrixCSC{float(eltype(A)), Ti <: ITypes ? Ti : Int}(P)
+    uplo = LinearAlgebra.sym_uplo(A.uplo)
+    return A isa Symmetric ? Symmetric(S, uplo) : Hermitian(S, uplo)
+end
+for (f, g) in ((:det, :_symherm_det), (:logdet, :_symherm_logdet),
+               (:(LinearAlgebra.logabsdet), :_symherm_logabsdet))
+    @eval begin
+        $f(A::RealHermSymComplexHerm{<:DetReals,<:DetParents}) = $g(detmatrix(A))
+        $f(A::Symmetric{<:Complex{<:DetReals},<:DetParents}) = $g(detmatrix(A))
+    end
+end
 
 # Julia array -> fill dense_b fields and return pointer to it
 # CHOLMOD Dense object -> struct is already set up by CHOLMOD, return b.ptr directly

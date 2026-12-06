@@ -27,7 +27,8 @@ Changes on `main` that no release branch has yet.
   [#1205], [#1212]).
 * **Faster:** `\` with a `Symmetric` or `Hermitian` sparse matrix that CHOLMOD does not
   take, such as a view or a complex symmetric or integer matrix, factorizes it as a sparse
-  matrix instead of a dense one ([#1230]).
+  matrix instead of a dense one. `det`, `logdet` and `logabsdet` of a `Symmetric` or
+  `Hermitian` sparse matrix take the same sparse factorization as `\` ([#1230]).
 
 ## Julia v1.14
 
