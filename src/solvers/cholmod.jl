@@ -2232,41 +2232,40 @@ function strided_solve(L, B::StridedVecOrMatMaybeAdjOrTrans)
     return B isa AbstractVector ? Vector(X) : Matrix(X)
 end
 
-(\)(L::FactorComponent{T}, B::StridedVecOrMatMaybeAdjOrTrans) where {T<:VTypes} = strided_solve(L, B)
-function (\)(L::FactorComponent, B::SparseVector)
-    sparsevec(L\Sparse(B))
-end
-# The solution of a sparse right-hand side, and a factor extracted as a sparse matrix, are
+# A sparse right-hand side is solved as a `Sparse` one that is not marked symmetric. The
+# solution of a sparse right-hand side, and a factor extracted as a sparse matrix, are
 # always unsymmetric (`stype == 0`), so `SparseMatrixCSC(::Sparse)` applies and, unlike
 # `sparse(::Sparse)`, is type-stable; it throws if CHOLMOD ever marks one symmetric.
-function (\)(L::FactorComponent, B::SparseMatrixCSC)
-    SparseMatrixCSC(L\Sparse(B,0))
-end
-(\)(L::FactorComponent, B::Adjoint{<:Any,<:SparseMatrixCSC}) = L \ copy(B)
-(\)(L::FactorComponent, B::Transpose{<:Any,<:SparseMatrixCSC}) = L \ copy(B)
+_sparse_rhs(B::SparseVector) = Sparse(B)
+_sparse_rhs(B::SparseMatrixCSC) = Sparse(B, 0)
+_sparse_solution(::SparseVector, X) = sparsevec(X)
+_sparse_solution(::SparseMatrixCSC, X) = SparseMatrixCSC(X)
+
+# `F` and `F'` solve the same system, with `F` itself, as the factorized matrix is Hermitian.
+const FactorOrAdjoint = Union{Factor,AdjointFactorization{<:Any,<:Factor}}
+
+# The methods for `F`, `F'` and a factor component of `F` share the conversion of a strided
+# or a sparse right-hand side. `F` and `F'` have separate methods for a `Dense` and a complex
+# right-hand side, as a union would be ambiguous with the strided methods below, and `F'`
+# has its own strided method, which a union would make ambiguous with its method for any
+# other adjoint or transpose right-hand side.
+(\)(L::Union{Factor,FactorComponent{<:VTypes}}, B::StridedVecOrMatMaybeAdjOrTrans) = strided_solve(L, B)
+(\)(L::Union{FactorOrAdjoint,FactorComponent}, B::SparseVectorOrMatrixCSC) =
+    _sparse_solution(B, L \ _sparse_rhs(B))
+(\)(L::Union{Factor,FactorComponent}, B::AdjOrTrans{<:Any,<:SparseMatrixCSC}) = L \ copy(B)
 
 const FactorComponentRHS = Union{StridedVecOrMatMaybeAdjOrTrans, SparseVectorOrMatrixCSC, AdjOrTrans{<:Any,<:SparseMatrixCSC}}
 \(adjL::Adjoint{<:Any,<:FactorComponent}, B::FactorComponentRHS) = (L = parent(adjL); adjoint(L)\B)
 
 (\)(L::Factor{T}, B::Dense{T2}) where {T<:VTypes, T2<:VTypes} = solve(CHOLMOD_A, L, B)
-(\)(L::Factor{T}, B::StridedVecOrMatMaybeAdjOrTrans) where {T<:VTypes} = strided_solve(L, B)
 # The explicit typevars avoid an ambiguity with `\(::Factorization{T}, ::VecOrMat{Complex{T}})`
 # in LinearAlgebra/factorization.jl, which is otherwise neither more nor less specific than
 # the strided method above.
 (\)(L::Factor{T}, B::VecOrMat{Complex{T}}) where {T<:VRealTypes} = strided_solve(L, B)
-
-(\)(L::Factor, B::Sparse) = spsolve(CHOLMOD_A, L, B)
-# When right hand side is sparse, we have to ensure that the rhs is not marked as symmetric.
-(\)(L::Factor, B::SparseMatrixCSC) = SparseMatrixCSC(spsolve(CHOLMOD_A, L, Sparse(B, 0)))
-(\)(L::Factor, B::Adjoint{<:Any,<:SparseMatrixCSC}) = L \ copy(B)
-(\)(L::Factor, B::Transpose{<:Any,<:SparseMatrixCSC}) = L \ copy(B)
-(\)(L::Factor, B::SparseVector) = sparsevec(spsolve(CHOLMOD_A, L, Sparse(B)))
+(\)(L::FactorOrAdjoint, B::Sparse) = spsolve(CHOLMOD_A, L isa Factor ? L : parent(L), B)
 
 # the eltype restriction is necessary for disambiguation with the B::StridedMatrix below
 \(adjL::AdjointFactorization{<:VTypes,<:Factor}, B::Dense) = (L = parent(adjL); solve(CHOLMOD_A, L, B))
-\(adjL::AdjointFactorization{<:Any,<:Factor}, B::Sparse) = (L = parent(adjL); spsolve(CHOLMOD_A, L, B))
-\(adjL::AdjointFactorization{<:Any,<:Factor}, B::SparseVectorOrMatrixCSC) = parent(adjL) \ B
-
 # These mirror the `Factor` methods above, `VecOrMat` tie-breaker included.
 \(adjL::AdjointFactorization{<:VTypes,<:Factor}, B::StridedVecOrMatMaybeAdjOrTrans) = strided_solve(adjL, B)
 (\)(adjL::AdjointFactorization{T,<:Factor}, B::VecOrMat{Complex{T}}) where {T<:VRealTypes} = strided_solve(adjL, B)
@@ -2417,70 +2416,67 @@ for TI in IndexTypes
         end
         @assert !iszero(status)
     end
-
-    @eval function ldiv!(x::StridedVecOrMat{T},
-                         L::Factor{T, $TI},
-                         b::StridedVecOrMat{T};
-                         workspace::Union{Nothing, CholmodWS{$TI}} = nothing) where {T<:VTypes}
-        Base.mightalias(x, b) && (b = copy(b))
-        if size(L, 1) != size(b, 1)
-            throw(DimensionMismatch("Factorization and RHS should have the same number of rows. " *
-                "Factorization has $(size(L, 2)) rows, but RHS has $(size(b, 1)) rows."))
-        end
-        if size(L, 2) != size(x, 1)
-            throw(DimensionMismatch("Factorization and solution should match sizes. " *
-                "Factorization has $(size(L, 1)) columns, but solution has $(size(x, 1)) rows."))
-        end
-        if size(x, 2) != size(b, 2)
-            throw(DimensionMismatch("Solution and RHS should have the same number of columns. " *
-                "Solution has $(size(x, 2)) columns, but RHS has $(size(b, 2)) columns."))
-        end
-        if stride(x, 1) != 1 || stride(x, 2) != size(x, 1)
-            throw(ArgumentError("solution array must be a contiguous column-major array " *
-                "(e.g. a Vector, Matrix, or view(M, :, 1:k)); got strides $(strides(x)) for size $(size(x))"))
-        end
-        if stride(b, 1) != 1
-            throw(ArgumentError("RHS array must have unit stride along its first dimension; " *
-                "got strides $(strides(b)) for size $(size(b))"))
-        end
-        issuccess(L) || throw(factorization_exception(L))
-        if workspace === nothing
-            ws = CholmodWS{$TI}()
-            try
-                solve!(x, L, b, ws)
-            finally
-                free!(ws)
-            end
-        else
-            solve!(x, L, b, workspace)
-        end
-        return x
-    end
 end
 
-ldiv!(L::Factor{T}, B::StridedVecOrMat{T}; workspace=nothing) where {T<:VTypes} =
+function ldiv!(x::StridedVecOrMat{T}, L::Factor{T, Ti}, b::StridedVecOrMat{T};
+               workspace::Union{Nothing, CholmodWS{Ti}} = nothing) where {T<:VTypes, Ti}
+    Base.mightalias(x, b) && (b = copy(b))
+    if size(L, 1) != size(b, 1)
+        throw(DimensionMismatch("Factorization and RHS should have the same number of rows. " *
+            "Factorization has $(size(L, 2)) rows, but RHS has $(size(b, 1)) rows."))
+    end
+    if size(L, 2) != size(x, 1)
+        throw(DimensionMismatch("Factorization and solution should match sizes. " *
+            "Factorization has $(size(L, 1)) columns, but solution has $(size(x, 1)) rows."))
+    end
+    if size(x, 2) != size(b, 2)
+        throw(DimensionMismatch("Solution and RHS should have the same number of columns. " *
+            "Solution has $(size(x, 2)) columns, but RHS has $(size(b, 2)) columns."))
+    end
+    if stride(x, 1) != 1 || stride(x, 2) != size(x, 1)
+        throw(ArgumentError("solution array must be a contiguous column-major array " *
+            "(e.g. a Vector, Matrix, or view(M, :, 1:k)); got strides $(strides(x)) for size $(size(x))"))
+    end
+    if stride(b, 1) != 1
+        throw(ArgumentError("RHS array must have unit stride along its first dimension; " *
+            "got strides $(strides(b)) for size $(size(b))"))
+    end
+    issuccess(L) || throw(factorization_exception(L))
+    if workspace === nothing
+        ws = CholmodWS{Ti}()
+        try
+            solve!(x, L, b, ws)
+        finally
+            free!(ws)
+        end
+    else
+        solve!(x, L, b, workspace)
+    end
+    return x
+end
+
+# `F`, `F'` and `transpose(F)`.
+const FactorOrAdjTrans{T} = Union{Factor{T},AdjointFactorization{T,<:Factor{T}},
+                                  TransposeFactorization{T,<:Factor{T}}}
+ldiv!(L::FactorOrAdjTrans{T}, B::StridedVecOrMat{T}; workspace=nothing) where {T<:VTypes} =
     ldiv!(B, L, copy(B); workspace)
 # The factorized matrix is Hermitian, so its adjoint solves the same system, and its
-# transpose solves the conjugate one.
-ldiv!(x::StridedVecOrMat{T}, L::AdjointFactorization{T,<:Factor{T}}, b::StridedVecOrMat{T};
-      workspace=nothing) where {T<:VTypes} = ldiv!(x, parent(L), b; workspace)
-ldiv!(x::StridedVecOrMat{T}, L::TransposeFactorization{T,<:Factor{T}}, b::StridedVecOrMat{T};
-      workspace=nothing) where {T<:VRealTypes} = ldiv!(x, parent(L), b; workspace)
-ldiv!(x::StridedVecOrMat{T}, L::TransposeFactorization{T,<:Factor{T}}, b::StridedVecOrMat{T};
-      workspace=nothing) where {T<:Complex} = conj!(ldiv!(x, parent(L), conj(b); workspace))
-ldiv!(L::Union{AdjointFactorization{T,<:Factor{T}},TransposeFactorization{T,<:Factor{T}}},
-      B::StridedVecOrMat{T}; workspace=nothing) where {T<:VTypes} = ldiv!(B, L, copy(B); workspace)
+# transpose solves the conjugate one, which for a real factor is the same.
+function ldiv!(x::StridedVecOrMat{T},
+               L::Union{AdjointFactorization{T,<:Factor{T}},TransposeFactorization{T,<:Factor{T}}},
+               b::StridedVecOrMat{T}; workspace=nothing) where {T<:VTypes}
+    (L isa TransposeFactorization && T <: Complex) || return ldiv!(x, parent(L), b; workspace)
+    return conj!(ldiv!(x, parent(L), conj(b); workspace))
+end
 # A complex right-hand side with a real factor is solved for its real and its imaginary
 # part. The first solve checks the sizes, before x is written.
-const RealFactorOrAdjTrans{T} = Union{Factor{T},AdjointFactorization{T,<:Factor{T}},
-                                      TransposeFactorization{T,<:Factor{T}}}
-function ldiv!(x::StridedVecOrMat{Complex{T}}, L::RealFactorOrAdjTrans{T},
+function ldiv!(x::StridedVecOrMat{Complex{T}}, L::FactorOrAdjTrans{T},
                b::StridedVecOrMat{Complex{T}}; workspace=nothing) where {T<:VRealTypes}
     xr = ldiv!(similar(x, T), L, real(b); workspace)
     xi = ldiv!(similar(x, T), L, imag(b); workspace)
     return map!(complex, x, xr, xi)
 end
-ldiv!(L::RealFactorOrAdjTrans{T}, B::StridedVecOrMat{Complex{T}};
+ldiv!(L::FactorOrAdjTrans{T}, B::StridedVecOrMat{Complex{T}};
       workspace=nothing) where {T<:VRealTypes} = ldiv!(B, L, copy(B); workspace)
 
 ## Other convenience methods
