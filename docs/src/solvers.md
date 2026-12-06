@@ -29,8 +29,10 @@ factorization.
 
 * Diagonal or triangular: substitution, no factorization.
 * Hermitian (symmetric, if real): [`cholesky`](@ref SparseArrays.CHOLMOD.cholesky). If
-  that fails, `\` uses [`lu`](@ref SparseArrays.UMFPACK.lu) and `factorize` uses
-  [`ldlt`](@ref SparseArrays.CHOLMOD.ldlt).
+  the matrix is not positive definite, `\` uses [`lu`](@ref SparseArrays.UMFPACK.lu) and
+  `factorize` returns the [`ldlt`](@ref SparseArrays.CHOLMOD.ldlt) factorization. The LDLt
+  factorization does not pivot, so it can lose accuracy on a matrix with small diagonal
+  entries even when that matrix is well conditioned; `lu(A)` and `A \ b` pivot.
 * Other square: [`lu`](@ref SparseArrays.UMFPACK.lu).
 * Tall: [`qr`](@ref SparseArrays.SPQR.qr), giving the least squares solution.
 * Wide: [`lq`](@ref SparseArrays.SPQR.lq), giving the minimum-norm solution, as dense `\`
