@@ -1483,19 +1483,14 @@ end
 
 ## Sorting
 
-#sorting TODO: integrate with `Base.Sort.IEEEFloatOptimization`'s partitioning by zero
-searchsortedfirst_discard_keywords(v::AbstractVector, x; lt=isless, by=identity,
-    rev::Union{Bool,Nothing}=nothing, order::Base.Order.Ordering=Forward, kws...) =
-        searchsortedfirst(v, x, Base.Order.ord(lt,by,rev,order))
-
 """
     sort!(A::AbstractSparseMatrixCSC; dims::Integer, kws...)
 
 Sort `A` in place along dimension `dims`, moving its stored entries to their sorted
-positions without adding new stored entries, so that `nnz(A)` is unchanged. Within each
-column (or row), stored values that compare equal to zero under the ordering are grouped
-after the structural zeros, so the result may differ from the dense `sort!` for orderings
-that do not distinguish stored values from zero (such as `by = iszero`).
+positions without adding new stored entries, so that `nnz(A)` is unchanged. The result
+equals the stable dense `sort!`: within each column (or row), stored values that compare
+equal to zero under the ordering keep their original order relative to the structural
+zeros.
 
 `A` may not be a `FixedSparseCSC`, since its row indices are read-only; use
 [`sort`](@ref) instead.
@@ -1518,13 +1513,15 @@ function Base.sort!(A::AbstractSparseMatrixCSC; dims::Integer, kws...)
     return A
 end
 
-# each column view is sorted through the sparse vector `sort!`; one scratch buffer is
-# shared between the columns so that Base does not allocate a fresh one per column
+# each column view is sorted through the kernel of the sparse vector `sort!`; one scratch
+# buffer is shared between the columns so that Base does not allocate a fresh one per
+# column, and so is the kernel's buffer
 function _sortcolumns!(A::AbstractSparseMatrixCSC; scratch=nothing, kws...)
     require_one_based_indexing(A)
     scratch = something(scratch, Vector{eltype(A)}(undef, 0))
+    zpos = Int[]
     for j in axes(A, 2)
-        sort!(view(A, :, j); scratch, kws...)
+        _sortstored!(view(A, :, j), zpos; scratch, kws...)
     end
     # with no columns there is nothing to sort, but the keywords are still validated
     size(A, 2) == 0 && sort!(view(getnzval(A), 1:0); scratch, kws...)
