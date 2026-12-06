@@ -623,8 +623,9 @@ for the keyword arguments and the sparse `Q`.
 The factorization `F` satisfies `A[F.prow, F.pcol] == F.L * F.Q`, where `F.L` is a lower
 triangular sparse matrix and `F.Q` the adjoint of the `Q` of the QR factorization. `F \\ b`
 solves the underdetermined system `A * x == b` for a wide `A` and returns the minimum-norm
-solution, as for dense `lq`. `F'` is the QR factorization of `A'`, and `lq(A')` reuses `qr(A)`
-without a copy.
+solution, as for dense `lq`. When `A` is rank deficient and the system has no solution, it
+returns the minimum-norm least-squares solution, as dense `\\` does. `F'` is the QR
+factorization of `A'`, and `lq(A')` reuses `qr(A)` without a copy.
 
 # Examples
 ```jldoctest
@@ -848,10 +849,9 @@ end
 
 Solve the underdetermined system ``A^*x=b`` when `F` is the sparse QR factorization of the
 tall matrix ``A``, i.e. `F = qr(A)` with `size(A, 1) >= size(A, 2)`. The minimum-norm
-solution is returned; when ``A`` is rank deficient, the equations corresponding to the
-dependent columns of ``A`` are dropped, mirroring the basic solution returned by
-`F \\ B`. Overdetermined systems are not supported here as they would require a
-factorization of ``A^*`` rather than of ``A``.
+solution is returned, as dense `\\` does; when ``A`` is rank deficient and the system has
+no solution, it is the minimum-norm least-squares solution. Overdetermined systems are not
+supported here as they would require a factorization of ``A^*`` rather than of ``A``.
 
 # Examples
 ```jldoctest
@@ -911,20 +911,27 @@ function LinearAlgebra.ldiv!(X::StridedVecOrMat{T}, Fadj::AdjointQRSparse{T}, B:
         end
     end
 
-    # Zero the free variables so that Q*W is the minimum-norm solution. When A is
-    # rank deficient this also drops the equations that the leading block of R
-    # cannot represent, which is the counterpart of the basic solution above.
+    W_rnk = @view(W[Base.OneTo(rnk), :])
+    if 0 < rnk < n
+        # A is rank deficient, so Pcol'*B need not lie in the range of R', and a
+        # triangular solve with the leading block would drop the equations past the
+        # rank. The leading rnk rows of R have full row rank, so R[1:rnk, :]'*W = Pcol'*B
+        # has a unique least-squares solution, which their QR factorization gives.
+        Rl = copy(adjoint(F.R[Base.OneTo(rnk), :]))
+        W_rnk .= qr(Rl) \ @view(W[Base.OneTo(n), :])
+    else
+        # Solve R'*W = Pcol'*B by forward substitution. See the ldiv! above for why
+        # generic_trimatdiv! is called directly rather than through LowerTriangular.
+        LinearAlgebra.generic_trimatdiv!(W_rnk, 'U', 'N', adjoint,
+                                         @view(F.R[:, Base.OneTo(rnk)]), W_rnk)
+    end
+
+    # Zero the free variables so that Q*W is the minimum-norm least-squares solution
     for j in axes(W, 2)
         for i in (rnk + 1):m
             W[i, j] = zero(T)
         end
     end
-
-    # Solve R'*W = Pcol'*B by forward substitution. See the ldiv! above for why
-    # generic_trimatdiv! is called directly rather than through LowerTriangular.
-    W_rnk = @view(W[Base.OneTo(rnk), :])
-    LinearAlgebra.generic_trimatdiv!(W_rnk, 'U', 'N', adjoint,
-                                     @view(F.R[:, Base.OneTo(rnk)]), W_rnk)
 
     # Multiply by Q and undo the row permutation, i.e. X[prow] = Q*W. W has
     # exactly m rows, which is what Q acts on.
