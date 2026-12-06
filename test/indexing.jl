@@ -292,6 +292,11 @@ end
         @test nnz(A) == 0
         A[1:2, 1:2] .= -big(0.0)
         @test nnz(A) == 4 && all(signbit, nonzeros(A))
+        # an eltype with no `zero`
+        B = sparse([1, 2], [1, 1], Any[1, 2.5], 3, 3)
+        B[1:2, 3] .= 7
+        B[1, 1:3] .= 7
+        @test nnz(B) == 5 && B[1, :] == [7, 7, 7] && B[2, 3] === 7
         end
     end
 

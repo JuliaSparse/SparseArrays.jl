@@ -54,11 +54,14 @@ public sparse!, spzeros!
 
 # Whether scalar `setindex!` can leave `v` unstored. `===` keeps `-0.0`, `missing` and duals
 # with nonzero partials stored (#296), but a fresh `big(0)` is never `===` `zero(BigInt)` (#389).
+# `zero(Tv)` is taken only for a concrete or a numeric eltype: one such as `Any` or a `Union`
+# with `Nothing` has none, and is decided by `iszero` like a non-bits value.
 @inline function _isimplicitzero(v, ::Type{Tv}) where Tv
     v isa AbstractArray && return false
-    isbits(v) && return v === zero(Tv)
+    isbits(v) && _haszero(Tv) && return v === zero(Tv)
     return iszero(v) === true && !(v isa AbstractFloat && signbit(v))
 end
+_haszero(::Type{Tv}) where Tv = isconcretetype(Tv) || nonmissingtype(Tv) <: Number
 
 ## Aliasing checks of in-place operations
 
