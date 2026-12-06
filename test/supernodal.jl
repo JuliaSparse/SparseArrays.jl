@@ -412,6 +412,12 @@ end
     end
 end
 
+@testset "B / F" begin
+    A = sparse([4.0 1 0; 1 4 1; 2 1 5])
+    M = [1.0 2 3; 4 5 6]
+    @test M / lu(A) ≈ M / Matrix(A)
+end
+
 @testset "ldiv! into a sparse array throws and leaves it unchanged" begin
     F = lu(sparse([4.0 1 0; 1 4 1; 0 1 4]))
     b = sparsevec([1], [1.0], 3)

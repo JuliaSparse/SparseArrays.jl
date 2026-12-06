@@ -254,6 +254,9 @@ function LinearAlgebra.ldiv!(Fa::AdjointFactorization{<:Any, <:SupernodalLU}, B:
     return _ldiv!(F, B, adjoint)
 end
 
+# B := B / F, solved with transpose(F) as LinearAlgebra does for F'
+LinearAlgebra.rdiv!(B::AbstractMatrix, F::SupernodalLU) = transpose(ldiv!(transpose(F), transpose(B)))
+
 const _SupernodalOp = Union{SupernodalLU, TransposeFactorization{<:Any, <:SupernodalLU},
     AdjointFactorization{<:Any, <:SupernodalLU}}
 for TX in (AbstractVector, AbstractMatrix), TB in (AbstractVector, AbstractMatrix)
