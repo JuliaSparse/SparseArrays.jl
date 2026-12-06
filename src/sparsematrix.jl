@@ -352,8 +352,9 @@ nnz(S::Union{SparseMatrixCSCColumnSubset,_SparseTriOrSymHerm}) = nnz1(S)
 nnz(S::SparseMatrixCSCView) = length(_storedinds(S))
 nnz1(S) = @inbounds sum(length.(getnzrange.(Ref(S), axes(S, 2))))
 
-function Base._simple_count(pred, S::SparseMatrixCSCOrColumnSubset, init::T) where T
-    init + T(count(pred, nzvalview(S)) + pred(zero(eltype(S)))*(widelength(S) - nnz(S)))
+function Base._simple_count(pred, S::SparseMatrixCSCOrColumnSubset, init)
+    n = count(pred, nzvalview(S)) + pred(zero(eltype(S)))*(widelength(S) - nnz(S))
+    return _count_total(init, n, widelength(S))
 end
 # the entries of a lazy adjoint or transpose are those of its parent, each under the wrapper
 Base._simple_count(pred, S::AdjOrTrans{<:Any,<:SparseMatrixCSCOrColumnSubset}, init) =

@@ -276,6 +276,11 @@ for T in (:SparseMatrixCSCOrSubArray, :(AdjOrTrans{<:Any,<:SparseMatrixCSCOrColu
     end
 end
 
+# What Base's `count(f, A; init)` returns, which sums `f`'s `Bool`s onto `init` with `add_sum`:
+# `init` for an empty array, else `init + n` in the type of `add_sum(init, false)`, which
+# widens a small integer or a `Bool`.
+_count_total(init, n, len) = iszero(len) ? init : (v = Base.add_sum(init, false); v + oftype(v, n))
+
 # `mapreduce` of a binary `f` over two sparse arrays of one shape (#33), without the array
 # `map(f, A, B)` that Base's method reduces. `op` is taken to be associative, and to be
 # commutative only where it is known to be, so the mapped values keep the order of the elements.
