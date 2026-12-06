@@ -69,8 +69,9 @@ variable.
 Files in `src/` and `test/` are named by area. `sparsevector.jl` holds everything for
 vectors except products (`matmul.jl`), solves (`solve.jl`) and concatenation
 (`concatenation.jl`); `matmul.jl` also holds the division by a number or a `Diagonal`,
-which scales like a product; `solve.jl` holds `\`, `/`, `ldiv!` with triangles and
-`factorize`, and reaches the factorizations only through the generic functions;
+which scales like a product; `solve.jl` holds `\`, `/`, `ldiv!` with triangles,
+`factorize` and the choice of eltype and solver for sparse `lu`, and reaches the
+factorizations only through the generic functions;
 `linalg.jl` holds `dot`, `kron`, norms and the LinearAlgebra wrappers; the shared dispatch
 aliases live in `SparseArrays.jl`.
 
