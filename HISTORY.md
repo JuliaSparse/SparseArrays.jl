@@ -17,8 +17,15 @@ changes that can require updating code written for v1.13.
 
 Changes on `main` that no release branch has yet.
 
+* **New:** Sparse `lu`, and `\` with a square matrix that is not Hermitian, work on Julia
+  built without the GPL libraries, and for any number type, such as `BigFloat` or a dual
+  number of automatic differentiation ([#1009]).
 * **Changed:** Every form of a sparse product follows one set of rules for zero
   coefficients and stored zeros, whatever wraps its operands ([#1150], [#1199], [#1209]).
+* **Changed:** Sparse `lu` is a pure-Julia supernodal LU, and returns a
+  `SparseArrays.Supernodal.SupernodalLU` in the precision of the matrix, where it returned
+  an `UmfpackLU` in `Float64` or `ComplexF64`. Its factors and `F.p`, `F.q` and `F.Rs` keep
+  their meaning; the `control` keyword is ignored ([#1009]).
 * **Faster:** The package image holds native code for `show`, `\`, products, broadcast,
   concatenation and `sprand` of sparse `Float64` and `ComplexF64` arrays, so their first
   call compiles less ([#1103]).
@@ -29,6 +36,8 @@ Changes on `main` that no release branch has yet.
   take, such as a view or a complex symmetric or integer matrix, factorizes it as a sparse
   matrix instead of a dense one. `det`, `logdet` and `logabsdet` of a `Symmetric` or
   `Hermitian` sparse matrix take the same sparse factorization as `\` ([#1230], [#1239]).
+* **Removed:** The UMFPACK wrapper, `SparseArrays.UMFPACK` with `UmfpackLU` and
+  `UmfpackWS`. It moves to SuiteSparse.jl, with CHOLMOD and SPQR ([#1009]).
 
 ## Julia v1.14
 
@@ -894,6 +903,7 @@ Released with Julia v1.0.0 on 2018-08-08. SuiteSparse 4.4.5.
 [#1004]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1004
 [#1006]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1006
 [#1008]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1008
+[#1009]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1009
 [#1011]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1011
 [#1013]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1013
 [#1019]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1019

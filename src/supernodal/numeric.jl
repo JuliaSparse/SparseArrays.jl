@@ -571,14 +571,20 @@ const MATCHING_THRESHOLD = 0.05
 # diagonal entries is judged after a row permutation to a zero-free diagonal, which is what
 # the matching would give: rows permuted away from a symmetric pattern, as in a system whose
 # equations are not ordered like its unknowns, take the symmetric strategy with the matching.
-function _strategy(A::SparseMatrixCSC)
+function _strategy(A::SparseMatrixCSC{Tv}) where {Tv}
     bad = _missing_diagonal_fraction(A)
-    _pattern_symmetry(A) >= SYMMETRY_THRESHOLD && return (false, bad >= MATCHING_THRESHOLD)
-    bad > 0 || return (true, false)
+    _pattern_symmetry(A) >= SYMMETRY_THRESHOLD &&
+        return (false, bad >= MATCHING_THRESHOLD && _matchable(Tv))
+    (bad > 0 && _matchable(Tv)) || return (true, false)
     σ = structural_matching(A)
     (σ === nothing || _pattern_symmetry(A[σ, :]) < SYMMETRY_THRESHOLD) && return (true, false)
     return (false, true)
 end
+
+# The matching weighs the entries by their magnitude in `Float64`, which a number type that
+# is not a float, such as a dual number, need not convert to. Such a matrix is factorized
+# without it, which partial pivoting keeps stable.
+_matchable(::Type{Tv}) where {Tv} = real(Tv) <: AbstractFloat
 
 _unsymmetric(A::SparseMatrixCSC) = _strategy(A)[1]
 

@@ -10,7 +10,7 @@ export COMPREHENSIVE, STD_ELTYPES, itypes, core_itypes, eachvalue, pairwise,
     same_pattern, exact_equal, WrappedSparseVector, OpCount, mulcount, eqcount,
     opcount_sparse, CountedReads, hasunionlocal, quaternion_type, SimpleSMatrix,
     NonCSCSparse, LegacyCSC, ConcatArray, KeysVector, AllBut, MockTropical, Variable, Expression, Meters,
-    OneSided, Tagged, CustomType, UndefElt, Positive,
+    OneSided, Tagged, NotFloat, CustomType, UndefElt, Positive,
     check_trisolve, check_scalar_broadcast, allocated_bytes,
     show_plain, show_contents,
     mismatch, fixture, fixturevec, fixturepair, fixturedense, fixturestrided, FIXTURE_SHAPES
@@ -313,6 +313,24 @@ struct Tagged <: Number
 end
 Base.zero(a::Tagged) = Tagged(0, a.unit)
 Base.:(==)(a::Tagged, b::Tagged) = a.x == b.x && a.unit == b.unit
+
+# A real number that is not a float and does not convert to one, as a dual number of
+# automatic differentiation does not.
+struct NotFloat <: Real
+    x::Float64
+end
+NotFloat(x::NotFloat) = x
+Base.float(a::NotFloat) = a
+Base.promote_rule(::Type{NotFloat}, ::Type{<:Real}) = NotFloat
+for op in (:+, :-, :*, :/)
+    @eval Base.$op(a::NotFloat, b::NotFloat) = NotFloat($op(a.x, b.x))
+end
+Base.:-(a::NotFloat) = NotFloat(-a.x)
+Base.abs(a::NotFloat) = NotFloat(abs(a.x))
+Base.:<(a::NotFloat, b::NotFloat) = a.x < b.x
+Base.:<=(a::NotFloat, b::NotFloat) = a.x <= b.x
+Base.:(==)(a::NotFloat, b::NotFloat) = a.x == b.x
+Base.isfinite(a::NotFloat) = isfinite(a.x)
 
 # A non-numeric eltype with a `zero` and an order.
 struct CustomType

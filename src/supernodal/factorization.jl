@@ -1,19 +1,26 @@
 # This file is a part of Julia. License is MIT: https://julialang.org/license
 
-# Supernodal LU factorization of the sparse matrix `A`. Integer and other
-# non-floating-point element types are converted with `float`. `ordering` and `matching`
-# are as for `_analyze_and_factor`, and `q` is a column order to use in place of the
-# fill-reducing one, one- or zero-based. `check = true` throws `SingularException` when the
-# factorization did not succeed.
+# Supernodal LU factorization of the sparse matrix `A`, in the eltype `_factor_eltype`
+# gives. `ordering` and `matching` are as for `_analyze_and_factor`, and `q` is a column
+# order to use in place of the fill-reducing one, one- or zero-based. `check = true` throws
+# `SingularException` when the factorization did not succeed.
 function supernodal_lu(
         A::AbstractSparseMatrixCSC; check::Bool = true, ordering::Symbol = :auto,
         matching::Union{Symbol, Bool} = :auto, q::Union{Nothing, AbstractVector{<:Integer}} = nothing
     )
     qinit = _column_order(q, size(A, 2))
-    S = convert(SparseMatrixCSC{float(eltype(A)), SparseArrays.indtype(A)}, A)
+    S = convert(SparseMatrixCSC{_factor_eltype(A), SparseArrays.indtype(A)}, A)
     F = _analyze_and_factor(S, ordering, matching, qinit)
     check && _checksuccess(F)
     return F
+end
+
+# `float` of the eltype of `A`, or for an abstract eltype of the types of its stored values,
+# which dense `lu` narrows to in the same way.
+function _factor_eltype(A::AbstractSparseMatrixCSC)
+    T = eltype(A)
+    (isconcretetype(T) || nnz(A) == 0) && return float(T)
+    return float(mapreduce(typeof, promote_type, view(nonzeros(A), 1:nnz(A))))
 end
 
 function _column_order(q::Union{Nothing, AbstractVector{<:Integer}}, n::Int)
