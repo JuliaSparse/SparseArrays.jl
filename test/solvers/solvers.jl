@@ -364,4 +364,26 @@ end
     end
 end
 
+@testset "rdiv! of an adjoint or transpose matrix, $name" for (name, fact) in (
+        ("lu", lu), ("cholesky", cholesky), ("qr", qr))
+    A = sparse([4.0 1 0; 1 4 1; 0 1 4])
+    P = ComplexF64[1 2im; 4 5; 1 1]
+    # a complex B with a real factorization
+    for wrap in (adjoint, transpose)
+        B = wrap(copy(P))
+        @test rdiv!(B, fact(A)) === B
+        @test B ≈ wrap(P) / Matrix(A)
+    end
+    @static if COMPREHENSIVE
+    # `adjoint(transpose(F))`, the conjugate of a complex factorization
+    Ac = sparse(ComplexF64[4 1+im 0; 1-im 4 1; 0 1 4])
+    F = fact(Ac)
+    @test rdiv!(copy(P)', transpose(F)) ≈ P' / transpose(Matrix(Ac))
+    # a real B with a complex factorization throws as dense does, before B is written
+    B = [1.0 2 3; 4 5 6]
+    @test_throws InexactError rdiv!(B, F)
+    @test B == [1.0 2 3; 4 5 6]
+    end
+end
+
 end # module

@@ -16,7 +16,7 @@ using SparseArrays
 using SparseArrays: getcolptr, getrowval, getnzval, AbstractSparseMatrixCSC, _checkconvertible,
     _check_workspace_aliasing
 import SparseArrays: nnz, _lu_eltype, _lu_fallback
-using SparseArrays: _sparse_ldiv, _convert_solution, _ldiv_eltype, FixedSparseCSC,
+using SparseArrays: _rdiv_factorization!, _sparse_ldiv, _convert_solution, _ldiv_eltype, FixedSparseCSC,
     StridedVecOrMatMaybeAdjOrTrans
 
 import Serialization: AbstractSerializer, deserialize, serialize
@@ -1131,6 +1131,13 @@ ldiv!(F::UmfpackLUs{T}, B::StridedVecOrMat{T}; workspace=nothing) where {T<:UMFV
     ldiv!(B, F, copy(B); workspace)
 ldiv!(F::UmfpackLUs{Float64}, B::StridedVecOrMat{<:Complex}; workspace=nothing) =
     ldiv!(B, F, copy(B); workspace)
+# Any other eltype, such as a real one for a complex factorization, is solved into a copy whose
+# values are checked to convert before B is written, as for a dense factorization.
+function ldiv!(F::UmfpackLUs, B::StridedVecOrMat; workspace=nothing)
+    X = ldiv!(similar(B, promote_type(eltype(F), eltype(B))), F, B; workspace)
+    _checkconvertible(eltype(B), X)
+    return copyto!(B, X)
+end
 
 function ldiv!(lu::Union{UmfpackLU,UMFAdjOrTransLU}, B::AdjOrTrans{<:Any,<:StridedVecOrMat}; workspace=nothing)
     LinearAlgebra.checkaliasing(B, lu)
@@ -1154,9 +1161,7 @@ for (TX, TB) in ((:StridedVecOrMatMaybeAdjOrTrans, :AbstractVecOrMat), (:Strided
     end
 end
 
-# `B / F` solves `transpose(F) * transpose(X) = transpose(B)`, as LinearAlgebra does for
-# `F'` and `transpose(F)`.
-rdiv!(B::AbstractMatrix, F::UmfpackLU) = transpose(ldiv!(transpose(F), transpose(B)))
+rdiv!(B::AbstractMatrix, F::UmfpackLUs) = _rdiv_factorization!(B, F)
 
 # Any other operands: one copy of B, of the eltype of X, after the checks, so that a call
 # that throws leaves X untouched. An output that is not strided is solved into a copy.
