@@ -1613,12 +1613,16 @@ end
     @test mismatch(S, sortslices(Vector(x); dims=1)) === nothing
     @test nonzeroinds(S) == [1, 2, 4, 6]
     @static if COMPREHENSIVE
-    # the reversed default ordering, an ordering applied to the slices themselves, the
-    # `dims` that go through the generic method, a view, and the index type
+    # the reversed default ordering, an ordering applied to the slices themselves, a
+    # trailing dimension, whose one slice is all of `x`, a view, a row vector, and the index
+    # type
     for dims in (1, 2), kws in ((; rev=true), (; by=y -> abs(y[])))
         @test mismatch(sortslices(x; dims, kws...), sortslices(Vector(x); dims, kws...)) === nothing
     end
     @test mismatch(sortslices(view(x, 2:6); dims=1), sortslices(Vector(x)[2:6]; dims=1)) === nothing
+    R = sortslices(x'; dims=2)
+    @test R isa Adjoint{Float64,<:SparseVector}
+    @test mismatch(parent(R), vec(sortslices(Matrix(x'); dims=2))) === nothing
     y = SparseVector{Float64,Int32}(x)
     @test mismatch(sortslices(y; dims=1), sortslices(Vector(x); dims=1); Ti=Int32) === nothing
     end

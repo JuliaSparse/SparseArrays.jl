@@ -1801,7 +1801,7 @@ Base.sort(x::AbstractCompressedVector; kws...) =
 """
     sortslices(x::AbstractCompressedVector; dims, kws...)
 
-Sort the entries of `x`, which are its slices along `dims = 1`, into the order of the
+Sort the entries of `x`, which are its slices when `dims` holds 1, into the order of the
 dense `sortslices`, and return a `SparseVector` that stores the entries of `x`, each moved
 to its new position. The keyword arguments are those of the dense `sortslices`. Under the
 default ordering, forward or reversed, only the stored values are sorted, as in
@@ -1809,10 +1809,37 @@ default ordering, forward or reversed, only the stored values are sorted, as in
 method.
 """
 function Base.sortslices(x::AbstractCompressedVector; dims::Union{Integer,Tuple{Vararg{Integer}}}, kws...)
-    d = dims isa Tuple{Integer} ? only(dims) : dims
-    d == 1 || return _sortslices_generic(x, dims; kws...)
-    _islessordering(_sortordering(; kws...)) &&
-        return _sortstored!(_writablecopy(x), Int[], true; kws...)
+    i1, _ = _slicedimpositions(x, dims)
+    i1 > 0 || return _sortwhole(x, dims; kws...)
+    return _sortentries!(_writablecopy(x); kws...)
+end
+
+Base.sortslices(x::Union{SparseColumnView, SparseVectorView, SparseVectorPartialView}; kws...) =
+    sortslices(_writablecopy(x); kws...)
+
+# A row vector `R` is wrapped back around a vector, with the values through `f` twice,
+# which leaves them unchanged. When `dims` holds 2, the slices are the entries of `R`, or its
+# columns, each a single entry, which `isless` compares as the entries themselves: these
+# are sorted as the entries of a vector. Otherwise `R` is sorted as a `1 × n` matrix.
+function Base.sortslices(R::AdjOrTrans{<:Any,<:SparseVectorOrView};
+                         dims::Union{Integer,Tuple{Vararg{Integer}}}, kws...)
+    f = wrapperop(R)
+    x = _writablecopy(parent(R))
+    y = SparseVector(length(x), nonzeroinds(x), map(f, nonzeros(x)))
+    i1, i2 = _slicedimpositions(R, dims)
+    if i2 > 0 && (i1 > 0 || _islessordering(_sortordering(; kws...)))
+        y = _sortentries!(y; kws...)
+    else
+        y = SparseVector(ftranspose(sortslices(_rowmatrix(length(y), nonzeroinds(y), nonzeros(y));
+                                               dims, kws...), identity))
+    end
+    return f(SparseVector(length(y), nonzeroinds(y), map(f, nonzeros(y))))
+end
+
+# Sort the entries of the sparse vector `x`, which are its slices, as `sortslices` does,
+# and return the result, which may be `x` itself, overwritten
+function _sortentries!(x::SparseVector; kws...)
+    _islessordering(_sortordering(; kws...)) && return _sortstored!(x, Int[], true; kws...)
     return _permutestored(x, sortperm(eachslice(x; dims=1); kws...))
 end
 
@@ -1833,25 +1860,20 @@ function _permutestored(x::AbstractCompressedVector{Tv,Ti}, perm::Vector{Int}) w
     return SparseVector(length(x), I, V)
 end
 
-Base.sortslices(x::Union{SparseColumnView, SparseVectorView, SparseVectorPartialView}; kws...) =
-    sortslices(copy(x); kws...)
-
 # the ordering that `sort!` builds from its keywords, ignoring those it passes to the
 # algorithm (such as `scratch`)
 _sortordering(; lt=isless, by=identity, rev::Union{Bool,Nothing}=nothing,
               order::Base.Order.Ordering=Forward, kws...) = Base.Order.ord(lt, by, rev, order)
-
-# Under `isless`, forward or reversed, a value that ties with zero is `isequal` to it, so
-# the order of the stored and structural zeros does not change the values of the result.
-_tiesarezero(::Union{Base.Order.ForwardOrdering,
-                     Base.Order.ReverseOrdering{Base.Order.ForwardOrdering}}) = true
-_tiesarezero(::Base.Order.Ordering) = false
 
 # the orderings by `isless`, forward or reversed, which `sortslices` evaluates on the stored
 # entries rather than on the slices
 _islessordering(::Union{Base.Order.ForwardOrdering,
                         Base.Order.ReverseOrdering{Base.Order.ForwardOrdering}}) = true
 _islessordering(::Base.Order.Ordering) = false
+
+# Under `isless`, forward or reversed, a value that ties with zero is `isequal` to it, so
+# the order of the stored and structural zeros does not change the values of the result.
+_tiesarezero(o::Base.Order.Ordering) = _islessordering(o)
 
 # Sort the stored values of `x` and rewrite its stored indices to match the stable dense
 # sort. `zpos` is a buffer for the stored values that compare equal to zero: each is given
