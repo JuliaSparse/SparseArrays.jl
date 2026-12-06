@@ -1558,6 +1558,11 @@ end
     let x = sparsevec(1:4, [3, 1, -2, 2])
         @test Vector(sort(x, by = v -> 1 ÷ v)) == sort(Vector(x), by = v -> 1 ÷ v)
     end
+    # stored values equal to zero under the ordering keep their order relative to the
+    # structural zeros, as in the stable dense sort
+    let x = sparsevec([1, 3], [0.3, 0.2], 4)
+        @test mismatch(sort(x, by=round), sort(Vector(x), by=round)) === nothing
+    end
     end
     # fixed vectors have read-only indices: `sort!` refuses and `sort` copies
     let x = sparsevec(1:7, [3., 2., -1., 1., -2., -3., 3.], 15), f = SparseArrays.fixed(x)
