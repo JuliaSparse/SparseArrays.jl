@@ -199,18 +199,22 @@ end
 _unstored(op, f, ::Type{T}, v0) where T = _widen(Base.reduce_first(op, f(zero(T))), v0)
 _widen(z, v0) = _widen(z, typeof(v0))
 _widen(z, ::Type{S}) where S = convert(promote_type(typeof(z), S), z)
-# `nzeros` copies of `z` added up, in the type `+` keeps for them: a small integer wraps
-# rather than widening to the count's `Int`, as when dense input is summed with `+`. A count
-# from `widelength` is an `Int128`, which would widen `Complex{Int}` and the like, so it is
-# split into `Int` factors.
-_addzeros(z, nzeros) = z * nzeros
+# `nzeros` copies of `z` added up, in the type `+` keeps for them, as when dense input is
+# summed: a small integer, or a complex number of them, wraps rather than widening to the
+# count's `Int`, and a `Rational{Int8}` and the like is converted back from the product with
+# the count. A count from `widelength` is an `Int128`, which would widen `Complex{Int}` and
+# the like, so it is split into `Int` factors.
+_addzeros(z, nzeros) = _sumtype(z, z * nzeros)
 function _addzeros(z, nzeros::Int128)
-    nzeros <= typemax(Int) && return z * Int(nzeros)
+    nzeros <= typemax(Int) && return _addzeros(z, Int(nzeros))
     q, r = divrem(nzeros - 1, typemax(Int))
-    return z * Int(q) * typemax(Int) + z * Int(r + 1)
+    return _sumtype(z, z * Int(q) * typemax(Int) + z * Int(r + 1))
 end
 _addzeros(z::Base.BitInteger, nzeros) = z * (nzeros % typeof(z))
 _addzeros(z::Base.BitInteger, nzeros::Int128) = z * (nzeros % typeof(z))
+_addzeros(z::Complex{<:Base.BitInteger}, nzeros) = complex(_addzeros(real(z), nzeros), _addzeros(imag(z), nzeros))
+_addzeros(z::Complex{<:Base.BitInteger}, nzeros::Int128) = complex(_addzeros(real(z), nzeros), _addzeros(imag(z), nzeros))
+_sumtype(z, y) = convert(Base.promote_op(+, typeof(z), typeof(z)), y)
 _mapreducezeros(f::F, op::Union{typeof(min),typeof(max)}, ::Type{T}, nzeros::Integer, v0) where {F,T} =
     nzeros == 0 ? v0 : op(v0, f(zero(T)))
 _mapreducezeros(f::Base.ExtremaMap, op::typeof(Base._extrema_rf), ::Type{T}, nzeros::Integer, v0) where {T} =
