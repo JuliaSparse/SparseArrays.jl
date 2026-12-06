@@ -311,11 +311,15 @@ anysparse(X::T, Xs::T...) where {T} = anysparse(X)
 # is splatted, so the sparse branch of a concatenation is not inferred for dense arguments.
 anysparse(::Union{DenseArray,Number}, ::Vararg{Union{DenseArray,Number}}) = false
 
-# The result is sparse only when some input is sparse and every input has a `Number`
-# eltype; otherwise `zero` may not exist and Base's dense `cat` handles it (#71).
-_concatsparse(X...) = anysparse(X...) && _allnumeric(X...)
+# The result is sparse when some input is sparse and every input has a `Number` eltype, or
+# when every input is a sparse matrix or vector, whose stored entries are copied without
+# needing `zero`, as `hcat` and `vcat` of sparse matrices do. Otherwise `zero` may not
+# exist and Base's dense `cat` handles it (#71).
+_concatsparse(X...) = anysparse(X...) && (_allnumeric(X...) || _allsparse(X...))
 _allnumeric() = true
 _allnumeric(X, Xs...) = eltype(X) <: Number && _allnumeric(Xs...)
+_allsparse() = true
+_allsparse(X, Xs...) = X isa Union{AbstractSparseMatrixCSC,AbstractSparseVector} && _allsparse(Xs...)
 # Base's dense concatenation allocates its result with `similar` of the first array. When
 # that array is sparse the result is too, and filling it needs `zero`, which a non-`Number`
 # eltype may not have, so the sparse inputs are made dense before Base sees them (#71)
