@@ -15,8 +15,9 @@ using ..SparseArrays: SparseVector, SparseMatrixCSC, FixedSparseCSC, SparseMatri
                       SparseMatrixCSCColumnSubset, SparseColumnView, SparseVectorView, SparseVectorPartialView,
                       indtype, fixed, move_fixed, nnz, nzrange, spzeros, ftranspose,
                       nonzeroinds, nonzeros, rowvals, getcolptr, getrowval, getnzval, widelength,
-                      _iszero, _isnotzero, _densezero, _is_fixed, _checkbuffers, _densestructure!, _checkdensestructure, _copyto_fixed!,
+                      _iszero, _isnotzero, _densezero, _is_fixed, _checkdensestructure, _copyto_fixed!,
                       ReadOnly, _storagebuffers, _unaliasedcopy
+import ..SparseArrays: _checkbuffers, _densestructure!
 using Base.Broadcast: BroadcastStyle, Broadcasted, flatten
 using LinearAlgebra
 using LinearAlgebra: AdjOrTrans, BandedMatrix, wrapperop
@@ -130,6 +131,18 @@ Base.@propagate_inbounds colrange(A::AbstractSparseMatrixCSC, j) = nzrange(A, j)
 @inline storedinds(A::AbstractCompressedVector) = nonzeroinds(A)
 @inline storedinds(A::AbstractSparseMatrixCSC) = getrowval(A)
 @inline storedvals(A::SparseVecOrMat) = getnzval(A)
+# A dense vector or matrix is a destination of the kernels that fill every entry
+# (`_map_notzeropres!`, `_broadcast_notzeropres!`), through which a dense result is written
+# directly. Its values are its dense structure.
+@inline numrows(A::Vector) = length(A)
+@inline numrows(A::Matrix) = size(A, 1)
+@inline numcols(A::Vector) = 1
+@inline numcols(A::Matrix) = size(A, 2)
+@inline columns(A::Vector) = 1
+@inline columns(A::Matrix) = axes(A, 2)
+@inline storedvals(A::VecOrMat) = A
+_densestructure!(A::VecOrMat) = A
+_checkbuffers(A::VecOrMat) = A
 @inline setcolptr!(A::AbstractCompressedVector, j, val) = val
 @inline setcolptr!(A::AbstractSparseMatrixCSC, j, val) = getcolptr(A)[j] = val
 function trimstorage!(A::SparseVecOrMat, maxstored)
@@ -204,29 +217,38 @@ _aliasesbuffers(Cbuffers, b) = isempty(b) ? any(c -> c === b, Cbuffers) : any(c 
         end
     return r
 end
-# A zero-preserving kernel rebuilds the pattern of C as it goes. When `f` or the conversion
-# of its result throws part-way, a C that had the pattern of the result is left partly
-# written, as a dense destination is, and any other C structurally empty rather than with a
+# A zero-preserving kernel rebuilds the pattern of C as it goes. When the results of `f` may
+# not convert to the element type of C, the kernel writes a scratch array that C takes only
+# once it is complete, so that a throw leaves C as it was. When `f` itself throws part-way,
+# a C is left partly written, as a dense destination is, if it had the column pointers of
+# the result of one argument and now has that argument's pattern: its unwritten entries are
+# then still where they were. Any other C is left structurally empty rather than with a
 # pattern that is half its own. A fixed C keeps its pattern throughout.
 function _guardpattern(kernel!::K, f::Tf, C::SparseVecOrMat, As::Vararg{SparseVecOrMat,N}) where {K,Tf,N}
+    _resultfits(f, C, As...) || return _takescratch!(C, kernel!(f, _scratch(C, As...), As...))
+    samecolptr = !_is_fixed(C) && _samecolptr(C, As...)
     try
         return kernel!(f, C, As...)
     catch
-        _is_fixed(C) || _keepspattern(C, As...) || _emptypattern!(C)
+        _is_fixed(C) || samecolptr && _keepspattern(C, As...) || _emptypattern!(C)
         rethrow()
     end
 end
-# The result of one argument of the shape of C has the pattern of that argument, so C held
-# it all along if it still does. The pattern of another result depends on its values.
-_keepspattern(C, A) = _aresameshape(C, A) && _samepattern(C, A)
+# Checked before the kernel, which rewrites the column pointers from the first column on.
+_samecolptr(C::AbstractSparseMatrixCSC, A::AbstractSparseMatrixCSC) = size(C) == size(A) && getcolptr(C) == getcolptr(A)
+_samecolptr(C::AbstractCompressedVector, A::AbstractCompressedVector) = length(C) == length(A) && nnz(C) == nnz(A)
+_samecolptr(C, As...) = false
+_keepspattern(C, A) = _samepattern(C, A)
 _keepspattern(C, As...) = false
 _emptypattern!(C) = (trimstorage!(C, 0); _finishempty!(C))
 # A kernel that fills C stores every entry of it first. What can be checked is checked before
-# that, the conversion of the fill value included, and leaves C as it was. A later failure
-# leaves a C that is not fixed structurally empty, as its values are no longer its own.
+# that, the conversion of the fill value included, and leaves C as it was; so do the results
+# that may not convert, through a scratch array as above. A later failure of `f` leaves a C
+# that is not fixed structurally empty, as its values are no longer its own.
 function _guardfill(kernel!::K, f::Tf, fillvalue, C::SparseVecOrMat, As::Vararg{SparseVecOrMat,N}) where {K,Tf,N}
     _checkdensestructure(C)
     isempty(C) || convert(eltype(C), fillvalue)
+    _resultfits(f, C, As...) || return _takescratch!(C, kernel!(f, fillvalue, _scratch(C, As...), As...))
     try
         return kernel!(f, fillvalue, C, As...)
     catch
@@ -234,6 +256,19 @@ function _guardfill(kernel!::K, f::Tf, fillvalue, C::SparseVecOrMat, As::Vararg{
         rethrow()
     end
 end
+# Whether every result of `f` converts to the element type of C without throwing: it is of
+# that type, or a real or complex number of Base's going to a floating-point type.
+_resultfits(f::Tf, C, As::Vararg{Any,N}) where {Tf,N} =
+    _convertsnothrow(Base.promote_typejoin_union(Base.promote_op(f, map(eltype, As)...)), eltype(C))
+const _BaseReal = Union{Bool,Base.BitInteger,Base.IEEEFloat}
+_convertsnothrow(::Type{T}, ::Type{S}) where {T,S} = T <: S
+_convertsnothrow(::Type{<:_BaseReal}, ::Type{<:Base.IEEEFloat}) = true
+_convertsnothrow(::Type{<:Union{_BaseReal,Complex{<:_BaseReal}}}, ::Type{<:Complex{<:Base.IEEEFloat}}) = true
+# A scratch array that the kernels write as they would C: a fixed C shares its pattern with it.
+_scratch(C::SparseVecOrMat, As::Vararg{SparseVecOrMat,N}) where {N} = _is_fixed(C) ? copy(C) :
+    _allocres(size(C), indtype(C), eltype(C), Int(min(widelength(C), _sumnnzs(As...))))
+_takescratch!(C::SparseVecOrMat, S::SparseVecOrMat) =
+    _is_fixed(C) ? (copyto!(storedvals(C), storedvals(S)); C) : copyto!(C, S)
 
 # Whether `f` at the zeros is a zero. A value of a type that has none, such as a `String`,
 # a `Tuple` or `nothing`, is not one, and fills the result like any other nonzero.
@@ -370,7 +405,7 @@ end
 Densifies `C`, storing `fillvalue` in place of each unstored entry in `A` and
 `f(A[i])`/`f(A[i,j])` in place of each stored entry `A[i]`/`A[i,j]` in `A`.
 """
-function _map_notzeropres!(f::Tf, fillvalue, C::SparseVecOrMat, A::SparseVecOrMat) where Tf
+function _map_notzeropres!(f::Tf, fillvalue, C::Union{SparseVecOrMat,VecOrMat}, A::SparseVecOrMat) where Tf
     # Build dense matrix structure in C, expanding storage if necessary
     _densestructure!(C)
     # Below, and in the other `notzeropres` kernels, a value is left as filled only when it is
@@ -389,8 +424,8 @@ function _map_notzeropres!(f::Tf, fillvalue, C::SparseVecOrMat, A::SparseVecOrMa
     return _checkbuffers(C)
 end
 # helper functions for these methods and some of those below
-@inline _densecoloffsets(A::AbstractCompressedVector) = 0
-@inline _densecoloffsets(A::AbstractSparseMatrixCSC) = 0:size(A, 1):(size(A, 1)*(size(A, 2) - 1))
+@inline _densecoloffsets(A::Union{AbstractCompressedVector,Vector}) = 0
+@inline _densecoloffsets(A::Union{AbstractSparseMatrixCSC,Matrix}) = 0:size(A, 1):(size(A, 1)*(size(A, 2) - 1))
 
 
 # (5) _map_zeropres!/_map_notzeropres! specialized for a pair of sparse vectors/matrices
@@ -439,7 +474,7 @@ function _map_zeropres!(f::Tf, C::SparseVecOrMat, A::SparseVecOrMat, B::SparseVe
     trimstorage!(C, Ck - 1)
     return _checkbuffers(C)
 end
-function _map_notzeropres!(f::Tf, fillvalue, C::SparseVecOrMat, A::SparseVecOrMat, B::SparseVecOrMat) where Tf
+function _map_notzeropres!(f::Tf, fillvalue, C::Union{SparseVecOrMat,VecOrMat}, A::SparseVecOrMat, B::SparseVecOrMat) where Tf
     # Build dense matrix structure in C, expanding storage if necessary
     _densestructure!(C)
     # Populate values
@@ -505,7 +540,7 @@ function _map_zeropres!(f::Tf, C::SparseVecOrMat, As::Vararg{SparseVecOrMat,N}) 
     trimstorage!(C, Ck - 1)
     return _checkbuffers(C)
 end
-function _map_notzeropres!(f::Tf, fillvalue, C::SparseVecOrMat, As::Vararg{SparseVecOrMat,N}) where {Tf,N}
+function _map_notzeropres!(f::Tf, fillvalue, C::Union{SparseVecOrMat,VecOrMat}, As::Vararg{SparseVecOrMat,N}) where {Tf,N}
     # Build dense matrix structure in C, expanding storage if necessary
     _densestructure!(C)
     # Populate values
@@ -650,7 +685,7 @@ function _broadcast_zeropres!(f::Tf, C::SparseVecOrMat, A::SparseVecOrMat) where
     trimstorage!(C, Ck - 1)
     return _checkbuffers(C)
 end
-function _broadcast_notzeropres!(f::Tf, fillvalue, C::SparseVecOrMat, A::SparseVecOrMat) where Tf
+function _broadcast_notzeropres!(f::Tf, fillvalue, C::Union{SparseVecOrMat,VecOrMat}, A::SparseVecOrMat) where Tf
     isempty(C) && return _finishempty!(C)
     # For information on this code, see comments in similar code in _broadcast_zeropres! above
     # Build dense matrix structure in C, expanding storage if necessary
@@ -859,11 +894,16 @@ function _broadcast_zeropres!(f::Tf, C::SparseVecOrMat, A::SparseVecOrMat, B::Sp
     trimstorage!(C, Ck - 1)
     return _checkbuffers(C)
 end
-function _broadcast_notzeropres!(f::Tf, fillvalue, C::SparseVecOrMat, A::SparseVecOrMat, B::SparseVecOrMat) where Tf
+function _broadcast_notzeropres!(f::Tf, fillvalue, C::Union{SparseVecOrMat,VecOrMat}, A::SparseVecOrMat, B::SparseVecOrMat) where Tf
     isempty(C) && return _finishempty!(C)
     # For information on this code, see comments in similar code in _broadcast_zeropres! above
     # Build dense matrix structure in C, expanding storage if necessary
     _densestructure!(C)
+    if numrows(A) == numrows(B) == numrows(C) && _isrowscaling(C, A, B)
+        return _checkbuffers(_fillscaledrows!(f, fillvalue, C, A, B))
+    elseif numrows(A) == numrows(B) == numrows(C) && _isrowscaling(C, B, A)
+        return _checkbuffers(_fillscaledrows!((y, x) -> f(x, y), fillvalue, C, B, A))
+    end
     # Populate values
     fill!(storedvals(C), fillvalue)
     W = promote_type(Int, _promote_indtype(A, B))
@@ -964,9 +1004,9 @@ end
 # `i`th stored entry, and `f` maps a structural zero of `A` to zero against the entry of `v`
 # in every row where `A` has one. C then has (at most) A's pattern, and scanning A's stored
 # entries replaces merging `v` against every column of `A`, which is O(m * n).
+_isrowscaling(C, A, v) = numcols(v) == 1 != numcols(C) && numcols(A) == numcols(C) && nnz(v) == numrows(C)
 function _scalesrows(f::Tf, C, A, v) where Tf
-    numcols(v) == 1 != numcols(C) && numcols(A) == numcols(C) || return false
-    nnz(v) == numrows(C) || return false
+    _isrowscaling(C, A, v) || return false
     # Probe only the rows where `A` has a structural zero: for a row stored in full the
     # merge never evaluates `f(0, v[i])`, which may throw, e.g. `sqrt.(A .- v)`, nor
     # `zero(eltype(A))`, which does not exist for `Any`.
@@ -999,7 +1039,32 @@ function _broadcast_scalerows!(f::Tf, C, A, v, spaceC::Int) where Tf
     end
     return Ck
 end
+# Row scaling into a filled C: an entry where `A` has a structural zero is `f(0, v[i])` in
+# every column, so that value is computed once per row and copied, and only the stored
+# entries of `A` are merged with `v`. A row that `A` stores in full never takes it, so it is
+# not computed there, as the merge does not compute it.
+function _fillscaledrows!(f::Tf, fillvalue, C, A, v) where Tf
+    m = numrows(C)
+    voffset = colstartind(v, 1) - 1
+    nstoredinrow = zeros(Int, m)
+    @inbounds for j in columns(C), Ak in colstartind(A, j):(colboundind(A, j) - 1)
+        nstoredinrow[storedinds(A)[Ak]] += 1
+    end
+    atzero = fill!(similar(storedvals(C), m), fillvalue)
+    @inbounds for i in 1:m
+        nstoredinrow[i] == numcols(C) || (atzero[i] = f(zero(eltype(A)), storedvals(v)[voffset + i]))
+    end
+    @inbounds for (j, jo) in zip(columns(C), _densecoloffsets(C))
+        copyto!(storedvals(C), jo + 1, atzero, 1, m)
+        for Ak in colstartind(A, j):(colboundind(A, j) - 1)
+            Ai = storedinds(A)[Ak]
+            storedvals(C)[jo + Ai] = f(storedvals(A)[Ak], storedvals(v)[voffset + Ai])
+        end
+    end
+    return C
+end
 _finishempty!(C::AbstractCompressedVector) = C
+_finishempty!(C::VecOrMat) = C
 _finishempty!(C::AbstractSparseMatrixCSC) = (fill!(getcolptr(C), 1); C)
 
 # special case - vector outer product
@@ -1114,7 +1179,7 @@ function _broadcast_zeropres!(f::Tf, C::SparseVecOrMat, As::Vararg{SparseVecOrMa
     trimstorage!(C, Ck - 1)
     return _checkbuffers(C)
 end
-function _broadcast_notzeropres!(f::Tf, fillvalue, C::SparseVecOrMat, As::Vararg{SparseVecOrMat,N}) where {Tf,N}
+function _broadcast_notzeropres!(f::Tf, fillvalue, C::Union{SparseVecOrMat,VecOrMat}, As::Vararg{SparseVecOrMat,N}) where {Tf,N}
     isempty(C) && return _finishempty!(C)
     # Build dense matrix structure in C, expanding storage if necessary
     _densestructure!(C)
@@ -1450,11 +1515,26 @@ function _reevaluate!(C, bc, S, I::Tuple{Vararg{Int}})
     return C
 end
 
+# The dense copy of a sparse argument of the shape and element type of the result is the
+# result's own array: broadcast writes each entry after reading it, so no other is allocated.
 function _densebroadcast(bc::Broadcasted)
     # an empty result reads no entry, so the sparse arguments are left as they are
     dbc = any(isempty, axes(bc)) ? bc : Broadcast.instantiate(_densifysparse(bc))
-    return copy(convert(Broadcasted{Broadcast.DefaultArrayStyle{length(axes(dbc))}}, dbc))
+    dense = convert(Broadcasted{Broadcast.DefaultArrayStyle{length(axes(dbc))}}, dbc)
+    T = Broadcast.combine_eltypes(dense.f, dense.args)
+    # as `copy` would allocate it: dense broadcast gives a `BitArray` for `Bool` entries
+    (isconcretetype(T) && T !== Bool && dbc !== bc) || return copy(dense)
+    dest = _densecopyof(T, axes(dbc), bc.args, dbc.args)
+    return dest === nothing ? copy(dense) : copyto!(dest, dense)
 end
+# the dense copy made of a sparse argument that can hold the result, or `nothing`
+_densecopyof(::Type, ax, ::Tuple{}, ::Tuple{}) = nothing
+function _densecopyof(::Type{T}, ax, args::Tuple, dargs::Tuple) where {T}
+    d = _densecopyof(T, ax, first(args), first(dargs))
+    return d === nothing ? _densecopyof(T, ax, tail(args), tail(dargs)) : d
+end
+_densecopyof(::Type{T}, ax, bc::Broadcasted, dbc::Broadcasted) where {T} = _densecopyof(T, ax, bc.args, dbc.args)
+_densecopyof(::Type{T}, ax, x, d) where {T} = d !== x && d isa Array{T} && axes(d) == ax ? d : nothing
 
 const SparseLike = Union{SparseVecOrMat,AdjOrTrans{<:Any,<:SparseVecOrMat},SparseViewOfColumns,BandedMatrix}
 _fillszeros(f::F, args::Vararg{SparseLike,N}) where {F,N} = !_preserveszeros(f, args...)
@@ -1471,22 +1551,21 @@ function _preserveszeros(f::F, args::Vararg{Any,N}) where {F,N}
     return _iszeroresult(fofzeros)
 end
 
-# The sparse kernels evaluate the function once at the zeros and then at the stored entries
-# alone, and store every entry of the result in the order of a dense array, so its values are
-# the dense result. Dense broadcast gives another array type when the entries are `Bool`, and
-# may narrow the element type when it is not concrete: those results are left to it.
+# The kernels that fill every entry evaluate the function once at the zeros and then where a
+# stored entry reaches, and write the result into a dense array directly, so its values are
+# the dense result, signed zeros included. Dense broadcast gives another array type when the
+# entries are `Bool`, and may narrow the element type when it is not concrete: those results
+# are left to it.
 function _densenonzero(bc::Broadcasted, f::F, args::Vararg{Any,N}) where {F,N}
     T = Base.promote_typejoin_union(Base.promote_op(f, map(eltype, args)...))
     (isconcretetype(T) && T !== Bool) || return _densebroadcast(bc)
     As = map(_sparsifystructured, args)
-    # the kernels store every entry, which the index type of the arguments may not address
-    _addresses(_promote_indtype(As...), map(length, axes(bc))) || return _densebroadcast(bc)
-    return _storedasdense(_copy(f, As...))
+    C = Array{T}(undef, to_shape(Base.Broadcast.combine_axes(As...)))
+    isempty(C) && return C
+    fofzeros = f(_zeros_eltypes(As...)...)
+    return _aresameshape(As...) ? _map_notzeropres!(f, fofzeros, C, As...) :
+                                  _broadcast_notzeropres!(f, fofzeros, C, As...)
 end
-_addresses(::Type{Ti}, shape) where {Ti} = !(Ti <: Base.BitInteger) || prod(Int64, shape) < typemax(Ti)
-_storedasdense(C::Union{SparseVector,SparseMatrixCSC}) =
-    length(getnzval(C)) == nnz(C) == length(C) ? reshape(getnzval(C), size(C)) : Array(C)
-_storedasdense(C) = Array(C)
 
 _issumtree(bc) = _istreeof(Union{typeof(+),typeof(-)}, bc)
 _isarithmetic(bc) = _istreeof(Union{typeof(+),typeof(-),typeof(*)}, bc)

@@ -292,6 +292,8 @@ end
         end
         @static if COMPREHENSIVE
         @test opnorm(sparse([1 2; 3 4])) ≈ opnorm([1 2; 3 4])
+        # exact breakdown of the recurrence at its second step
+        @test opnorm(sparse([1.0 1.0; 1.0 1.0])) ≈ 2
         end
         # the vector of ones is in the null space
         @test opnorm(sparse([1.0 -1.0; -1.0 1.0])) ≈ 2

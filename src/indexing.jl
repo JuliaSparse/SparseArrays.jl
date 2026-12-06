@@ -32,6 +32,11 @@ end
 # `to_indices` leaves an array of `CartesianIndex{1}` as it is; the kernels compare integers
 _integer_indices(I) = I
 _integer_indices(I::AbstractArray{CartesianIndex{1}}) = map(first ∘ Tuple, I)
+_integer_indices(I::AbstractArray{<:Union{Integer,CartesianIndex}}) = I
+# It also leaves an array of floats or of `Any` as it is. Dense indexing throws in
+# `to_index` for an element that is not an integer when it reads it; the kernels would
+# compare such an element with the stored rows instead.
+_integer_indices(I::AbstractArray) = (foreach(Base.to_index, I); I)
 
 # Index types no method below matches (`CartesianIndex`, custom indices) are lowered and
 # dispatched again; indices that are already lowered fall back to Base.

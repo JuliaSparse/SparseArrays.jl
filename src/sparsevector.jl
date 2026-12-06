@@ -63,8 +63,9 @@ length(x::FixedSparseVector) = getfield(x, :n)
 size(x::SparseVector) = (getfield(x, :n),)
 size(x::FixedSparseVector) = (getfield(x, :n),)
 
-function Base._simple_count(f, x::Union{SparseVectorOrView,SparseVectorPartialView}, init::T) where T
-    init + T(count(f, nonzeros(x)) + f(_densezero(x))*(length(x) - nnz(x)))
+function Base._simple_count(f, x::Union{SparseVectorOrView,SparseVectorPartialView}, init)
+    n = count(f, nonzeros(x)) + f(_densezero(x))*(length(x) - nnz(x))
+    return _count_total(init, n, length(x))
 end
 
 # implement the nnz - nzrange - nonzeros - rowvals interface for sparse vectors
@@ -1852,10 +1853,11 @@ end
     sort!(x::AbstractCompressedVector; kws...)
     sort!(x::SparseColumnView; kws...)
 
-Sort the stored entries of `x` in place and rewrite the stored indices so that the values
-sorting before `zero(eltype(x))` end up at the start of `x` and the remaining values at the
-end, with the structural zeros in between. Stored values that compare equal to zero under
-the ordering are placed after the structural zeros. `nnz(x)` is left untouched.
+Sort the stored entries of `x` in place and rewrite the stored indices so that `x` equals
+the stable dense sort of its values: the values sorting before `zero(eltype(x))` end up at
+the start of `x` and those sorting after it at the end, with the structural zeros in
+between. Stored values that compare equal to zero under the ordering keep their original
+order relative to the structural zeros. `nnz(x)` is left untouched.
 
 A column view `view(A, :, j)` of a sparse matrix is sorted through the same method, which is
 how [`sort!`](@ref) of a sparse matrix sorts each column.
@@ -1865,24 +1867,70 @@ stored indices are read-only.
 """
 function sort!(x::Union{AbstractCompressedVector, SparseColumnView}; kws...)
     _checkpatternwritable(x isa SubArray ? parent(x) : x, :sort!)
-    nz = nonzeros(x)
-    I = nonzeroinds(x)
-    Base.require_one_based_indexing(x, nz, I)
-    sort!(nz; kws...)
-    n = length(x)
-    k = length(nz)
-    # `i-1` stored values sort before the structural zeros and `k-i+1` after; only
-    # evaluate the ordering at zero when there are structural zeros to place
-    # (`searchsortedfirst_discard_keywords` is defined alongside the sparse matrix sorting
-    # methods in sparsematrix.jl)
-    i = k == n ? k + 1 : searchsortedfirst_discard_keywords(nz, zero(eltype(x)); kws...)
-    I[1:i-1] .= 1:i-1
-    I[i:end] .= i+n-k:n
-    x
+    return _sortstored!(x, Int[]; kws...)
 end
 
 Base.sort(x::AbstractCompressedVector; kws...) =
     sort!(_writablecopy(x); kws...)
+
+# the ordering that `sort!` builds from its keywords, ignoring those it passes to the
+# algorithm (such as `scratch`)
+_sortordering(; lt=isless, by=identity, rev::Union{Bool,Nothing}=nothing,
+              order::Base.Order.Ordering=Forward, kws...) = Base.Order.ord(lt, by, rev, order)
+
+# Under `isless`, forward or reversed, a value that ties with zero is `isequal` to it, so
+# the order of the stored and structural zeros does not change the values of the result.
+_tiesarezero(::Union{Base.Order.ForwardOrdering,
+                     Base.Order.ReverseOrdering{Base.Order.ForwardOrdering}}) = true
+_tiesarezero(::Base.Order.Ordering) = false
+
+# Sort the stored values of `x` and rewrite its stored indices to match the stable dense
+# sort. `zpos` is a buffer for the stored values that compare equal to zero: each is given
+# its offset in the block of values equal to zero, which in a stable sort is the number of
+# values equal to zero, stored or structural, before it in `x`. Where ties with zero are
+# zeros, the stored ones go after the structural ones and the pass that finds them is
+# skipped.
+function _sortstored!(x, zpos::Vector{Int}; kws...)
+    nz = nonzeros(x)
+    I = nonzeroinds(x)
+    Base.require_one_based_indexing(x, nz, I)
+    n = length(x)
+    k = length(nz)
+    if k == n
+        # no structural zeros to place, so the ordering is not evaluated at zero
+        sort!(nz; kws...)
+        I .= 1:n
+        return x
+    end
+    o = _sortordering(; kws...)
+    z = _densezero(x)
+    empty!(zpos)
+    if _tiesarezero(o)
+        sort!(nz; kws...)
+        nbefore = searchsortedfirst(nz, z, o) - 1
+    else
+        # read-only pass, so that an ordering that throws leaves `x` untouched
+        nbefore = 0
+        for p in eachindex(nz, I)
+            v = nz[p]
+            if Base.Order.lt(o, v, z)
+                nbefore += 1
+            elseif !Base.Order.lt(o, z, v)
+                # `length(zpos)` stored and `I[p] - p` structural zeros precede this value
+                push!(zpos, length(zpos) + Int(I[p]) - p)
+            end
+        end
+        # a stable sort keeps the stored values equal to zero in their original order
+        sort!(nz; kws...)
+    end
+    nzero = length(zpos)
+    I[1:nbefore] .= 1:nbefore
+    for t in 1:nzero
+        I[nbefore + t] = nbefore + 1 + zpos[t]
+    end
+    I[nbefore+nzero+1:k] .= nbefore+nzero+1+n-k:n
+    return x
+end
 
 function _fkeep!(f::F, x::AbstractCompressedVector, progress::Base.RefValue{Tuple{Int,Int}}) where F
     nzind = nonzeroinds(x)

@@ -292,6 +292,11 @@ end
         @test nnz(A) == 0
         A[1:2, 1:2] .= -big(0.0)
         @test nnz(A) == 4 && all(signbit, nonzeros(A))
+        # an eltype with no `zero`
+        B = sparse([1, 2], [1, 1], Any[1, 2.5], 3, 3)
+        B[1:2, 3] .= 7
+        B[1, 1:3] .= 7
+        @test nnz(B) == 5 && B[1, :] == [7, 7, 7] && B[2, 3] === 7
         end
     end
 
@@ -838,6 +843,14 @@ end
             @test_throws ArgumentError x[true]
             @test_throws ArgumentError setindex!(x, 7, true)
             @test exact_equal(x, sparse([1, 2, 3]))
+        end
+        @testset "an index that is not an integer throws, as for a dense array" begin
+            A = sparse([1.0 2 0; 0 3 4; 5 0 6])
+            @test_throws ArgumentError A[1.0:0.5:2.0, :]
+            @test_throws ArgumentError A[[1.5, 3.0], 1]
+            @test_throws ArgumentError A[2, Any[1, 2.0]]
+            @test_throws ArgumentError A[:, 1][[1.0, 2.0]]
+            @test mismatch(A[Any[2, 1], Int32[1, 3]], Matrix(A)[[2, 1], [1, 3]]) === nothing
         end
     end
 end

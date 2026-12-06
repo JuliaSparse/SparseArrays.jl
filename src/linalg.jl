@@ -713,38 +713,55 @@ function _diff_eltype(::Type{Tv}) where {Tv}
     return R === Any && !isconcretetype(Tv) ? Tv : R
 end
 
+# Each difference is the one dense `diff` computes, `b - a` with an unstored operand read as
+# the implicit zero `z`: `-a` differs from `z - a`, and `-a + b` from `b - a`, in the sign
+# of a zero. `z` is an `UnknownZero` when the eltype has no `zero`, and the other operand's
+# own zero stands in for it. `f` (`identity`, or the `adjoint` or `transpose` of a wrapper)
+# maps each stored value to the entry the differences are taken of.
+_diff_minuszero(b, z) = b - z
+_diff_minuszero(b, ::UnknownZero) = b - zero(b)
+_diff_zerominus(z, a) = z - a
+_diff_zerominus(::UnknownZero, a) = zero(a) - a
+# The difference of two stored entries is left unstored only if it is the zero that an
+# unstored entry reads as, so that a `-0.0` stays.
+_diff_dropsresult(v) = _iszero(v) && isequal(v, zero(v))
+
 # Append the first difference along one stored column (rows `rowval_a[rng]`, values
-# `nzval_a[rng]`, length `m`) to `rowval`/`nzval` after entry `numnz`, and return the
-# new count. Each stored entry `(i, v)` contributes `+v` at `i-1` and `-v` at `i`; the
-# two contributions at the same row of consecutive stored entries merge in place.
-function _sparse_diff1_column!(rowval, nzval, numnz, rowval_a, nzval_a, rng, m)
+# `f.(nzval_a[rng])`, length `m`) to `rowval`/`nzval` after entry `numnz`, and return the
+# new count. Each stored entry `(i, v)` gives `v - z` at `i-1` and `z - v` at `i`; when the
+# entry `u` at `i-1` is stored too, the difference at `i-1` is `v - u` instead.
+function _sparse_diff1_column!(rowval, nzval, numnz, rowval_a, nzval_a, rng, m, f::F, z) where {F}
     last_row = 0
     @inbounds for k in rng
         row = rowval_a[k]
-        val = nzval_a[k]
+        val = f(nzval_a[k])
         if row > 1
             if row == last_row + 1
-                nzval[numnz] += val
-                iszero(nzval[numnz]) && (numnz -= 1)
+                # replaces `z - u`, written at `row - 1` for the previous entry
+                res = val - f(nzval_a[k-1])
+                if _diff_dropsresult(res)
+                    numnz -= 1
+                else
+                    nzval[numnz] = res
+                end
             else
                 numnz += 1
                 rowval[numnz] = row - 1
-                nzval[numnz] = val
+                nzval[numnz] = _diff_minuszero(val, z)
             end
         end
         if row < m
             numnz += 1
             rowval[numnz] = row
-            nzval[numnz] = -val
+            nzval[numnz] = _diff_zerominus(z, val)
         end
         last_row = row
     end
     return numnz
 end
 
-function sparse_diff1(S::SparseMatrixCSCOrColumnSubset{Tv,Ti}) where {Tv,Ti}
+function sparse_diff1(S::SparseMatrixCSCOrColumnSubset{<:Any,Ti}, f::F, z, ::Type{T}) where {Ti,F,T}
     m,n = size(S)
-    T = _diff_eltype(Tv)
     m > 1 || return SparseMatrixCSC(0, n, fill(one(Ti),n+1), Ti[], T[])
     colptr = Vector{Ti}(undef, n+1)
     numnz = 2 * nnz(S) # upper bound; will shrink later
@@ -753,7 +770,7 @@ function sparse_diff1(S::SparseMatrixCSCOrColumnSubset{Tv,Ti}) where {Tv,Ti}
     numnz = 0
     @inbounds colptr[1] = 1
     @inbounds for col = 1 : n
-        numnz = _sparse_diff1_column!(rowval, nzval, numnz, getrowval(S), getnzval(S), getnzrange(S, col), m)
+        numnz = _sparse_diff1_column!(rowval, nzval, numnz, getrowval(S), getnzval(S), getnzrange(S, col), m, f, z)
         colptr[col+1] = numnz+1
     end
     deleteat!(rowval, numnz+1:length(rowval))
@@ -761,12 +778,12 @@ function sparse_diff1(S::SparseMatrixCSCOrColumnSubset{Tv,Ti}) where {Tv,Ti}
     return SparseMatrixCSC(m-1, n, colptr, rowval, nzval)
 end
 
-function sparse_diff2(a::SparseMatrixCSCOrColumnSubset{Tv,Ti}) where {Tv,Ti}
+function sparse_diff2(a::SparseMatrixCSCOrColumnSubset{<:Any,Ti}, f::F, z, ::Type{T}) where {Ti,F,T}
     m,n = size(a)
     colptr = Vector{Ti}(undef, max(n,1))
     numnz = 2 * nnz(a) # upper bound; will shrink later
     rowval = Vector{Ti}(undef, numnz)
-    nzval = Vector{_diff_eltype(Tv)}(undef, numnz)
+    nzval = Vector{T}(undef, numnz)
 
     rowval_a = getrowval(a)
     nzval_a = getnzval(a)
@@ -801,17 +818,17 @@ function sparse_diff2(a::SparseMatrixCSCOrColumnSubset{Tv,Ti}) where {Tv,Ti}
             rowB = rowvalB[ptrB]
             if rowA < rowB
                 rowval[ptrS] = rowA
-                nzval[ptrS] = nzvalA[ptrA]
+                nzval[ptrS] = _diff_minuszero(f(nzvalA[ptrA]), z)
                 ptrS += 1
                 ptrA += 1
             elseif rowB < rowA
                 rowval[ptrS] = rowB
-                nzval[ptrS] = -nzvalB[ptrB]
+                nzval[ptrS] = _diff_zerominus(z, f(nzvalB[ptrB]))
                 ptrS += 1
                 ptrB += 1
             else
-                res = nzvalA[ptrA] - nzvalB[ptrB]
-                if !iszero(res)
+                res = f(nzvalA[ptrA]) - f(nzvalB[ptrB])
+                if !_diff_dropsresult(res)
                     rowval[ptrS] = rowA
                     nzval[ptrS] = res
                     ptrS += 1
@@ -823,14 +840,14 @@ function sparse_diff2(a::SparseMatrixCSCOrColumnSubset{Tv,Ti}) where {Tv,Ti}
 
         while ptrA <= lA
             rowval[ptrS] = rowvalA[ptrA]
-            nzval[ptrS] = nzvalA[ptrA]
+            nzval[ptrS] = _diff_minuszero(f(nzvalA[ptrA]), z)
             ptrS += 1
             ptrA += 1
         end
 
         while ptrB <= lB
             rowval[ptrS] = rowvalB[ptrB]
-            nzval[ptrS] = -nzvalB[ptrB]
+            nzval[ptrS] = _diff_zerominus(z, f(nzvalB[ptrB]))
             ptrS += 1
             ptrB += 1
         end
@@ -844,12 +861,15 @@ end
 
 function diff(a::SparseMatrixCSCOrSubArray; dims::Integer)
     1 <= dims <= 2 || throw(ArgumentError("dimension $dims out of range (1:2)"))
-    a = _compressed(a)
-    return dims == 1 ? sparse_diff1(a) : sparse_diff2(a)
+    z, T, a = _implicit_zero(a), _diff_eltype(eltype(a)), _compressed(a)
+    return dims == 1 ? sparse_diff1(a, identity, z, T) : sparse_diff2(a, identity, z, T)
 end
+# The differences of the wrapper's own entries, taken along the other dimension of the
+# parent: `adjoint(a - b)` and `adjoint(a) - adjoint(b)` differ in the sign of a zero.
 function diff(a::AdjOrTrans{<:Any,<:SparseMatrixCSCOrSubArray}; dims::Integer)
     1 <= dims <= 2 || throw(ArgumentError("dimension $dims out of range (1:2)"))
-    return copy(LinearAlgebra.wrapperop(a)(diff(parent(a); dims = 3 - dims)))
+    z, T, f, p = _implicit_zero(a), _diff_eltype(eltype(a)), LinearAlgebra.wrapperop(a), _compressed(parent(a))
+    return permutedims(dims == 1 ? sparse_diff2(p, f, z, T) : sparse_diff1(p, f, z, T), (2, 1))
 end
 
 function _sparse_diff(x, dims)
@@ -857,12 +877,12 @@ function _sparse_diff(x, dims)
     n = length(x)
     nzind_x = nonzeroinds(x)
     nzval_x = nonzeros(x)
-    Ti, T = eltype(nzind_x), _diff_eltype(eltype(nzval_x))
+    Ti, T = eltype(nzind_x), _diff_eltype(eltype(x))
     n > 1 || return SparseVector(0, Ti[], T[])
     numnz = 2 * length(nzind_x) # upper bound; will shrink later
     nzind = Vector{Ti}(undef, numnz)
     nzval = Vector{T}(undef, numnz)
-    numnz = _sparse_diff1_column!(nzind, nzval, 0, nzind_x, nzval_x, eachindex(nzind_x), n)
+    numnz = _sparse_diff1_column!(nzind, nzval, 0, nzind_x, nzval_x, eachindex(nzind_x), n, identity, _implicit_zero(x))
     deleteat!(nzind, numnz+1:length(nzind))
     deleteat!(nzval, numnz+1:length(nzval))
     return SparseVector(n-1, nzind, nzval)
@@ -944,7 +964,9 @@ function opnorm2est(A::AbstractSparseMatrixCSC, tol::Real=1e-10, maxiter::Intege
     passed = false
     for k in 1:maxiter
         if iszero(α[k])
-            σ = first(_leading_ritz(α, β, k - 1))
+            # the subspaces are invariant, and the singular values of `B_k` are exact: its
+            # last column keeps `β[k-1]`, which couples `v_k` to them
+            σ = first(_leading_ritz(α, β, k))
             break
         end
         u ./= α[k] * s

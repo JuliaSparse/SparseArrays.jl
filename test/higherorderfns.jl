@@ -352,6 +352,15 @@ end
             @test C == R
             @test nnz(C) == 1
         end
+        @static if COMPREHENSIVE
+        # a sparse argument that stores every entry gives a dense result its signed zeros
+        @test isequal((spzeros(T, 3, 2) ./ sparse(x))::Matrix{T}, zeros(T, 3, 2) ./ x)
+        @test isequal((spzeros(T, 3, 2) ./ sparse([x -x]))::Matrix{T}, zeros(T, 3, 2) ./ [x -x])
+        @test isequal((sparse(x) .\ spzeros(T, 3, 2))::Matrix{T}, x .\ zeros(T, 3, 2))
+        # `f` is not taken at a zero of a row that the matrix stores in full
+        g(a, b) = sqrt(a - b) + 1
+        @test g.(sparse(T[2 3; 0 0]), sparse(T[1, -1]))::Matrix{T} == g.(T[2 3; 0 0], T[1, -1])
+        end
         # zeros of the dense argument still give `Inf` and `NaN`, and only those rows fill
         x0 = T[1, 0, 2]
         C = (A .+ sparse(T[0 0; 0 0; 0 1])) ./ x0
@@ -856,6 +865,10 @@ densesum(x, y) = x .+ y
     long = spzeros(10^6)
     densesum(long, e)
     @test @allocated(densesum(long, e)) == @allocated(densesum(s, e))
+    # a sum with a dense array is written into the dense copy of the sparse argument
+    G = fill(2.0, 400, 3)
+    @test isequal(densesum(L, G)::Matrix{Float64}, Array(L) .+ G)
+    @test @allocated(densesum(L, G)) < 2 * sizeof(G)
     end
 end
 
@@ -926,6 +939,20 @@ end
     @test nnz(C) == 0 && iszero(Array(C))
     calls = Ref(0)
     @test_throws ErrorException C .= (() -> (calls[] += 1) > 2 ? error("boom") : 1.0).()
+    @test nnz(C) == 0 && iszero(Array(C))
+    # a result that does not convert leaves the destination as it was, whether it throws on
+    # the first entry or part-way, from either dispatcher, and for a fixed destination
+    C, B = sparse([1 0; 0 2]), sparse([2, 1], [1, 2], [2.0, 0.5], 2, 2)
+    @test_throws InexactError C .= B .* 3
+    @test nnz(C) == 2 && mismatch(C, [1 0; 0 2]) === nothing
+    @test_throws InexactError C .= C .+ sparsevec([1], [0.5], 2)
+    @test nnz(C) == 2 && mismatch(C, [1 0; 0 2]) === nothing
+    F = fixed(C)
+    @test_throws InexactError F .= F .* sparse([3.0 0; 0 0.25])
+    @test mismatch(F, [1 0; 0 2]) === nothing
+    # `f` throwing part-way into a destination of another pattern moves none of its entries
+    C = sparse([1, 2, 3], [1, 1, 2], [1.0, 2.0, 3.0], 3, 2)
+    @test_throws ErrorException C .= (x -> x == 2 ? error("boom") : x).(sparse([1, 2, 3], [1, 2, 2], [1.0, 2.0, 3.0], 3, 2))
     @test nnz(C) == 0 && iszero(Array(C))
 end
 

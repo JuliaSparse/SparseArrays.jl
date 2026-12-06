@@ -273,9 +273,12 @@ end
 # no `zero` (a matrix of matrices) still copies. Iterating the `LinearIndices` itself is 2-3x slower.
 # A zero of another type than the source's eltype (an affine expression for a variable of an
 # optimization model) may be mutable, so each position gets its own, as `getindex` returns.
-function _dense_copy_prelude!(dest, src, zeroval::F) where {F}
+# The stored values `vals` of the source, with `op` applied, are checked to convert before
+# anything is written, so that `dest` is left unchanged when one does not.
+function _dense_copy_prelude!(dest, src, zeroval::F, op::G, vals) where {F,G}
     isrc = LinearIndices(src)
     checkbounds(dest, isrc)
+    _checkstoredconvert(eltype(dest), eltype(src), op, vals)
     if length(src) > nnz(src)   # zero the part of dest spanned by src unless src is structurally dense
         z = zeroval()
         if z isa eltype(src)
@@ -290,6 +293,14 @@ function _dense_copy_prelude!(dest, src, zeroval::F) where {F}
         end
     end
     return isrc
+end
+# A check that cannot fail compiles away.
+_checkstoredconvert(::Type{T}, ::Type{<:T}, op, vals) where {T} = nothing
+function _checkstoredconvert(::Type{T}, ::Type, op::F, vals) where {T,F}
+    for v in vals
+        convert(T, op(v))
+    end
+    return nothing
 end
 
 # The kernels read the source's buffers while writing `dest`, so a `dest` that shares one of
@@ -318,7 +329,7 @@ function _sparse_copyto!(dest::AbstractArray, src::SparseMatrixCSCOrView)
     _checkbuffers(parent(src))
     (dest === src || isempty(src)) && return dest
     _sourcealiases(dest, src) && return _sparse_copyto!(dest, _unaliasedsource(src))
-    isrc = _dense_copy_prelude!(dest, src, () -> zero(eltype(src)))
+    isrc = _dense_copy_prelude!(dest, src, () -> zero(eltype(src)), identity, nonzeros(src))
     @inbounds for col in axes(src, 2), ptr in getnzrange(src, col)
         dest[isrc[getrowval(src)[ptr], col]] = getnzval(src)[ptr]
     end
@@ -328,7 +339,7 @@ end
 function _sparse_copyto!(dest::AbstractVector, src::Union{AbstractSparseVector,SparseVectorOrView,SparseVectorPartialView})
     isempty(src) && return dest
     _sourcealiases(dest, src) && return _sparse_copyto!(dest, _unaliasedsource(src))
-    isrc = _dense_copy_prelude!(dest, src, () -> zero(eltype(src)))
+    isrc = _dense_copy_prelude!(dest, src, () -> zero(eltype(src)), identity, nonzeros(src))
     @inbounds for (i, v) in zip(nonzeroinds(src), nonzeros(src))
         dest[i] = v
     end
@@ -340,7 +351,7 @@ function _sparse_copyto!(dest::AbstractArray, src::AdjOrTrans{<:Any,<:AbstractSp
     _checkbuffers(P)
     isempty(P) && return dest
     _sourcealiases(dest, src) && return _sparse_copyto!(dest, _unaliasedsource(src))
-    isrc = _dense_copy_prelude!(dest, src, () -> op(zero(eltype(P))))
+    isrc = _dense_copy_prelude!(dest, src, () -> op(zero(eltype(P))), op, getnzval(P))
     @inbounds for col in axes(P, 2), ptr in nzrange(P, col)
         dest[isrc[col, getrowval(P)[ptr]]] = op(getnzval(P)[ptr])
     end
@@ -351,7 +362,7 @@ function _sparse_copyto!(dest::AbstractArray, src::AdjOrTransSparseVectorOrView)
     p, op = parent(src), wrapperop(src)
     isempty(p) && return dest
     _sourcealiases(dest, src) && return _sparse_copyto!(dest, _unaliasedsource(src))
-    isrc = _dense_copy_prelude!(dest, src, () -> op(zero(eltype(p))))
+    isrc = _dense_copy_prelude!(dest, src, () -> op(zero(eltype(p))), op, nonzeros(p))
     @inbounds for (i, v) in zip(nonzeroinds(p), nonzeros(p))
         dest[isrc[1, i]] = op(v)
     end
@@ -364,6 +375,21 @@ for S in (:SparseMatrixCSCOrView, :(AdjOrTrans{<:Any,<:AbstractSparseMatrixCSC})
     @eval copyto!(dest::PermutedDimsArray, src::$S) = _sparse_copyto!(dest, src)   # ambiguity resolution
     @eval copyto!(dest::Array, src::$S) = _sparse_copyto!(dest, src)
     @eval copyto!(dest::Matrix, src::$S) = _sparse_copyto!(dest, src)   # ambiguity resolution
+end
+# A sparse destination takes the pattern of the source, as from a sparse matrix, in O(nnz):
+# the dense kernels above would write every position of it. A destination of the shape and
+# types of the source is transposed into directly; any other takes a sparse copy.
+function copyto!(dest::AbstractSparseMatrixCSC, src::AdjOrTrans{<:Any,<:AbstractSparseMatrixCSC})
+    P = parent(src)
+    _checkbuffers(P)
+    size(dest) == size(src) && eltype(dest) === eltype(src) && indtype(dest) === indtype(P) &&
+        !_is_fixed(dest) && !_sourcealiases(dest, src) &&
+        return halfperm!(dest, P, axes(P, 2), _adjtrans_fun(src))
+    return copyto!(dest, copy(src))
+end
+function copyto!(dest::AbstractSparseMatrixCSC, src::AdjOrTransSparseVectorOrView)
+    p = parent(src)
+    return copyto!(dest, _rowmatrix(length(p), nonzeroinds(p), map(wrapperop(src), nonzeros(p))))
 end
 
 # The zero of an element type need not be of that type (a variable of an optimization model
