@@ -19,6 +19,12 @@ Changes on `main` that no release branch has yet.
 
 * **Changed:** Every form of a sparse product follows one set of rules for zero
   coefficients and stored zeros, whatever wraps its operands ([#1150], [#1199], [#1209]).
+* **Changed:** `\`, `/` and `ldiv!` with a sparse factorization take any right-hand side,
+  with or without a `workspace`, and give the results and errors of `F \ B`. A CHOLMOD
+  solve returns the eltype that a dense factorization gives, such as `Float64` for a
+  `Float32` factorization and a `Float64` right-hand side, which gave `Float32`. A
+  `Symmetric` or `Hermitian` sparse matrix solves a sparse right-hand side into a dense
+  result ([#1244], [#1257], [#1259]).
 * **Faster:** The package image holds native code for `show`, `\`, products, broadcast,
   concatenation and `sprand` of sparse `Float64` and `ComplexF64` arrays, so their first
   call compiles less ([#1103]).
@@ -959,6 +965,9 @@ Released with Julia v1.0.0 on 2018-08-08. SuiteSparse 4.4.5.
 [#1212]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1212
 [#1230]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1230
 [#1239]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1239
+[#1244]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1244
+[#1257]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1257
+[#1259]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1259
 [JuliaLang/julia#24980]: https://github.com/JuliaLang/julia/pull/24980
 [JuliaLang/julia#28242]: https://github.com/JuliaLang/julia/pull/28242
 [JuliaLang/julia#28469]: https://github.com/JuliaLang/julia/pull/28469

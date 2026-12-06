@@ -368,16 +368,15 @@ end
     P = hcat(B, zeros(Tv, 6))
     ldiv!(view(P, :, 2:9), F, view(P, :, 1:8))
     @test P[:, 2:9] ≈ X
-    # non-contiguous outputs are rejected: CHOLMOD overwrites the leading dimension of the output
+    # a non-contiguous output is solved into a copy: CHOLMOD overwrites the leading dimension
+    # of the output
     Q = zeros(Tv, 9, 8)
-    @test_throws ArgumentError ldiv!(view(Q, 1:6, :), F, B)
+    @test ldiv!(view(Q, 1:6, :), F, B) ≈ X
     @static if COMPREHENSIVE
     q = zeros(Tv, 12)
-    @test_throws ArgumentError ldiv!(view(q, 1:2:11), F, B[:, 1])
-    # so are right-hand sides whose elements are not adjacent
-    x = zeros(Tv, 6)
-    @test_throws "unit stride" ldiv!(x, F, view(q, 1:2:11))
-    @test iszero(x)
+    @test ldiv!(view(q, 1:2:11), F, B[:, 1]) ≈ X[:, 1]
+    # and so is a right-hand side whose elements are not adjacent
+    @test ldiv!(zeros(Tv, 6), F, view(q, 1:2:11)) ≈ F \ X[:, 1]
     # a strided RHS is fine: CHOLMOD only reads it
     R = zeros(Tv, 9, 8)
     R[1:6, :] .= B
@@ -1042,7 +1041,9 @@ end
     @static if COMPREHENSIVE
     Ac = sparse(Complex{Tv}[4 1+im 0; 1-im 3 1; 0 1 2])
     @test @inferred(cholesky(Ac) \ B)::SparseMatrixCSC{Complex{Tv}, Ti} ≈ Matrix(Ac) \ Bd
-    @test_throws "sparse rhs" Symmetric(A) \ B
+    # with a Hermitian matrix it is dense, as for any other sparse matrix
+    @test @inferred(Symmetric(A) \ B)::Matrix{Tv} ≈ Ad \ Bd
+    @test @inferred(Hermitian(sparse(Tv[1 2 0; 2 1 0; 0 0 3])) \ sparsevec([1.0, 2, 3]))::Vector{Tv} ≈ [1, 0, 1]
     end
 end
 
@@ -1333,6 +1334,31 @@ end
     C = fixture(Complex{Tv}, 10, 10); C = C + transpose(C)
     for S in (Symmetric(C), (@static COMPREHENSIVE ? (Symmetric(view(C, 1:8, 1:8)),) : ())...), f in (cholesky, (@static COMPREHENSIVE ? (ldlt,) : ())...)
         @test_throws "Hermitian" f(S)
+    end
+end
+
+@testset "ldiv! and / for any right-hand side, and the eltype of the solution" begin
+    A = SparseMatrixCSC{Tv,Ti}(Tv[4 1 0; 1 4 1; 0 1 4])
+    F = cholesky(A)
+    M = Tv[1 2 3; 4 5 6]
+    @test ldiv!(zeros(Tv, 3, 2), F, M'; workspace = CHOLMOD.CholmodWS(F)) == F \ M'
+    @test M / F ≈ M / Matrix(A)
+    @static if COMPREHENSIVE
+    # a right-hand side of the wrong size throws before the output is written
+    x = fill(Tv(7), 3)
+    @test_throws DimensionMismatch ldiv!(x, F, sparsevec(Tv[1, 2]))
+    @test_throws "RHS has 2 rows" ldiv!(x, F, Tv[1 2; 3 4]')
+    @test x == fill(Tv(7), 3)
+    @test ldiv!(zeros(Tv, 3), F, sparsevec(Tv[1, 0, 2]); workspace = CHOLMOD.CholmodWS(F)) == F \ Tv[1, 0, 2]
+    @test ldiv!(F, copy(M)') == F \ M'
+    @test M / F' ≈ M / Matrix(A)
+    # a factor of a narrower eltype than the right-hand side is converted to its precision,
+    # as for a dense factorization
+    F32 = cholesky(SparseMatrixCSC{Float32,Ti}(A))
+    b = Tv[1, 2, 3]
+    @test @inferred(F32 \ b)::Vector{Tv} ≈ Matrix(A) \ b rtol = sqrt(eps(Float32))
+    @test ldiv!(zeros(Tv, 3), F32, b) == F32 \ b
+    @test (M / F32)::Matrix{Tv} ≈ M / Matrix(A) rtol = sqrt(eps(Float32))
     end
 end
 

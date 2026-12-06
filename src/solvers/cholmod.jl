@@ -20,11 +20,12 @@ using LinearAlgebra: RealHermSymComplexHerm, AdjOrTrans, AdjOrTransAbsMat, HermO
 import LinearAlgebra: (\), AdjointFactorization, TransposeFactorization,
                  cholesky, cholesky!, det, diag, ishermitian, isposdef,
                  issuccess, issymmetric, ldiv!, ldlt, ldlt!, logdet,
-                 lowrankdowndate, lowrankdowndate!, lowrankupdate, lowrankupdate!
+                 lowrankdowndate, lowrankdowndate!, lowrankupdate, lowrankupdate!, rdiv!
 
 using SparseArrays
 using SparseArrays: getcolptr, getrowval, getnzval, AbstractSparseVecOrMat, FixedSparseCSC, _unsafe_unfix,
-    _hermitian_ldiv, _symherm_det, _symherm_logdet, _symherm_logabsdet
+    _hermitian_ldiv, _symherm_det, _symherm_logdet, _symherm_logabsdet, _checkconvertible,
+    _check_workspace_aliasing
 export
     Dense,
     Factor,
@@ -391,7 +392,7 @@ Apart from `F.p`, these are lazy components for use with `\\`, each applying one
 a solve. Only `sparse(F.L)`, and for `ldlt` `sparse(F.LD)` (the unit `L` with `D` on its
 diagonal), can be materialized. `sparse(F)` reconstructs the factorized matrix.
 
-`F` supports `\\`, `ldiv!`, [`det`](@ref), [`logdet`](@ref), `logabsdet`, [`diag`](@ref),
+`F` supports `\\`, `/`, `ldiv!`, [`det`](@ref), [`logdet`](@ref), `logabsdet`, [`diag`](@ref),
 [`issuccess`](@ref), `nnz`, `copy`, [`CHOLMOD.rcond`](@ref SparseArrays.CHOLMOD.rcond),
 refactorization with [`cholesky!`](@ref SparseArrays.CHOLMOD.cholesky!) and `ldlt!`, and
 the low-rank modifications [`lowrankdowndate`](@ref SparseArrays.CHOLMOD.lowrankdowndate)
@@ -403,7 +404,9 @@ deserialization, and using such a factorization throws an `ArgumentError`. `ldiv
 an optional [`CHOLMOD.CholmodWS`](@ref SparseArrays.CHOLMOD.CholmodWS) to avoid
 allocating. A solve (`\\` or `ldiv!`) only reads `F` and takes no lock, so several tasks
 can solve with one `F` at the same time, provided that none of them refactorizes or
-updates it meanwhile; those calls take a lock internal to `F`.
+updates it meanwhile; those calls take a lock internal to `F`. A solve for a wider eltype
+than that of `F`, such as `Float64` for a `Float32` `F`, solves with a copy of `F` converted
+to that precision, as a dense factorization does, and takes the lock while it copies.
 
 # Examples
 ```jldoctest
@@ -961,8 +964,9 @@ function solve(sys::Integer, F::Factor{Tv1}, B::Dense{Tv2}) where {Tv1, Tv2}
             "LHS has $(size(F,1)) rows, but RHS has $(size(B,1)) rows."))
     end
     issuccess(F) || throw(factorization_exception(F))
-    T = promote_type(Tv1, Tv2)
-    return solve(sys, T === Tv1 ? F : change_xdtype(F, T), convert(Dense{T}, B))
+    # A real factor stays real for a complex B, which CHOLMOD solves with it natively.
+    T = promote_type(Tv1, real(Tv2))
+    return solve(sys, T === Tv1 ? F : change_xdtype(F, T), convert(Dense{promote_type(T, Tv2)}, B))
 end
 
 # No method at this time to change the Ti type of a factorization.
@@ -2223,13 +2227,36 @@ for (T, f) in ((:Dense, :solve), (:Sparse, :spsolve))
     end
 end
 
-# Strided right-hand sides, such as views of dense arrays (#496), are handed to CHOLMOD as
-# they are, in the precision of the factor. CHOLMOD solves a real factor against a complex
-# right-hand side natively, so a complex one (#120) stays complex in that precision.
+# The eltype of the solution of `L \ B` is that of a dense factorization: a `Float32` factor
+# and a `Float64` right-hand side give a `Float64` solution. A right-hand side of an abstract
+# eltype, which has no `zero`, gives the precision of the factor.
+_solution_eltype(::Type{Tf}, ::Type{Tb}) where {Tf, Tb} =
+    isconcretetype(Tb) && Tb <: Number ? typeof(zero(Tb) / oneunit(Tf)) : rhs_eltype(Tf, Tb)
+# CHOLMOD solves for a solution of eltype `T` in `T` itself when it takes `T`, with the factor
+# converted to that precision as a dense factorization is, and otherwise in the precision of
+# the factor. It solves a real factor against a complex right-hand side natively (#120).
 rhs_eltype(::Type{T}, ::Type{S}) where {T<:VTypes, S} = S <: Complex ? Complex{real(T)} : T
+_cholmod_eltype(::Type{Tf}, ::Type{T}) where {Tf, T} = T <: VTypes ? promote_type(Tf, T) : rhs_eltype(Tf, T)
+# `L` with its factor in the precision of the eltype `S` that CHOLMOD solves in, converted in a
+# copy; a real factor stays real for a complex `S`.
+function _in_precision(L::Factor{Tf}, ::Type{S}) where {Tf, S}
+    T = promote_type(Tf, real(S))
+    T === Tf && return L
+    issuccess(L) || throw(factorization_exception(L))
+    return change_xdtype(L, T)
+end
+_in_precision(L::FactorComponent{Tf,S}, ::Type{T}) where {Tf, S, T} =
+    (F = _in_precision(Factor(L), T); FactorComponent{eltype(F),S}(F))
+_in_precision(L::AdjointFactorization, ::Type{S}) where {S} = adjoint(_in_precision(parent(L), S))
+_in_precision(L::TransposeFactorization, ::Type{S}) where {S} = transpose(_in_precision(parent(L), S))
+
+# Strided right-hand sides, such as views of dense arrays (#496), are copied into a `Dense`
+# of the eltype that CHOLMOD solves in.
 function strided_solve(L, B::StridedVecOrMatMaybeAdjOrTrans)
-    X = L \ Dense{rhs_eltype(eltype(L), eltype(B))}(B)
-    return B isa AbstractVector ? Vector(X) : Matrix(X)
+    T = _solution_eltype(eltype(L), eltype(B))
+    S = _cholmod_eltype(eltype(L), T)
+    X = _in_precision(L, S) \ Dense{S}(B)
+    return convert(Array{T}, B isa AbstractVector ? Vector(X) : Matrix(X))
 end
 
 # A sparse right-hand side is solved as a `Sparse` one that is not marked symmetric. The
@@ -2273,20 +2300,17 @@ const FactorComponentRHS = Union{StridedVecOrMatMaybeAdjOrTrans, SparseVectorOrM
 
 const RealHermSymComplexHermSSL{Ti, Tr} = RealHermSymComplexHerm{Tr, <:SparseMatrixCSC{<:Any, Ti}} where {Ti<:ITypes, Tr<:Union{Float64, Float32, Float16}}
 
-_throw_sparse_rhs() =
-    throw(ArgumentError("self-adjoint sparse system solve not implemented for sparse rhs B," *
-        " consider to convert B to a dense array"))
-
 # CHOLMOD factorizes these by `cholesky`, so `\` takes the Hermitian solve of `solve.jl`.
 # The vector and the matrix right-hand sides have a method each, as in LinearAlgebra, so
 # that each is more specific than the methods of SparseArrays for any `Symmetric` or
-# `Hermitian` sparse matrix.
+# `Hermitian` sparse matrix. A sparse right-hand side gives a dense solution, as it does for
+# any other sparse matrix, so it is copied into a dense one.
 \(A::RealHermSymComplexHermSSL, B::StridedVector) = _hermitian_ldiv(A, B)
 \(A::RealHermSymComplexHermSSL, B::Union{StridedMatrix, AdjOrTrans{<:Any,<:StridedVecOrMat}}) =
     _hermitian_ldiv(A, B)
-\(::RealHermSymComplexHermSSL, ::AbstractSparseVector) = _throw_sparse_rhs()
-\(::RealHermSymComplexHermSSL, ::Union{AbstractSparseMatrix, AdjOrTrans{<:Any,<:AbstractSparseVecOrMat}}) =
-    _throw_sparse_rhs()
+\(A::RealHermSymComplexHermSSL, B::AbstractSparseVector) = _hermitian_ldiv(A, Vector(B))
+\(A::RealHermSymComplexHermSSL, B::Union{AbstractSparseMatrix, AdjOrTrans{<:Any,<:AbstractSparseVecOrMat}}) =
+    _hermitian_ldiv(A, Matrix(B))
 
 # `det`, `logdet` and `logabsdet` of a `Symmetric` or `Hermitian` sparse matrix take the
 # factorization of `solve.jl`, as `\` does, for the eltypes whose floating-point type CHOLMOD
@@ -2418,9 +2442,26 @@ for TI in IndexTypes
     end
 end
 
-function ldiv!(x::StridedVecOrMat{T}, L::Factor{T, Ti}, b::StridedVecOrMat{T};
-               workspace::Union{Nothing, CholmodWS{Ti}} = nothing) where {T<:VTypes, Ti}
-    Base.mightalias(x, b) && (b = copy(b))
+# `F`, `F'` and `transpose(F)`, for a factor of eltype `T` and index type `Ti`.
+const FactorOrAdjTrans{T,Ti} = Union{Factor{T,Ti},AdjointFactorization{T,<:Factor{T,Ti}},
+                                     TransposeFactorization{T,<:Factor{T,Ti}}}
+
+# The output is strided, or an adjoint or transpose of a strided array, and the right-hand
+# side is any array. The methods for a vector and for a matrix resolve ambiguities with
+# LinearAlgebra's `ldiv!(Y, ::Factorization, B)`.
+for (TX, TB) in ((:StridedVecOrMatMaybeAdjOrTrans, :AbstractVecOrMat), (:StridedVector, :AbstractVector),
+                 (:StridedVecOrMatMaybeAdjOrTrans, :AbstractMatrix))
+    @eval ldiv!(X::$TX, L::FactorOrAdjTrans{<:Any,Ti}, B::$TB;
+                workspace::Union{Nothing,CholmodWS{Ti}} = nothing) where {Ti} = _ldiv_factor!(X, L, B, workspace)
+end
+ldiv!(L::FactorOrAdjTrans{<:Any,Ti}, B::StridedVecOrMatMaybeAdjOrTrans;
+      workspace::Union{Nothing,CholmodWS{Ti}} = nothing) where {Ti} = _ldiv_factor!(B, L, copy(B), workspace)
+
+# `B / F` solves `transpose(F) * transpose(X) = transpose(B)`, as LinearAlgebra does for `F'`
+# and `transpose(F)`.
+rdiv!(B::AbstractMatrix, L::Factor) = transpose(ldiv!(transpose(L), transpose(B)))
+
+@inline function _check_ldiv_sizes(x, L, b)
     if size(L, 1) != size(b, 1)
         throw(DimensionMismatch("Factorization and RHS should have the same number of rows. " *
             "Factorization has $(size(L, 2)) rows, but RHS has $(size(b, 1)) rows."))
@@ -2433,14 +2474,19 @@ function ldiv!(x::StridedVecOrMat{T}, L::Factor{T, Ti}, b::StridedVecOrMat{T};
         throw(DimensionMismatch("Solution and RHS should have the same number of columns. " *
             "Solution has $(size(x, 2)) columns, but RHS has $(size(b, 2)) columns."))
     end
-    if stride(x, 1) != 1 || stride(x, 2) != size(x, 1)
-        throw(ArgumentError("solution array must be a contiguous column-major array " *
-            "(e.g. a Vector, Matrix, or view(M, :, 1:k)); got strides $(strides(x)) for size $(size(x))"))
-    end
-    if stride(b, 1) != 1
-        throw(ArgumentError("RHS array must have unit stride along its first dimension; " *
-            "got strides $(strides(b)) for size $(size(b))"))
-    end
+end
+
+# CHOLMOD writes the solution into a contiguous column-major array, and reads a right-hand
+# side with unit stride along its first dimension.
+_contiguous(x::StridedVecOrMat) = stride(x, 1) == 1 && stride(x, 2) == size(x, 1)
+
+# A solve into strided arrays of the eltype of the factor, which CHOLMOD takes when they are
+# contiguous.
+function _ldiv_factor!(x::StridedVecOrMat{T}, L::Factor{T, Ti}, b::StridedVecOrMat{T},
+                       workspace::Union{Nothing, CholmodWS{Ti}}) where {T<:VTypes, Ti}
+    _check_ldiv_sizes(x, L, b)
+    _contiguous(x) && stride(b, 1) == 1 || return _ldiv_copy!(x, L, b, workspace)
+    Base.mightalias(x, b) && (b = copy(b))
     issuccess(L) || throw(factorization_exception(L))
     if workspace === nothing
         ws = CholmodWS{Ti}()
@@ -2454,30 +2500,42 @@ function ldiv!(x::StridedVecOrMat{T}, L::Factor{T, Ti}, b::StridedVecOrMat{T};
     end
     return x
 end
-
-# `F`, `F'` and `transpose(F)`.
-const FactorOrAdjTrans{T} = Union{Factor{T},AdjointFactorization{T,<:Factor{T}},
-                                  TransposeFactorization{T,<:Factor{T}}}
-ldiv!(L::FactorOrAdjTrans{T}, B::StridedVecOrMat{T}; workspace=nothing) where {T<:VTypes} =
-    ldiv!(B, L, copy(B); workspace)
 # The factorized matrix is Hermitian, so its adjoint solves the same system, and its
 # transpose solves the conjugate one, which for a real factor is the same.
-function ldiv!(x::StridedVecOrMat{T},
-               L::Union{AdjointFactorization{T,<:Factor{T}},TransposeFactorization{T,<:Factor{T}}},
-               b::StridedVecOrMat{T}; workspace=nothing) where {T<:VTypes}
-    (L isa TransposeFactorization && T <: Complex) || return ldiv!(x, parent(L), b; workspace)
-    return conj!(ldiv!(x, parent(L), conj(b); workspace))
+function _ldiv_factor!(x::StridedVecOrMat{T},
+                       L::Union{AdjointFactorization{T,<:Factor{T}},TransposeFactorization{T,<:Factor{T}}},
+                       b::StridedVecOrMat{T}, workspace) where {T<:VTypes}
+    (L isa TransposeFactorization && T <: Complex) || return _ldiv_factor!(x, parent(L), b, workspace)
+    return conj!(_ldiv_factor!(x, parent(L), conj(b), workspace))
 end
 # A complex right-hand side with a real factor is solved for its real and its imaginary
 # part. The first solve checks the sizes, before x is written.
-function ldiv!(x::StridedVecOrMat{Complex{T}}, L::FactorOrAdjTrans{T},
-               b::StridedVecOrMat{Complex{T}}; workspace=nothing) where {T<:VRealTypes}
-    xr = ldiv!(similar(x, T), L, real(b); workspace)
-    xi = ldiv!(similar(x, T), L, imag(b); workspace)
+function _ldiv_factor!(x::StridedVecOrMat{Complex{T}}, L::FactorOrAdjTrans{T},
+                       b::StridedVecOrMat{Complex{T}}, workspace) where {T<:VRealTypes}
+    xr = _ldiv_factor!(similar(x, T), L, real(b), workspace)
+    xi = _ldiv_factor!(similar(x, T), L, imag(b), workspace)
     return map!(complex, x, xr, xi)
 end
-ldiv!(L::FactorOrAdjTrans{T}, B::StridedVecOrMat{Complex{T}};
-      workspace=nothing) where {T<:VRealTypes} = ldiv!(B, L, copy(B); workspace)
+_ldiv_factor!(X, L, B, workspace) = _ldiv_copy!(X, L, B, workspace)
+
+# Any other operands: B is copied once into an array of the eltype that CHOLMOD solves in for
+# the eltype of X, after the checks, so that a call that throws leaves X untouched, and the
+# factor is converted to its precision. An output that is not a contiguous array of that
+# eltype is solved into a copy, whose values are checked to convert before X is written.
+function _ldiv_copy!(X::AbstractVecOrMat, L::FactorOrAdjTrans, B::AbstractVecOrMat, workspace)
+    require_one_based_indexing(X, B)
+    _check_workspace_aliasing(workspace, X, B, L)
+    _check_ldiv_sizes(X, L, B)
+    S = _cholmod_eltype(eltype(L), eltype(X))
+    Bc = copyto!(Array{S}(undef, size(B)), B)
+    Xc = X isa StridedVecOrMat{S} && _contiguous(X) ? X : similar(Bc)
+    _ldiv_factor!(Xc, _in_precision(L, S), Bc, workspace)
+    if Xc !== X
+        _checkconvertible(eltype(X), Xc)
+        copyto!(X, Xc)
+    end
+    return X
+end
 
 ## Other convenience methods
 function diag(F::Factor{Tv, Ti}) where {Tv, Ti}
