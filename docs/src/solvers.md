@@ -10,7 +10,7 @@ DocTestSetup = :(using SparseArrays, LinearAlgebra)
 
 The factorizations other than `lu` use the CHOLMOD and SPQR libraries of SuiteSparse,
 which are licensed under the GPL. Julia built with `USE_GPL_LIBS=0` leaves them out, and with them
-everything on this page.
+everything on this page but `lu` and `\` with a square matrix that is not Hermitian.
 
 ## [Solving linear systems](@id man-sparse-solving)
 
@@ -61,9 +61,8 @@ true
 To solve several systems with one matrix, factorize once. `F \ B` takes a vector or a
 matrix of right-hand sides, and `ldiv!(x, F, b)` writes into `x`.
 
-`lu` keeps its scratch space in `F`, so `ldiv!` with it does not allocate for a right-hand
-side of its element type. The other factorizations allocate scratch space on each
-`ldiv!` call. To avoid that in a loop, create a workspace once and pass it with the
+Every factorization allocates scratch space on each `ldiv!` call. For the factorizations
+other than `lu`, to avoid that in a loop, create a workspace once and pass it with the
 `workspace` keyword: [`CHOLMOD.CholmodWS(F)`](@ref SparseArrays.CHOLMOD.CholmodWS) for `cholesky` and `ldlt`,
 and [`SPQR.SpqrWS(F)`](@ref SparseArrays.SPQR.SpqrWS) for `qr`. A workspace can be reused,
 but not by two calls at once; `similar(ws)` makes another one.

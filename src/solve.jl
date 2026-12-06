@@ -16,8 +16,9 @@
 # `_sparse_*` helpers convert its factor and solution; `_factorization_ldiv` and
 # `_factorization_rdiv` are `\` and `/` of a factorization and a sparse right-hand side;
 # `_hermitian_ldiv` is the method of `\` for a Hermitian matrix that a solver factorizes by
-# `cholesky`; `_symherm_det`, `_symherm_logdet` and `_symherm_logabsdet` are `det`, `logdet`
-# and `logabsdet` of a `Symmetric` or `Hermitian` matrix that the solvers take;
+# `cholesky`, and `_symherm_ldiv` that of any other `Symmetric` or `Hermitian` sparse matrix;
+# `_symherm_det`, `_symherm_logdet` and `_symherm_logabsdet` are `det`, `logdet` and
+# `logabsdet` of a `Symmetric` or `Hermitian` matrix that the solvers take;
 # `_rdiv_factorization!` is `rdiv!` with a factorization of a solver, or its adjoint or transpose.
 #
 # Sections, in order:
@@ -370,6 +371,36 @@ function _hermitian_ldiv(A::HermOrSym{<:Any,<:SparseMatrixCSC}, B)
     return convert(AbstractArray{T}, \(lu(full), B))
 end
 
+# A `Symmetric` or `Hermitian` sparse matrix that CHOLMOD does not take would reach
+# LinearAlgebra's dense Bunch-Kaufman, in O(n^3). The right-hand sides are the dense ones that
+# CHOLMOD's methods take, with a method for vectors and one for matrices, as there and in
+# LinearAlgebra, so that CHOLMOD's methods stay more specific; others keep LinearAlgebra's.
+const _SymHermSolveRHS = (:StridedVector, :(Union{StridedMatrix, AdjOrTrans{<:Any,<:StridedVecOrMat}}))
+
+# A wrapper of a view of a sparse matrix, or of a `FixedSparseCSC`, copies its parent once,
+# in O(nnz), into a `SparseMatrixCSC`, and calls `\` again on the wrapper of the copy, which
+# CHOLMOD or the method below takes. A `SparseMatrixCSC` parent must not match here.
+_symherm_wrap(A::Symmetric, P) = Symmetric(P, LinearAlgebra.sym_uplo(A.uplo))
+_symherm_wrap(A::Hermitian, P) = Hermitian(P, LinearAlgebra.sym_uplo(A.uplo))
+_sparsecopy(P::FixedSparseCSC) = SparseMatrixCSC(P)
+_sparsecopy(P::SubArray{<:Any,2,<:AbstractSparseMatrixCSC}) = SparseMatrixCSC(parent(P)[parentindices(P)...])
+
+# Any other wrapper of a `SparseMatrixCSC`, such as a complex symmetric one or one of
+# integers, is solved as the full sparse matrix by its structure, with the LU where it is
+# not triangular, and its solution has the eltype that dense `\` gives.
+function _symherm_ldiv(A, B)
+    S = sparse(A)
+    return _convert_solution(_ldiv_eltype(S, B), _sparse_ldiv(identity, S, B, Val(false)))
+end
+
+for TB in _SymHermSolveRHS
+    @eval begin
+        \(A::HermOrSym{<:Any,<:Union{FixedSparseCSC,SubArray{<:Any,2,<:AbstractSparseMatrixCSC}}}, B::$TB) =
+            _symherm_wrap(A, _sparsecopy(parent(A))) \ B
+        \(A::HermOrSym{<:Any,<:SparseMatrixCSC}, B::$TB) = _symherm_ldiv(A, B)
+    end
+end
+
 
 # ---- Sparse \ sparse and sparse / sparse triangle: a sparse solution ----
 
@@ -503,13 +534,16 @@ const SparseRDivLHS = Union{SparseMatrixCSCOrView,AdjOrTrans{<:Any,<:SparseMatri
 
 Compute the LU factorization of a sparse matrix `A`.
 
-`F` is a `SparseArrays.Supernodal.SupernodalLU`, computed in pure Julia for any
-floating-point element type; other element types are converted with `float`. The
+`F` is a `SparseArrays.Supernodal.SupernodalLU`, computed in pure Julia in the element type
+`float(eltype(A))`, such as `BigFloat` or a dual number of automatic differentiation; an
+abstract element type is first narrowed to the types of the stored values. The
 factorization is a left-looking supernodal LU with threshold partial pivoting over all rows,
 after SuperLU[^DEGLL99]. A square `A` with a nearly symmetric pattern is ordered by AMD on
 the pattern of `A + Aᵀ`, after a maximum-weight matching with row and column scaling, as in
 PARDISO[^SG04], when much of its diagonal is missing or when its rows are permuted away
-from a symmetric pattern; any other `A` is ordered by COLAMD.
+from a symmetric pattern; any other `A` is ordered by COLAMD. The matching needs a
+floating-point element type, and without it partial pivoting alone keeps the factorization
+stable.
 
 `q` is a column ordering to use instead of the fill-reducing one, a permutation of `1:n` or
 `0:n-1`; the factorization still postorders it by its elimination tree, so `F.q` can differ
@@ -586,6 +620,11 @@ function factorize(A::RealHermSymComplexHerm{<:Union{Float32,Float64},<:Abstract
     # an indefinite matrix may need pivoting, which only the LU does, as in `\`
     return lu(A)
 end
+
+# Any other `Symmetric` or `Hermitian` sparse matrix, such as one of `BigFloat` or a view,
+# takes the sparse LU of the full matrix rather than LinearAlgebra's dense Bunch-Kaufman
+factorize(A::HermOrSym{<:Any,<:Union{AbstractSparseMatrixCSC,SubArray{<:Any,2,<:AbstractSparseMatrixCSC}}}) =
+    lu(A)
 
 
 # ---- `det`, `logdet` and `logabsdet` of a Hermitian matrix ----

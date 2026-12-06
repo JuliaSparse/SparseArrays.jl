@@ -475,9 +475,31 @@ end
     @test A * (F \ ones(4)) ≈ ones(4)
 end
 
+@testset "an eltype that is not a float, and an abstract eltype" begin
+    # no diagonal entry is stored, so that a float eltype would take the matching
+    M = [0.0 2 0 0 1; 3 0 1 0 0; 0 1 0 4 0; 0 0 5 0 1; 1 0 0 2 0]
+    x = lu(sparse(NotFloat.(M))) \ NotFloat.(1.0:5.0)
+    @test [y.x for y in x] ≈ M \ (1.0:5.0)
+    @static if COMPREHENSIVE
+        F = lu(SparseMatrixCSC{Any,Int}(sparse(M)))
+        @test F isa Supernodal.SupernodalLU{Float64}
+        @test F \ collect(1.0:5.0) ≈ M \ (1.0:5.0)
+    end
+end
+
 @testset "complex BigFloat" begin
     A = sparse(Complex{BigFloat}[2 1im; -1im 3])
     @test lu(A) \ Complex{BigFloat}[1, 2] ≈ Matrix(A) \ Complex{BigFloat}[1, 2]
+end
+
+@testset "factorize of a Hermitian matrix that CHOLMOD does not take is sparse" begin
+    A = sparse(BigFloat[4 1 0; 1 -3 1; 0 1 2])
+    b = BigFloat[1, 2, 3]
+    for H in (A, Symmetric(A), Hermitian(view(A, :, :)))
+        F = factorize(H)
+        @test F isa Supernodal.SupernodalLU{BigFloat}
+        @test F \ b ≈ Matrix(A) \ b
+    end
 end
 
 @testset "lu with a custom column order" begin
