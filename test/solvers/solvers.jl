@@ -164,7 +164,18 @@ end
     tall = sparse([1.0 0; 0 2; 1 1])
     B = sparse([1.0 0; 0 0; 0 3])
     @test mismatch(tall \ B, Matrix(tall) \ Matrix(B); approx=true, Ti=Int) === nothing
+    # so does a factorization, its adjoint and `/`, in the index type of `F` and `B` promoted
+    S = sparse([4.0 1 0; 1 4 1; 0 1 4])
+    D, Bd = Matrix(S), Matrix(B)
+    for F in (lu(S), cholesky(SparseMatrixCSC{Float64,Int32}(S)))
+        @test mismatch(F \ B, D \ Bd; approx=true, Ti=Int) === nothing
+        @test mismatch(F' \ view(B, :, 2), D' \ Bd[:, 2]; approx=true, Ti=Int) === nothing
+        @test mismatch(copy(B') / F, Bd' / D; approx=true, Ti=Int) === nothing
+    end
     @static if COMPREHENSIVE
+    @inferred lu(S) \ B
+    @inferred transpose(lu(S)) \ B
+    @inferred cholesky(S) \ view(B, :, 1:2)
     wide = copy(tall')
     b = sparsevec([2], [1.0], 2)
     @test mismatch(wide \ b, Matrix(wide) \ Vector(b); approx=true, Ti=Int) === nothing

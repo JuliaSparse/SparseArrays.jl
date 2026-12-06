@@ -13,11 +13,13 @@
 # LinearAlgebra's `generic_trimatdiv!` calls; `_bystructure` picks the method of `\` and
 # `factorize` from the structure of a sparse matrix, `_sparse_ldiv` is that method for `\`
 # with a dense right-hand side and `_sparse_rhs_solve` for a sparse one, and the other
-# `_sparse_*` helpers convert its factor and solution; `_hermitian_ldiv` is the method of `\`
-# for a Hermitian matrix that a solver factorizes by `cholesky`; `_lu_eltype` is the eltype a
-# solver takes a sparse matrix in for `lu`, and `_lu_fallback` is `lu` for a matrix that no
-# solver takes; `_symherm_det`, `_symherm_logdet` and `_symherm_logabsdet` are `det`, `logdet`
-# and `logabsdet` of a `Symmetric` or `Hermitian` matrix that the solvers take;
+# `_sparse_*` helpers convert its factor and solution; `_factorization_ldiv` and
+# `_factorization_rdiv` are `\` and `/` of a factorization and a sparse right-hand side;
+# `_hermitian_ldiv` is the method of `\` for a Hermitian matrix that a solver factorizes by
+# `cholesky`; `_lu_eltype` is the eltype a solver takes a sparse matrix in for `lu`, and
+# `_lu_fallback` is `lu` for a matrix that no solver takes; `_symherm_det`, `_symherm_logdet`
+# and `_symherm_logabsdet` are `det`, `logdet` and `logabsdet` of a `Symmetric` or `Hermitian`
+# matrix that the solvers take;
 # `_rdiv_factorization!` is `rdiv!` with a factorization of a solver, or its adjoint or transpose.
 #
 # Sections, in order:
@@ -475,6 +477,30 @@ function /(B::Union{SparseMatrixCSCOrView,AdjOrTrans{<:Any,<:SparseMatrixCSCOrVi
            T::Union{SparseTriangular,SparseAdjOrTransTriangular})
     return copy(transpose(transpose(T) \ transpose(_sparsecsc(B))))
 end
+
+# `F \ B` and `B / F` for a factorization `F` that solves only a dense right-hand side, and a
+# sparse `B`: the dense solution, stored sparse as `A \ B` stores it, in the index type that
+# `F` and `B` promote to. A solver adds a method of `_factorindtype` and of `\` and `/` for its
+# factorizations.
+_factorindtype(F::Union{AdjointFactorization,TransposeFactorization}) = _factorindtype(parent(F))
+function _factorization_ldiv(F, B::SparseSolveRHS)
+    _sparse_rhs_eltypes(F, B) || return F \ Array(B)
+    Bm = _rhs_matrix(B)
+    T = _solve_eltype(eltype(F), eltype(Bm))
+    Ti = promote_type(_factorindtype(F), _rhs_indtype(Bm))
+    return _rhs_shape(_sparse_solution(F \ Matrix(Bm), T, Ti), B)
+end
+# `B / F` for a sparse `B` through `\` of the adjoints: X * F == B is F' * X' == B'
+_factorization_rdiv(B, F) = copy(adjoint(adjoint(F) \ _sparsecsc(adjoint(B))))
+const SparseRDivLHS = Union{SparseMatrixCSCOrView,AdjOrTrans{<:Any,<:SparseMatrixCSCOrView}}
+
+# the `LU` with sparse factors that `lu` gives for an eltype that no solver takes
+const _LUSparseFactors = LU{<:Any,<:AbstractSparseMatrixCSC}
+const _LUSparseFactorsOrWrapped = Union{_LUSparseFactors,AdjointFactorization{<:Any,<:_LUSparseFactors},
+                                        TransposeFactorization{<:Any,<:_LUSparseFactors}}
+_factorindtype(F::_LUSparseFactors) = indtype(F.factors)
+\(F::_LUSparseFactorsOrWrapped, B::SparseSolveRHS) = _factorization_ldiv(F, B)
+/(B::SparseRDivLHS, F::_LUSparseFactorsOrWrapped) = _factorization_rdiv(B, F)
 
 
 # ---- Sparse `lu`: the solver by eltype ----

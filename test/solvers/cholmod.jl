@@ -1392,11 +1392,11 @@ end
             for B in (S, N)
                 X = op(F) \ B
                 @test X isa SparseMatrixCSC{T}
-                @test mismatch(X, M \ Matrix(B); Ti=Ti2, approx=true) === nothing
+                @test mismatch(X, M \ Matrix(B); Ti=promote_type(Ti2, Int), approx=true) === nothing
             end
             x = op(F) \ v
             @test x isa SparseVector{T}
-            @test mismatch(x, M \ Vector(v); Ti=Ti2, approx=true) === nothing
+            @test mismatch(x, M \ Vector(v); Ti=promote_type(Ti2, Int), approx=true) === nothing
         end
     end
     # the transpose of a complex factorization is not its adjoint
