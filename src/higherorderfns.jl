@@ -313,11 +313,15 @@ function _diffshape_broadcast(f::Tf, A::SparseVecOrMat, Bs::Vararg{SparseVecOrMa
 end
 # helper functions for map[!]/broadcast[!] entry points (and related methods below)
 @inline _haszeros(A) = nnz(A) ≠ length(A)
-# The zero-preserving kernels leave a zero result unstored. They also serve an `f` that is not
-# zero at the zeros, such as `/`, when an argument stores every entry: every entry of the
-# result is then `f` of actual values. A zero such as `-0.0` that the implicit zero does not
-# reproduce is then stored, as the dense result has it. Otherwise any zero is left unstored.
-_storessignedzeros(f::Tf, As::Vararg{Any,N}) where {Tf,N} = !all(_haszeros, As) && !_preserveszeros(f, As...)
+# The zero-preserving kernels leave a zero result unstored. For a result that is made dense,
+# `_densenonzero` wraps `f` in `KeepsSignedZeros`, and the kernels then store a zero that the
+# implicit zero does not reproduce, such as `-0.0`, as the dense result has it.
+struct KeepsSignedZeros{F} <: Function
+    f::F
+end
+@inline (g::KeepsSignedZeros)(args::Vararg{Any,N}) where {N} = g.f(args...)
+_keepssignedzeros(f) = false
+_keepssignedzeros(::KeepsSignedZeros) = true
 @inline _isstoredresult(x, signedzeros::Bool) = _isnotzero(x) || (signedzeros && !isequal(x, zero(x)))
 @inline _sumnnzs(A) = nnz(A)
 @inline _sumnnzs(A, Bs...) = nnz(A) + _sumnnzs(Bs...)
@@ -403,7 +407,7 @@ end
 function _map_zeropres!(f::Tf, C::SparseVecOrMat, A::SparseVecOrMat, B::SparseVecOrMat) where Tf
     _is_fixed(C) && !_fitsfixedpattern(C, A, B) && return _copyto_fixed_broadcast!(f, C, A, B)
     isfixed = _is_fixed(C)
-    signedzeros = _storessignedzeros(f, A, B)
+    signedzeros = _keepssignedzeros(f)
     spaceC::Int = length(getnzval(C))
     W = promote_type(Int, _promote_indtype(A, B))
     rowsentinelA = W(numrows(C)) + one(W)
@@ -486,7 +490,7 @@ function _map_zeropres!(f::Tf, C::SparseVecOrMat, As::Vararg{SparseVecOrMat,N}) 
     _is_fixed(C) && !_fitsfixedpattern(C, As...) && return _copyto_fixed_broadcast!(f, C, As...)
     spaceC::Int = length(getnzval(C))
     isfixed = _is_fixed(C)
-    signedzeros = _storessignedzeros(f, As...)
+    signedzeros = _keepssignedzeros(f)
     W = promote_type(Int, _promote_indtype(As...))
     rowsentinel = W(numrows(C)) + one(W)
     Ck = 1
@@ -699,7 +703,7 @@ function _broadcast_zeropres!(f::Tf, C::SparseVecOrMat, A::SparseVecOrMat, B::Sp
     W = promote_type(Int, _promote_indtype(A, B))
     rowsentinelA = W(numrows(C)) + one(W)
     rowsentinelB = W(numrows(C)) + one(W)
-    signedzeros = _storessignedzeros(f, A, B)
+    signedzeros = _keepssignedzeros(f)
     # C, A, and B cannot all have the same shape, as we directed that case to map in broadcast's
     # entry point; here we need efficiently handle only heterogeneous combinations of mats/vecs
     # with no singleton dimensions, one singleton dimension, and two singleton dimensions.
@@ -971,9 +975,9 @@ function _broadcast_notzeropres!(f::Tf, fillvalue, C::SparseVecOrMat, A::SparseV
 end
 # Row scaling, e.g. `v .* A` or `A ./ v`: `v` is one fully stored column, so its row `i` is its
 # `i`th stored entry, and `f` maps a structural zero of `A` to a zero that C leaves unstored
-# against the entry of `v` in every row where `A` has one (for `A ./ v`, a positive entry, as
-# `0 / -1` is `-0.0`). C then has (at most) A's pattern, and scanning A's stored
-# entries replaces merging `v` against every column of `A`, which is O(m * n).
+# against the entry of `v` in every row where `A` has one. C then has (at most) A's pattern,
+# and scanning A's stored entries replaces merging `v` against every column of `A`, which is
+# O(m * n).
 function _scalesrows(f::Tf, C, A, v, signedzeros::Bool) where Tf
     numcols(v) == 1 != numcols(C) && numcols(A) == numcols(C) || return false
     nnz(v) == numrows(C) || return false
@@ -1078,7 +1082,7 @@ function _broadcast_zeropres!(f::Tf, C::SparseVecOrMat, As::Vararg{SparseVecOrMa
     expandshorzs = _expandshorz_all(C, As)
     W = promote_type(Int, _promote_indtype(As...))
     rowsentinel = W(numrows(C)) + one(W)
-    signedzeros = _storessignedzeros(f, As...)
+    signedzeros = _keepssignedzeros(f)
     Ck = 1
     @inbounds for j in columns(C)
         setcolptr!(C, j, Ck)
@@ -1483,16 +1487,17 @@ function _preserveszeros(f::F, args::Vararg{Any,N}) where {F,N}
 end
 
 # The sparse kernels evaluate the function once at the zeros and then at the stored entries
-# alone, and store every entry of the result in the order of a dense array, so its values are
-# the dense result. Dense broadcast gives another array type when the entries are `Bool`, and
-# may narrow the element type when it is not concrete: those results are left to it.
+# alone, and store every entry of the result that is not the implicit zero, so its values are
+# the dense result, signed zeros included. Dense broadcast gives another array type when the
+# entries are `Bool`, and may narrow the element type when it is not concrete: those results
+# are left to it.
 function _densenonzero(bc::Broadcasted, f::F, args::Vararg{Any,N}) where {F,N}
     T = Base.promote_typejoin_union(Base.promote_op(f, map(eltype, args)...))
     (isconcretetype(T) && T !== Bool) || return _densebroadcast(bc)
     As = map(_sparsifystructured, args)
     # the kernels store every entry, which the index type of the arguments may not address
     _addresses(_promote_indtype(As...), map(length, axes(bc))) || return _densebroadcast(bc)
-    return _storedasdense(_copy(f, As...))
+    return _storedasdense(_copy(KeepsSignedZeros(f), As...))
 end
 _addresses(::Type{Ti}, shape) where {Ti} = !(Ti <: Base.BitInteger) || prod(Int64, shape) < typemax(Ti)
 _storedasdense(C::Union{SparseVector,SparseMatrixCSC}) =

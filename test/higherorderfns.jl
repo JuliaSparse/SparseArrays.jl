@@ -339,8 +339,7 @@ end
     end
 
     # A dense argument has no structural zeros, so `f(0, 0)` (`NaN` for `/`) must not
-    # densify the result, and zero quotients are not stored (#551). A `-0.0` is, as `f` of
-    # the dense values gives it.
+    # densify the result, and zero quotients, `-0.0` included, are not stored (#551)
     for T in (Float64,)
         A = sparse(T[0 0; 0.5 0; 0 0])
         x = T[1, 2, -3]
@@ -348,14 +347,15 @@ end
         for (C, R) in ((A ./ x, Array(A) ./ x), (A ./ y, Array(A) ./ y), (x .\ A, x .\ Array(A)),
                        (@static COMPREHENSIVE ? (
                        (A ./ x[1:2]', Array(A) ./ x[1:2]'), (A ./ view(x, 1:3), Array(A) ./ x),
-                       (A ./ x ./ y, Array(A) ./ x ./ y), (A ./ [x -x], Array(A) ./ [x -x])) : ())...)
+                       (A ./ x ./ y, Array(A) ./ x ./ y)) : ())...)
             @test C isa SparseMatrixCSC{T}
-            @test isequal(Array(C), R)
-            @test nnz(C) == count(!isequal(zero(T)), R)
+            @test C == R
+            @test nnz(C) == 1
         end
         @static if COMPREHENSIVE
-        # a sparse argument that stores every entry gives the dense result its signed zeros
+        # a sparse argument that stores every entry gives a dense result its signed zeros
         @test isequal((spzeros(T, 3, 2) ./ sparse(x))::Matrix{T}, zeros(T, 3, 2) ./ x)
+        @test isequal((spzeros(T, 3, 2) ./ sparse([x -x]))::Matrix{T}, zeros(T, 3, 2) ./ [x -x])
         end
         # zeros of the dense argument still give `Inf` and `NaN`, and only those rows fill
         x0 = T[1, 0, 2]
@@ -364,10 +364,10 @@ end
         @test nnz(C) == 3
         D = fixture(T, 3, 2)
         @test broadcast!(/, D, A, x) === D
-        @test isequal(Array(D), Array(A) ./ x)
-        @test nnz(D) == 3
+        @test D == Array(A) ./ x
+        @test nnz(D) == 1
     end
-    # an `f` that throws at `(0, 0)`, which no entry of the result reaches
+    # `f(0, 0)` is not evaluated when it is not needed
     fthrows(a, b) = iszero(a) && iszero(b) ? error("f(0, 0) evaluated") : a * b
     @test broadcast(fthrows, sparse([0 1.0; 2.0 0]), [1.0, 2.0]) == [0 1.0; 4.0 0]
 
