@@ -581,12 +581,14 @@ end
     # past the argument count that `hvcat` is specialized for
     Ms = fill(fill("a", 1, 1), 33)
     @test hvcat((34,), sparse([1;;]), Ms...)::Matrix == hvcat((34,), [1;;], Ms...)
-    # with only sparse arguments, the result stays sparse, as `hcat` and `vcat` of sparse
-    # matrices do
+    # with only sparse arguments or views of them, the result stays sparse, as `hcat` and
+    # `vcat` of sparse matrices do
     S = sparse([1, 2], [1, 1], Union{Missing,Float64}[1.0, 0.0], 2, 2); D = Array(S)
     s = sparsevec([2], Union{Missing,Float64}[3.0], 2); d = Array(s)
     @test mismatch([S S; S S], [D D; D D]) === nothing
     @test mismatch([S s; s S], [D d; d D]) === nothing
+    @test mismatch(cat(s, s; dims=1), [d; d]) === nothing
+    @test mismatch(vcat(s, view(s, 1:2)), [d; d]) === nothing
     end
 end
 
