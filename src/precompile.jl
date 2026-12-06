@@ -33,9 +33,11 @@ if Base.generating_output()
             if T <: Real
                 A[A .> 2.5]; maximum(A); findmax(A); sprand(3, 3, 0.5)
             end
+            # an unsymmetric matrix, for which `\` takes the LU
+            B = sparse([1, 2, 3, 1, 2], [1, 2, 3, 3, 1], T[4, 5, 6, 1, 1])
+            B \ x; F = lu(B); F \ x; lu!(F, B); det(F)
             @static if Base.USE_GPL_LIBS
                 A \ x; qr(A) \ x
-                F = lu(A); F \ x; lu!(F, A); det(F)
                 H = Hermitian(A' * A + 10 * LinearAlgebra.I)
                 C = cholesky(H); C \ x; logdet(C); ldlt(H) \ x
             end

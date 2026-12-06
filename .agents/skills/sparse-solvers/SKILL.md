@@ -1,6 +1,6 @@
 ---
 name: sparse-solvers
-description: Rules for the SuiteSparse solver layer (CHOLMOD, UMFPACK, SPQR) - C memory ownership, callbacks, precision, workspaces, refactorization, and which calls lock a factorization so that solves can share one in parallel. Use before changing any solver code or factorization method.
+description: Rules for the SuiteSparse solver layer (CHOLMOD, SPQR) - C memory ownership, callbacks, precision, workspaces, refactorization, and which calls lock a factorization so that solves can share one in parallel. Use before changing any solver code or factorization method.
 ---
 
 # The sparse solver layer
