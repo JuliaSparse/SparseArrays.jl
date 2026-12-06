@@ -1246,6 +1246,21 @@ end
     small = fill(-1.0, 2, 2)
     @test_throws BoundsError copyto!(small, S)
     @test all(small .== -1)
+    @static if COMPREHENSIVE
+    # a stored value that does not convert is found before the destination is zeroed; only
+    # the values copied are checked
+    S = sparse([2, 1], [1, 2], [3.5, 4.0], 3, 2); x = sparsevec([2], [3.5], 3)
+    for src in (S, view(S, :, 1:2), S', x, view(x, :), x')
+        d = fill(9, size(src))
+        @test_throws InexactError copyto!(d, src)
+        @test all(==(9), d)
+    end
+    d = fill(9, 3, 2)
+    @test_throws InexactError copyto!(d, CartesianIndices(d), S, CartesianIndices(S))
+    @test all(==(9), d)
+    @test copyto!(fill(9, 3, 1), view(S, :, 2:2)) == [4; 0; 0;;]
+    @test copyto!(fill(9, 1, 2), CartesianIndices((1, 2)), S, CartesianIndices((1:1, 1:2))) == [0 4]
+    end
 end
 
 @testset "error conditions for reshape, and dropdims" begin

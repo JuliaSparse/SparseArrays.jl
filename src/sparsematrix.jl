@@ -878,7 +878,7 @@ function copyto!(dest::AbstractMatrix, Rdest::CartesianIndices{2},
     checkbounds(dest, Rdest)
     checkbounds(src, Rsrc)
     src′ = Base.unalias(dest, src)
-    _is_fixed(dest) && _checkfixedcopyto(dest, Rdest, src′, Rsrc)
+    _is_fixed(dest) ? _checkfixedcopyto(dest, Rdest, src′, Rsrc) : _checkblockconvert(eltype(dest), src′, Rsrc)
     for I in Rdest
         @inbounds dest[I] = zero(T) # implicitly convert to eltype(dest), throw if not possible
     end
@@ -893,6 +893,17 @@ function copyto!(dest::AbstractMatrix, Rdest::CartesianIndices{2},
         end
     end
     return dest
+end
+
+# Find the stored entry of the block that does not convert before the block is zeroed. A
+# check that cannot fail compiles away.
+_checkblockconvert(::Type{Tv}, ::AbstractSparseMatrixCSC{<:Tv}, ::CartesianIndices{2}) where {Tv} = nothing
+function _checkblockconvert(::Type{Tv}, src::AbstractSparseMatrixCSC, Rsrc::CartesianIndices{2}) where {Tv}
+    rows, cols = Rsrc.indices
+    for col in cols, ptr in nzrange(src, col)
+        getrowval(src)[ptr] in rows && convert(Tv, getnzval(src)[ptr])
+    end
+    return nothing
 end
 
 # A fixed destination takes a stored entry of `src` only where it has one itself. Find the
