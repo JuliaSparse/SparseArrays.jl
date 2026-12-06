@@ -508,9 +508,10 @@ end
 # of a zero. `z` is an `UnknownZero` when the eltype has no `zero`, and the other operand's
 # own zero stands in for it. `f` (`identity`, or the `adjoint` or `transpose` of a wrapper)
 # maps each stored value to the entry the differences are taken of.
-_diff_sub(b, a) = b - a
-_diff_sub(::UnknownZero, a) = zero(a) - a
-_diff_sub(b, ::UnknownZero) = b - zero(b)
+_diff_minuszero(b, z) = b - z
+_diff_minuszero(b, ::UnknownZero) = b - zero(b)
+_diff_zerominus(z, a) = z - a
+_diff_zerominus(::UnknownZero, a) = zero(a) - a
 # The difference of two stored entries is left unstored only if it is the zero that an
 # unstored entry reads as, so that a `-0.0` stays.
 _diff_dropsresult(v) = _iszero(v) && isequal(v, zero(v))
@@ -527,7 +528,7 @@ function _sparse_diff1_column!(rowval, nzval, numnz, rowval_a, nzval_a, rng, m, 
         if row > 1
             if row == last_row + 1
                 # replaces `z - u`, written at `row - 1` for the previous entry
-                res = _diff_sub(val, f(nzval_a[k-1]))
+                res = val - f(nzval_a[k-1])
                 if _diff_dropsresult(res)
                     numnz -= 1
                 else
@@ -536,13 +537,13 @@ function _sparse_diff1_column!(rowval, nzval, numnz, rowval_a, nzval_a, rng, m, 
             else
                 numnz += 1
                 rowval[numnz] = row - 1
-                nzval[numnz] = _diff_sub(val, z)
+                nzval[numnz] = _diff_minuszero(val, z)
             end
         end
         if row < m
             numnz += 1
             rowval[numnz] = row
-            nzval[numnz] = _diff_sub(z, val)
+            nzval[numnz] = _diff_zerominus(z, val)
         end
         last_row = row
     end
@@ -607,16 +608,16 @@ function sparse_diff2(a::SparseMatrixCSCOrColumnSubset{<:Any,Ti}, f::F, z, ::Typ
             rowB = rowvalB[ptrB]
             if rowA < rowB
                 rowval[ptrS] = rowA
-                nzval[ptrS] = _diff_sub(f(nzvalA[ptrA]), z)
+                nzval[ptrS] = _diff_minuszero(f(nzvalA[ptrA]), z)
                 ptrS += 1
                 ptrA += 1
             elseif rowB < rowA
                 rowval[ptrS] = rowB
-                nzval[ptrS] = _diff_sub(z, f(nzvalB[ptrB]))
+                nzval[ptrS] = _diff_zerominus(z, f(nzvalB[ptrB]))
                 ptrS += 1
                 ptrB += 1
             else
-                res = _diff_sub(f(nzvalA[ptrA]), f(nzvalB[ptrB]))
+                res = f(nzvalA[ptrA]) - f(nzvalB[ptrB])
                 if !_diff_dropsresult(res)
                     rowval[ptrS] = rowA
                     nzval[ptrS] = res
@@ -629,14 +630,14 @@ function sparse_diff2(a::SparseMatrixCSCOrColumnSubset{<:Any,Ti}, f::F, z, ::Typ
 
         while ptrA <= lA
             rowval[ptrS] = rowvalA[ptrA]
-            nzval[ptrS] = _diff_sub(f(nzvalA[ptrA]), z)
+            nzval[ptrS] = _diff_minuszero(f(nzvalA[ptrA]), z)
             ptrS += 1
             ptrA += 1
         end
 
         while ptrB <= lB
             rowval[ptrS] = rowvalB[ptrB]
-            nzval[ptrS] = _diff_sub(z, f(nzvalB[ptrB]))
+            nzval[ptrS] = _diff_zerominus(z, f(nzvalB[ptrB]))
             ptrS += 1
             ptrB += 1
         end
