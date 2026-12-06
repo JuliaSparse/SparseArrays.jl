@@ -696,6 +696,24 @@ end
         @test_throws r"3×3.*2 rows" ldiv!(X, F, [1.0, 2])
         @test_throws r"\(3,\).*\(3, 1\)" ldiv!(X, F, reshape([1.0, 2, 3], 3, 1))
         @test X == fill(7.0, 3)
+        @static if COMPREHENSIVE
+            Y = fill(7.0, 3, 2)
+            @test_throws r"3×3.*2 rows" ldiv!(Y, F, [1.0 2; 3 4]')
+            @test Y == fill(7.0, 3, 2)
+        end
+    end
+
+    @testset "ldiv! with a workspace and any right-hand side, and B / F" begin
+        A = sparse([4.0 1 0; 1 4 1; 0 1 4])
+        F = lu(A)
+        ws = UMFPACK.UmfpackWS(F)
+        M = [1.0 2 3; 4 5 6]
+        @test ldiv!(zeros(3, 2), F, M'; workspace = ws) == ldiv!(zeros(3, 2), F, M')
+        @static if COMPREHENSIVE
+            b = sparsevec([1.0, 0, 2])
+            @test ldiv!(zeros(3), F, b; workspace = ws) == ldiv!(zeros(3), F, b) ≈ A \ Vector(b)
+        end
+        @test M / F ≈ M / Matrix(A)
     end
 
     @testset "ldiv! with strided and adjoint/transpose right-hand sides, $Tv, $Ti" for

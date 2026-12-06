@@ -10,13 +10,14 @@ import Base: (\), getproperty, show, size
 using LinearAlgebra
 using LinearAlgebra: AdjOrTrans, HermOrSym
 import LinearAlgebra: Factorization, AdjointFactorization, TransposeFactorization,
-    checksquare, det, logabsdet, lu, lu!, ldiv!
+    checksquare, det, logabsdet, lu, lu!, ldiv!, rdiv!
 
 using SparseArrays
 using SparseArrays: getcolptr, getrowval, getnzval, AbstractSparseMatrixCSC, _checkconvertible,
     _check_workspace_aliasing
 import SparseArrays: nnz, _lu_eltype, _lu_fallback
-using SparseArrays: _sparse_ldiv, _convert_solution, _ldiv_eltype, FixedSparseCSC
+using SparseArrays: _sparse_ldiv, _convert_solution, _ldiv_eltype, FixedSparseCSC,
+    StridedVecOrMatMaybeAdjOrTrans
 
 import Serialization: AbstractSerializer, deserialize, serialize
 using Serialization
@@ -1139,16 +1140,41 @@ function ldiv!(lu::Union{UmfpackLU,UMFAdjOrTransLU}, B::AdjOrTrans{<:Any,<:Strid
     return copyto!(B, X)
 end
 
-ldiv!(X::StridedVecOrMat{T}, F::UmfpackLUs{T}, B::StridedVecOrMat{T}; workspace=nothing) where {T<:UMFVTypes} =
-    _Aq_ldiv_B!(X, F, B, workspace)
-ldiv!(X::StridedVecOrMat{Tb}, F::UmfpackLUs{Float64}, B::StridedVecOrMat{Tb}; workspace=nothing) where {Tb<:Complex} =
-    _Aq_ldiv_B!(X, F, B, workspace)
+# The output is strided, or an adjoint or transpose of a strided matrix. A strided right-hand
+# side of the eltype of the output is solved directly; any other, such as an adjoint or a
+# sparse one, goes through a strided copy. The methods for a vector and for a matrix resolve
+# ambiguities with LinearAlgebra's `ldiv!(Y, ::Factorization, B)`.
+for (TX, TB) in ((:StridedVecOrMatMaybeAdjOrTrans, :AbstractVecOrMat), (:StridedVector, :AbstractVector),
+                 (:StridedVecOrMatMaybeAdjOrTrans, :AbstractMatrix))
+    @eval begin
+        ldiv!(X::$TX{T}, F::UmfpackLUs{T}, B::$TB; workspace=nothing) where {T<:UMFVTypes} =
+            _Aq_ldiv_B!(X, F, B, workspace)
+        ldiv!(X::$TX{<:Complex}, F::UmfpackLUs{Float64}, B::$TB; workspace=nothing) =
+            _Aq_ldiv_B!(X, F, B, workspace)
+    end
+end
 
-function _Aq_ldiv_B!(X::StridedVecOrMat, F::UmfpackLUs, B::StridedVecOrMat,
+# `B / F` solves `transpose(F) * transpose(X) = transpose(B)`, as LinearAlgebra does for
+# `F'` and `transpose(F)`.
+rdiv!(B::AbstractMatrix, F::UmfpackLU) = transpose(ldiv!(transpose(F), transpose(B)))
+
+# Any other operands: one copy of B, of the eltype of X, after the checks, so that a call
+# that throws leaves X untouched. An output that is not strided is solved into a copy.
+function _Aq_ldiv_B!(X::AbstractVecOrMat, F::UmfpackLUs, B::AbstractVecOrMat,
                      workspace::Union{Nothing,UmfpackWS})
-    lu, transposeoptype = _umfpack_sys(F)
-    LinearAlgebra.checkaliasing(X, lu) # X may be B, which is copied below
+    lu = first(_umfpack_sys(F))
+    Base.require_one_based_indexing(X, B)
+    LinearAlgebra.checkaliasing(X, lu)
     _check_workspace_aliasing(workspace, X, B, lu)
+    _check_ldiv_sizes(X, lu, B)
+    Bc = copyto!(Array{eltype(X)}(undef, size(B)), B)
+    Xc = X isa StridedVecOrMat ? X : similar(Bc)
+    _Aq_ldiv_B!(Xc, F, Bc, workspace)
+    Xc === X || copyto!(X, Xc)
+    return X
+end
+
+@inline function _check_ldiv_sizes(X, lu::UmfpackLU, B)
     checksquare(lu)
     if size(B, 1) != lu.m
         throw(DimensionMismatch("UmfpackLU is $(lu.m)×$(lu.n) but the right-hand side has $(size(B, 1)) rows"))
@@ -1156,6 +1182,14 @@ function _Aq_ldiv_B!(X::StridedVecOrMat, F::UmfpackLUs, B::StridedVecOrMat,
     if size(X) != size(B)
         throw(DimensionMismatch("output has size $(size(X)) but the right-hand side has size $(size(B))"))
     end
+end
+
+function _Aq_ldiv_B!(X::StridedVecOrMat{T}, F::UmfpackLUs, B::StridedVecOrMat{T},
+                     workspace::Union{Nothing,UmfpackWS}) where {T}
+    lu, transposeoptype = _umfpack_sys(F)
+    LinearAlgebra.checkaliasing(X, lu) # X may be B, which is copied below
+    _check_workspace_aliasing(workspace, X, B, lu)
+    _check_ldiv_sizes(X, lu, B)
     # copy rather than unalias: unaliasing a view copies its whole parent
     Base.mightalias(X, B) && (B = copy(B))
     _AqldivB_kernel!(X, lu, B, transposeoptype, workspace === nothing ? UmfpackWS(lu) : workspace)
