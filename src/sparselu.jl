@@ -1,0 +1,1434 @@
+# This file is a part of Julia. License is MIT: https://julialang.org/license
+
+# Solves with a sparse right-hand side, in time proportional to the arithmetic they do:
+# the triangular solve and the left-looking LU factorization of J. R. Gilbert and
+# T. Peierls, "Sparse partial pivoting in time proportional to arithmetic operations",
+# SIAM J. Sci. Stat. Comput. 9(5), 1988, pp. 862-874, with the symmetric pruning of
+# S. C. Eisenstat and J. W. H. Liu, "Exploiting structural symmetry in a sparse partial
+# pivoting code", SIAM J. Sci. Comput. 14(1), 1993, pp. 253-257, applied to the diagonal
+# blocks of the block triangular form that `btfperm` finds.
+#
+# Names: `_sptrisolve` is the triangular solve with a sparse right-hand side; `_gplu!` factors
+# the diagonal blocks a column at a time into a `GPState`, `_sparselu` orders and factors a
+# matrix into a `SparseLU`, and `_generic_lu` factors one into LinearAlgebra's `LU` for `lu`;
+# `_lusolve!` solves with a `SparseLU` in place for a dense right-hand side and `_lusolve`
+# into a new sparse solution for a sparse one.
+#
+# Sections, in order:
+# - Triangular solve with a sparse right-hand side
+# - LU factorization
+# - LU factorization with partial pivoting in the natural column order
+# - Fill-reducing ordering of the diagonal blocks
+# - Solves with the factorization
+
+# Sort the row indices of every column of `A` in place. Insertion sort costs the square of
+# the length of each column that is out of order; transposing twice costs O(nnz + m + n)
+# and a copy of the matrix. Sort in place when the columns out of order are short, as are
+# those of the many small blocks of a reducible matrix.
+function _sortrows!(A::SparseMatrixCSC)
+    rv = rowvals(A)
+    nz = nonzeros(A)
+    work = 0
+    @inbounds for j in axes(A, 2)
+        r = nzrange(A, j)
+        for k in first(r):(last(r) - 1)
+            if rv[k] > rv[k + 1]
+                work += length(r)^2
+                break
+            end
+        end
+        work > 4 * (nnz(A) + size(A, 1) + size(A, 2)) && return _transposesort!(A)
+    end
+    work == 0 && return A
+    @inbounds for j in axes(A, 2)
+        r = nzrange(A, j)
+        for t in (first(r) + 1):last(r)
+            i = rv[t]
+            v = nz[t]
+            u = t - 1
+            while u >= first(r) && rv[u] > i
+                rv[u + 1] = rv[u]
+                nz[u + 1] = nz[u]
+                u -= 1
+            end
+            rv[u + 1] = i
+            nz[u + 1] = v
+        end
+    end
+    return A
+end
+function _transposesort!(A::SparseMatrixCSC{Tv,Ti}) where {Tv,Ti}
+    X = SparseMatrixCSC{Tv,Ti}(size(A, 2), size(A, 1), ones(Ti, size(A, 1) + 1), Ti[], Tv[])
+    halfperm!(X, A, axes(A, 2))
+    halfperm!(A, X, axes(X, 2))
+    return A
+end
+
+## Triangular solve with a sparse right-hand side
+
+# X = T \ B for the lower or upper triangle T of the square `A`, with a unit diagonal
+# when `unit`; entries of `A` outside that triangle are ignored. A column of X can be
+# nonzero only at the vertices reachable from those of the column of B in the graph of T, found
+# by depth-first search; reverse postorder is a topological order, so the columns of T
+# are applied in that order, to a dense vector touched at those positions only (Gilbert
+# and Peierls, Lemma 1). After a pass over the columns that locates the diagonal, each
+# column of B costs its arithmetic plus the sort of its pattern.
+function _sptrisolve(A::SparseMatrixCSCOrView, lower::Bool, unit::Bool,
+                     B::SparseMatrixCSCOrView, ::Type{T}, ::Type{Ti}) where {T,Ti}
+    require_one_based_indexing(A, B)
+    n = checksquare(A)
+    size(B, 1) == n ||
+        throw(DimensionMismatch(lazy"the matrix has $n rows, but the right-hand side has $(size(B, 1))"))
+    # When every diagonal entry is stored at the edge of its column, first in a lower
+    # triangle and last in an upper one, the strict triangle of column j is found from the
+    # column pointers alone, Ap[j]+1:Ap[j+1]-1 or Ap[j]:Ap[j+1]-2. This takes one pass in
+    # order over the pointers instead of a search per column and two work vectors.
+    if !unit && A isa AbstractSparseMatrixCSC && _diagonalatedge(A, lower)
+        Ap = getcolptr(A)
+        return lower ? _sptrisolve(A, Ap, 1, Ap, 1, -1, lower, unit, B, T, Ti) :
+                       _sptrisolve(A, Ap, 0, Ap, 1, -2, lower, unit, B, T, Ti)
+    end
+    Ai = rowvals(A)
+    Ax = nonzeros(A)
+    # the strict triangle of column j is Ai[from[j]:to[j]]; a stored diagonal is next to
+    # it, before a lower triangle and after an upper one
+    from = Vector{Int}(undef, n)
+    to = Vector{Int}(undef, n)
+    @inbounds for j in 1:n
+        r = nzrange(A, j)
+        d = searchsortedfirst(Ai, j, first(r), last(r), Forward)
+        stored = d <= last(r) && Ai[d] == j
+        if !unit && (!stored || _iszero(Ax[d]))
+            throw(LinearAlgebra.SingularException(j))
+        end
+        if lower
+            from[j] = stored ? d + 1 : d
+            to[j] = last(r)
+        else
+            from[j] = first(r)
+            to[j] = d - 1
+        end
+    end
+    return _sptrisolve(A, from, 0, to, 0, 0, lower, unit, B, T, Ti)
+end
+
+# whether the diagonal of every column is stored first (`lower`) or last in it; throws
+# for a zero diagonal entry at the edge, as the search would
+function _diagonalatedge(A::AbstractSparseMatrixCSC, lower::Bool)
+    Ap = getcolptr(A)
+    Ai = rowvals(A)
+    Ax = nonzeros(A)
+    @inbounds for j in 1:size(A, 2)
+        lo = Int(Ap[j])
+        hi = Int(Ap[j + 1]) - 1
+        lo <= hi || return false
+        d = lower ? lo : hi
+        Ai[d] == j || return false
+        _iszero(Ax[d]) && throw(LinearAlgebra.SingularException(j))
+    end
+    return true
+end
+
+# The solve once the strict triangle of column j is known to be
+# Ai[F[j] + fo : Tp[j + ts] + tof].
+function _sptrisolve(A::SparseMatrixCSCOrView, F::Vector, fo::Int, Tp::Vector, ts::Int, tof::Int,
+                     lower::Bool, unit::Bool, B::SparseMatrixCSCOrView, ::Type{T}, ::Type{Ti}) where {T,Ti}
+    n = size(A, 2)
+    Ai = rowvals(A)
+    Ax = nonzeros(A)
+    Bi = rowvals(B)
+    Bx = nonzeros(B)
+    k = size(B, 2)
+    x = zeros(T, n)
+    mark = zeros(Int, n)
+    # the search stack grows up from the start of `order` and the reverse postorder down
+    # from its end; a vertex is in at most one of them, so they never meet
+    order = Vector{Int}(undef, n)
+    pos = Vector{Int}(undef, n)
+    Xp = Vector{Ti}(undef, k + 1)
+    Xi = Ti[]
+    Xx = T[]
+    @inbounds for c in 1:k
+        Xp[c] = _solutionptr(Ti, length(Xi))
+        top = n + 1
+        for idx in nzrange(B, c)
+            i = Int(Bi[idx])
+            x[i] = Bx[idx]
+            mark[i] == c && continue
+            mark[i] = c
+            head = 1
+            order[1] = i
+            pos[1] = Int(F[i]) + fo
+            while head > 0
+                j = order[head]
+                p = pos[head]
+                stop = Int(Tp[j + ts]) + tof
+                descended = false
+                while p <= stop
+                    r = Int(Ai[p])
+                    p += 1
+                    if mark[r] != c
+                        mark[r] = c
+                        pos[head] = p
+                        head += 1
+                        order[head] = r
+                        pos[head] = Int(F[r]) + fo
+                        descended = true
+                        break
+                    end
+                end
+                if !descended
+                    head -= 1
+                    top -= 1
+                    order[top] = j
+                end
+            end
+        end
+        for t in top:n
+            j = order[t]
+            jfrom = Int(F[j]) + fo
+            jto = Int(Tp[j + ts]) + tof
+            xj = unit ? x[j] : Ax[lower ? jfrom - 1 : jto + 1] \ x[j]
+            x[j] = xj
+            for p in jfrom:jto
+                x[Ai[p]] -= Ax[p] * xj
+            end
+        end
+        reach = view(order, top:n)
+        sort!(reach)
+        # exact zeros are dropped, as on every other route of `\`
+        for j in reach
+            xj = x[j]
+            if !_iszero(xj)
+                push!(Xi, j)
+                push!(Xx, xj)
+            end
+            x[j] = zero(T)
+        end
+    end
+    Xp[k + 1] = _solutionptr(Ti, length(Xi))
+    return SparseMatrixCSC{T,Ti}(n, k, Xp, Xi, Xx)
+end
+
+## LU factorization
+
+# The factors are indexed with the index type `Ti` of the matrix. A factorization whose
+# factors would hold more entries than `Ti` counts throws.
+@noinline _throw_factor_overflow(Ti) =
+    throw(ArgumentError(string("the LU factors have more stored entries than the index type ",
+        Ti, " of the matrix can count; convert the matrix to a wider index type, such as Int")))
+
+"""
+    SparseArrays.SparseLU{Tv,Ti} <: LinearAlgebra.Factorization{Tv}
+
+The LU factorization of a square sparse matrix that [`SparseArrays.sparselu`](@ref)
+computes. For `F = SparseArrays.sparselu(A)`,
+
+| Property | Description                                  |
+|:-------- |:-------------------------------------------- |
+| `F.L`    | unit lower triangular factor                 |
+| `F.U`    | upper triangular factor                      |
+| `F.p`    | row permutation                              |
+| `F.q`    | column permutation                           |
+
+satisfy `F.L * F.U ≈ A[F.p, F.q]`, where `A[F.p, F.q]` is block upper triangular and `F.L`
+is block diagonal.
+
+`F \\ B`, `F' \\ B` and `transpose(F) \\ B` solve with `A`, its adjoint and its transpose,
+and return a sparse solution when `B` is sparse. `ldiv!(F, B)` solves in place for a
+dense `B`.
+"""
+struct SparseLU{Tv,Ti<:Integer} <: Factorization{Tv}
+    # unit lower triangular and block diagonal, with the diagonal stored
+    lower::SparseMatrixCSC{Tv,Ti}
+    # block upper triangular: the U factors of the diagonal blocks, and above them the
+    # entries of A[p, q]
+    upper::SparseMatrixCSC{Tv,Ti}
+    p::Vector{Ti}
+    q::Vector{Ti}
+    pinv::Vector{Ti}
+    # block b is the rows and columns blockptr[b]:blockptr[b+1]-1, and blockof inverts that
+    blockptr::Vector{Ti}
+    blockof::Vector{Ti}
+    # the same boundaries with every run of 1×1 blocks merged into one triangular block,
+    # which a solve with a dense right-hand side sweeps in one pass
+    solveptr::Vector{Ti}
+    # the blocks that the solution in block b feeds are graphadj[graphptr[b]:graphptr[b+1]-1]
+    graphptr::Vector{Ti}
+    graphadj::Vector{Ti}
+end
+
+Base.size(F::SparseLU) = size(getfield(F, :lower))
+Base.size(F::SparseLU, d::Integer) = size(getfield(F, :lower), d)
+
+function Base.getproperty(F::SparseLU{Tv,Ti}, s::Symbol) where {Tv,Ti}
+    if s === :L
+        return getfield(F, :lower)
+    elseif s === :U
+        return _upperfactor(F)
+    end
+    return getfield(F, s)
+end
+Base.propertynames(F::SparseLU, private::Bool = false) =
+    private ? (:L, :U, fieldnames(SparseLU)...) : (:L, :U, :p, :q)
+
+function Base.show(io::IO, mime::MIME"text/plain", F::SparseLU)
+    summary(io, F)
+    nb = length(getfield(F, :blockptr)) - 1
+    print(io, " of a ", size(F, 1), "×", size(F, 2), " matrix with ", nb,
+          nb == 1 ? " diagonal block" : " diagonal blocks")
+    print(io, "\nL factor:\n")
+    show(io, mime, F.L)
+    print(io, "\nU factor:\n")
+    show(io, mime, F.U)
+end
+
+# U with its off-diagonal blocks factored: the stored blocks, solved with L
+function _upperfactor(F::SparseLU{Tv,Ti}) where {Tv,Ti}
+    upper = getfield(F, :upper)
+    blockptr = getfield(F, :blockptr)
+    blockof = getfield(F, :blockof)
+    n = size(upper, 2)
+    Ui = rowvals(upper)
+    Ux = nonzeros(upper)
+    # split each column at the first row of its block; both parts fit `Ti`, as `upper` does
+    Dp = Vector{Ti}(undef, n + 1)
+    Op = Vector{Ti}(undef, n + 1)
+    Di = Ti[]; Dx = Tv[]; Oi = Ti[]; Ox = Tv[]
+    @inbounds for j in 1:n
+        Dp[j] = length(Di) + 1
+        Op[j] = length(Oi) + 1
+        lo = blockptr[blockof[j]]
+        for k in nzrange(upper, j)
+            if Ui[k] < lo
+                push!(Oi, Ui[k]); push!(Ox, Ux[k])
+            else
+                push!(Di, Ui[k]); push!(Dx, Ux[k])
+            end
+        end
+    end
+    Dp[n + 1] = length(Di) + 1
+    Op[n + 1] = length(Oi) + 1
+    D = SparseMatrixCSC{Tv,Ti}(n, n, Dp, Di, Dx)
+    isempty(Oi) && return D
+    off = SparseMatrixCSC{Tv,Ti}(n, n, Op, Oi, Ox)
+    return D + _sptrisolve(getfield(F, :lower), true, true, off, Tv, Ti)
+end
+
+# The arrays of a factorization in progress of a matrix with `m` rows and `n` columns: the
+# columns of L and U built so far, the pivot position `pinv[i]` of each row (0 until it is
+# a pivot), the pruned end `lend` of each column of L, and the work arrays of a column.
+# The work arrays are `Int` whatever `Ti` is: in `Ti` they measured up to 2% slower for an
+# `Int32` matrix, and they are freed with the state.
+struct GPState{Tv,Ti}
+    Lp::Vector{Ti}
+    Li::Vector{Ti}
+    Lx::Vector{Tv}
+    Up::Vector{Ti}
+    Ui::Vector{Ti}
+    Ux::Vector{Tv}
+    pinv::Vector{Int}
+    lend::Vector{Int}
+    pruned::BitVector
+    mark::Vector{Int}
+    x::Vector{Tv}
+    order::Vector{Int}
+    nodes::Vector{Int}
+    pos::Vector{Int}
+    cand::Vector{Int}
+end
+# `lnz` and `unz` are the entries that L and U are expected to hold: their arrays grow
+# past them by doubling, each step a copy. Row indices and column pointers are of the index
+# type `Ti` of the matrix, which holds m and n; `_checkfactorsize` keeps the pointers in it.
+GPState{Tv,Ti}(m::Int, n::Int, nz::Int) where {Tv,Ti} = GPState{Tv,Ti}(m, n, nz + n, nz + n)
+function GPState{Tv,Ti}(m::Int, n::Int, lnz::Int, unz::Int) where {Tv,Ti}
+    Li = Ti[]; Lx = Tv[]; Ui = Ti[]; Ux = Tv[]
+    sizehint!(Li, lnz); sizehint!(Lx, lnz)
+    sizehint!(Ui, unz); sizehint!(Ux, unz)
+    return GPState{Tv,Ti}(Vector{Ti}(undef, n + 1), Li, Lx, Vector{Ti}(undef, n + 1), Ui, Ux,
+                       zeros(Int, m), zeros(Int, n), falses(n), zeros(Int, m), zeros(Tv, m),
+                       Vector{Int}(undef, m), Vector{Int}(undef, m), Vector{Int}(undef, m),
+                       Vector{Int}(undef, m))
+end
+
+# Factor the diagonal blocks `first` and later of the block upper triangular `B`, whose
+# blocks are the rows and columns bp[b]:bp[b+1]-1, into `S`. Each block is factored a
+# column at a time (Gilbert and Peierls): the pattern of column j of L and U is what a
+# depth-first search of the graph of the earlier columns of L reaches from the entries
+# of B[:, j], and solving in the reverse postorder of that search costs O(flops). Rows
+# keep the numbering of B until `_gpfinish!`. Entries are never dropped on cancellation,
+# which pruning relies on.
+#
+# Pruning (Eisenstat and Liu): once column k of L has a row t that became the pivot of a
+# column j with u_kj stored, every later row of column k is also in column j of L, so
+# the search reaches it through t. Column k is then reordered to have its pivotal rows
+# first, and the search scans only those, up to lend[k]. A column is pruned once.
+#
+# Returns 0 when every block is factored. When the factors of a block b outgrow
+# `limit[b]` (0 for no limit), the block is taken out of `S` again and b is returned: the
+# caller reorders it and calls again with `first = b`.
+#
+# A column with no nonzero candidate for its pivot throws a `SingularException` when
+# `check`. Otherwise it pivots on its largest candidate, or on the first row without a
+# pivot when the column reaches none, stores that pivot even if it is zero in U, and
+# leaves its column of L unscaled, as LAPACK does; a column past the last row of a wide
+# matrix has no pivot. Rectangular matrices are factored as one block (`bp = [1, n + 1]`).
+#
+# Column j of B = A[p, q] is read from column q[j] of A, its rows renumbered by `rowpos`
+# (the inverse of p) and sorted into `crow` and `cval`, so that B is never formed.
+function _gplu!(S::GPState{Tv,Ti}, A::AbstractSparseMatrixCSC, rowpos::Vector{Int}, bp::Vector{Int},
+                first::Int, limit::Vector{Int}, btol::Vector{Float64}, prune::Bool, q::Vector{Int},
+                crow::Vector{Int}, cval::Vector, perm::Vector{Int}, check::Bool) where {Tv,Ti}
+    m = size(A, 1)
+    Ai = rowvals(A)
+    Ax = nonzeros(A)
+    Lp = S.Lp; Li = S.Li; Lx = S.Lx; Up = S.Up; Ui = S.Ui; Ux = S.Ux
+    pinv = S.pinv; lend = S.lend; pruned = S.pruned; mark = S.mark; x = S.x
+    order = S.order; nodes = S.nodes; pos = S.pos; cand = S.cand
+    square = m == size(A, 2)
+    @inbounds for b in first:(length(bp) - 1)
+        lo = bp[b]
+        hi = bp[b + 1] - 1
+        tol = btol[b]
+        if square && lo == hi
+            # a block of one column: its entry in the block is the pivot, and the entries
+            # above it go to U as they are, so the column needs no search and no sort
+            j = lo
+            _checkfactorsize(Ti, Li, Ui)
+            Lp[j] = length(Li) + 1
+            Up[j] = length(Ui) + 1
+            pivot = zero(Tv)
+            for idx in nzrange(A, Int(q[j]))
+                i = rowpos[Ai[idx]]
+                if i < lo
+                    push!(Ui, pinv[i]); push!(Ux, Ax[idx])
+                else
+                    pivot = convert(Tv, Ax[idx])
+                end
+            end
+            check && _iszero(pivot) && throw(LinearAlgebra.SingularException(q[j]))
+            pinv[j] = j
+            push!(Ui, j); push!(Ux, pivot)
+            push!(Li, j); push!(Lx, one(Tv))
+            lend[j] = length(Li)
+            continue
+        end
+        nupper = 0      # entries of U in the block so far
+        free = lo       # the rows of the block before it have pivots
+        for j in lo:hi
+            if limit[b] > 0 && j > lo && length(Li) - Lp[lo] + 1 + nupper > limit[b]
+                resize!(Li, Lp[lo] - 1); resize!(Lx, Lp[lo] - 1)
+                resize!(Ui, Up[lo] - 1); resize!(Ux, Up[lo] - 1)
+                for i in lo:hi
+                    pinv[i] = 0
+                    mark[i] = 0
+                    lend[i] = 0
+                    pruned[i] = false
+                end
+                return b
+            end
+            _checkfactorsize(Ti, Li, Ui)
+            Lp[j] = length(Li) + 1
+            Up[j] = length(Ui) + 1
+            top = m + 1
+            ncand = 0
+            cnt = _permutedcolumn!(crow, cval, perm, A, Ai, Ax, rowpos, Int(q[j]))
+            for t in 1:cnt
+                i = crow[t]
+                if i < lo
+                    push!(Ui, pinv[i]); push!(Ux, cval[t])
+                    continue
+                end
+                x[i] = cval[t]
+                mark[i] == j && continue
+                mark[i] = j
+                if pinv[i] == 0
+                    ncand += 1
+                    cand[ncand] = i
+                    continue
+                end
+                head = 1
+                nodes[1] = i
+                pos[1] = Lp[pinv[i]] + 1
+                while head > 0
+                    stop = lend[pinv[nodes[head]]]
+                    p = pos[head]
+                    descended = false
+                    while p <= stop
+                        r = Li[p]
+                        p += 1
+                        mark[r] == j && continue
+                        mark[r] = j
+                        if pinv[r] == 0
+                            ncand += 1
+                            cand[ncand] = r
+                        else
+                            pos[head] = p
+                            head += 1
+                            nodes[head] = r
+                            pos[head] = Lp[pinv[r]] + 1
+                            descended = true
+                            break
+                        end
+                    end
+                    if !descended
+                        top -= 1
+                        order[top] = nodes[head]
+                        head -= 1
+                    end
+                end
+            end
+            ublock = length(Ui) + 1
+            for t in top:m
+                i = order[t]
+                k = pinv[i]
+                ukj = x[i]
+                x[i] = zero(Tv)
+                push!(Ui, k); push!(Ux, ukj)
+                _iszero(ukj) && continue
+                for p in (Lp[k] + 1):(Lp[k + 1] - 1)
+                    x[Li[p]] -= Lx[p] * ukj
+                end
+            end
+            if j > m
+                nupper += length(Ui) - ublock + 1
+                continue
+            end
+            # the pivot: the diagonal if it is within `tol` of the largest candidate
+            if ncand == 0
+                check && throw(LinearAlgebra.SingularException(q[j]))
+                while pinv[free] != 0
+                    free += 1
+                end
+                piv = free
+                pivot = zero(Tv)
+            else
+                # the largest candidate, and of equal ones the first row, whatever order the
+                # search found them in
+                piv = cand[1]
+                amax = abs(x[piv])
+                for t in 2:ncand
+                    i = cand[t]
+                    a = abs(x[i])
+                    if a > amax || (i < piv && a == amax)
+                        amax = a
+                        piv = i
+                    end
+                end
+                if _iszero(amax)
+                    check && throw(LinearAlgebra.SingularException(q[j]))
+                elseif piv != j && pinv[j] == 0 && mark[j] == j
+                    _acceptable(abs(x[j]), amax, tol) && (piv = j)
+                end
+                pivot = x[piv]
+            end
+            singular = _iszero(pivot)
+            pinv[piv] = j
+            push!(Ui, j); push!(Ux, pivot)
+            push!(Li, piv); push!(Lx, one(Tv))
+            for t in 1:ncand
+                i = cand[t]
+                if i != piv
+                    push!(Li, i); push!(Lx, singular ? x[i] : x[i] / pivot)
+                end
+                x[i] = zero(Tv)
+            end
+            lend[j] = length(Li)
+            nupper += length(Ui) - ublock + 1
+            prune || continue
+            for t in ublock:(length(Ui) - 1)
+                k = Ui[t]
+                pruned[k] && continue
+                head = Lp[k] + 1
+                tail = lend[k]
+                symmetric = false
+                for p in head:tail
+                    if Li[p] == piv
+                        symmetric = true
+                        break
+                    end
+                end
+                symmetric || continue
+                while head <= tail
+                    if pinv[Li[head]] != 0
+                        head += 1
+                    else
+                        Li[head], Li[tail] = Li[tail], Li[head]
+                        Lx[head], Lx[tail] = Lx[tail], Lx[head]
+                        tail -= 1
+                    end
+                end
+                lend[k] = tail
+                pruned[k] = true
+            end
+        end
+    end
+    return 0
+end
+
+# column c of A with its rows renumbered by `rowpos`, sorted, in crow[1:cnt] and cval[1:cnt]
+@inline function _permutedcolumn!(crow::Vector{Int}, cval::Vector, perm::Vector{Int},
+                                  A::AbstractSparseMatrixCSC, Ai, Ax, rowpos::Vector{Int}, c::Int)
+    cnt = 0
+    @inbounds for idx in nzrange(A, c)
+        cnt += 1
+        crow[cnt] = rowpos[Ai[idx]]
+        cval[cnt] = Ax[idx]
+    end
+    @inbounds if cnt <= 16
+        for t in 2:cnt
+            r = crow[t]
+            v = cval[t]
+            u = t - 1
+            while u >= 1 && crow[u] > r
+                crow[u + 1] = crow[u]
+                cval[u + 1] = cval[u]
+                u -= 1
+            end
+            crow[u + 1] = r
+            cval[u + 1] = v
+        end
+    else
+        # the rows are distinct, so an unstable sort is fine, and QuickSort needs no scratch
+        pv = view(perm, 1:cnt)
+        sortperm!(pv, view(crow, 1:cnt); alg = Base.Sort.QuickSort)
+        # crow and cval hold twice the longest column: permute through their second halves
+        for t in 1:cnt
+            crow[cnt + t] = crow[pv[t]]
+            cval[cnt + t] = cval[pv[t]]
+        end
+        copyto!(crow, 1, crow, cnt + 1, cnt)
+        copyto!(cval, 1, cval, cnt + 1, cnt)
+    end
+    return cnt
+end
+
+# whether the columns of L and U so far, and the next, can still start at an index of type Ti
+@inline _checkfactorsize(::Type{Ti}, Li::Vector, Ui::Vector) where {Ti} =
+    max(length(Li), length(Ui)) < typemax(Ti) || _throw_factor_overflow(Ti)
+
+# Close the columns of the finished factorization, number the rows of L by pivot position
+# and sort the columns: the m×n matrices L (unit diagonal stored) and U with the entries of
+# B above its diagonal blocks, and pinv. The rows of a tall matrix that have no pivot
+# follow the others, in increasing order. L has a column for each column of B, empty past
+# the last row of a wide B.
+function _gpfinish!(S::GPState{Tv,Ti}) where {Tv,Ti}
+    m = length(S.pinv)
+    n = length(S.Up) - 1
+    Lp = S.Lp; Li = S.Li; Up = S.Up; Ui = S.Ui; pinv = S.pinv
+    _checkfactorsize(Ti, Li, Ui)
+    Lp[n + 1] = length(Li) + 1
+    Up[n + 1] = length(Ui) + 1
+    k = min(m, n)
+    @inbounds for i in 1:m
+        if pinv[i] == 0
+            k += 1
+            pinv[i] = k
+        end
+    end
+    @inbounds for p in eachindex(Li)
+        Li[p] = pinv[Li[p]]
+    end
+    # the factors keep no more room than their entries need: the arrays grew by doubling or
+    # from AMD's prediction, which can be well above the fill of an unsymmetric pattern, and
+    # `sizehint!` copies an array only when much of its room is unused
+    for v in (Li, S.Lx, Ui, S.Ux)
+        sizehint!(v, length(v); shrink = true)
+    end
+    L = _sortrows!(SparseMatrixCSC{Tv,Ti}(m, n, Lp, Li, S.Lx))
+    U = _sortrows!(SparseMatrixCSC{Tv,Ti}(m, n, Up, Ui, S.Ux))
+    return L, U, pinv
+end
+
+# the work arrays of `_permutedcolumn!` for the columns of `A`
+function _columnbuffers(A::AbstractSparseMatrixCSC{Tv}) where {Tv}
+    maxcol = 0
+    @inbounds for j in axes(A, 2)
+        maxcol = max(maxcol, length(nzrange(A, j)))
+    end
+    return Vector{Int}(undef, 2maxcol), Vector{Tv}(undef, 2maxcol), Vector{Int}(undef, maxcol)
+end
+
+## LU factorization with partial pivoting in the natural column order
+
+# The LU factorization with partial pivoting of a sparse matrix that no solver takes, in its
+# eltype's own arithmetic, for `lu`: `A` factored as one block in its natural column order
+# with `tol = 1`. The columns are not reordered to reduce fill-in, so that the factors fit the
+# `LU` of LinearAlgebra, laid out as LAPACK's are, with the same pivot and `info` types as its
+# generic `lu`, in the eltype `T`. `check` and `allowsingular` are those of LinearAlgebra's
+# `lu`.
+function _generic_lu(A::AbstractSparseMatrixCSC{<:Any,Ti}, ::Type{T}; check::Bool = true,
+                     allowsingular::Bool = false) where {Ti,T}
+    m, n = size(A)
+    mn = min(m, n)
+    S = GPState{T,Ti}(m, n, nnz(A))
+    crow, cval, perm = _columnbuffers(A)
+    _gplu!(S, A, collect(1:m), [1, n + 1], 1, [0], [1.0], true, collect(1:n), crow, cval, perm,
+          check && !allowsingular)
+    L, U, pinv = _gpfinish!(S)
+    Li = rowvals(L); Lx = nonzeros(L); Ui = rowvals(U); Ux = nonzeros(U)
+    # the first zero pivot; the diagonal entry is the last of its column of U
+    info = 0
+    @inbounds for k in 1:mn
+        if _iszero(Ux[last(nzrange(U, k))])
+            info = k
+            break
+        end
+    end
+    # `ipiv` gives the pivot rows as the row swaps that LAPACK records, and those swaps place
+    # the rows that a tall `A` leaves without a pivot
+    prow = Vector{Int}(undef, m)
+    @inbounds for i in 1:m
+        prow[pinv[i]] = i
+    end
+    rowperm, pos = collect(1:m), collect(1:m)
+    ipiv = Vector{LinearAlgebra.BlasInt}(undef, mn)
+    @inbounds for k in 1:mn
+        r = prow[k]
+        j = pos[r]
+        ipiv[k] = j
+        s = rowperm[k]
+        rowperm[k], rowperm[j] = r, s
+        pos[r], pos[s] = k, j
+    end
+    # U and the strict lower triangle of L, whose diagonal is the first entry of a column
+    nU = length(Ui)
+    nz = nU + length(Li) - mn
+    nz < typemax(Ti) || _throw_factor_overflow(Ti)
+    rows = Vector{Ti}(undef, nz)
+    cols = Vector{Ti}(undef, nz)
+    vals = Vector{T}(undef, nz)
+    @inbounds for k in 1:n, p in nzrange(U, k)
+        rows[p], cols[p], vals[p] = Ui[p], k, Ux[p]
+    end
+    t = nU
+    @inbounds for k in 1:mn, p in (first(nzrange(L, k)) + 1):last(nzrange(L, k))
+        t += 1
+        r = Int(Li[p])
+        rows[t], cols[t], vals[t] = r <= mn ? r : pos[prow[r]], k, Lx[p]
+    end
+    factors = sparse(rows, cols, vals, m, n)
+    return LU{T,typeof(factors),typeof(ipiv)}(factors, ipiv, convert(LinearAlgebra.BlasInt, info))
+end
+
+## Fill-reducing ordering of the diagonal blocks
+
+# AMD and COLAMD are the BSD-licensed ordering libraries of SuiteSparse, which every
+# build of Julia ships, with or without the GPL solvers.
+using .LibSuiteSparse: amd_order, amd_l_order, colamd, colamd_l, colamd_recommended,
+    colamd_l_recommended, COLAMD_STATS, AMD_INFO, AMD_LNZ
+
+# a block smaller than this is factored in its natural order: it cannot fill in much
+const _ORDERING_MIN_BLOCK = 16
+# `:auto` orders a block with AMD when at least this fraction of its columns have a
+# diagonal entry that the pivot test accepts, or at least this fraction of the entries off
+# its diagonal have a transpose, and with COLAMD otherwise. A nearly symmetric pattern, as
+# of a circuit, suits AMD even when its diagonal is weak.
+const _ORDERING_DIAGONAL = 0.85
+const _ORDERING_SYMMETRY = 0.6
+
+# `:auto` gives up on the AMD ordering of a block, and orders it with COLAMD instead, once
+# its factors hold this many times the entries that AMD predicted
+const _AMD_FILL_LIMIT = 1.5
+
+# The default pivot tolerance of a block. AMD orders a block for pivots on its diagonal, so a
+# block it orders keeps a diagonal pivot down to a small fraction of the largest candidate,
+# which keeps the fill near the prediction; any other block takes the diagonal only when it
+# is close to the largest.
+const _TOL_AMD = 0.001
+const _TOL_OTHER = 0.1
+# the tolerance of the test, for `:auto`, of how many diagonal entries are strong
+_diagtesttol(tolamd::Float64, tolother::Float64) = tolother
+
+# whether an entry of magnitude `a` may be the pivot of a column whose largest is `amax`. A
+# magnitude that is not a real number need not take a product with the tolerance, so it is
+# only compared, which is partial pivoting, as LinearAlgebra's `lu` does.
+@inline _acceptable(a, amax, tol::Float64) = !_iszero(a) && (tol == 1 ? a >= amax : a >= _threshold(tol, amax))
+_threshold(tol::Float64, amax::Real) = tol * amax
+_threshold(tol::Float64, amax) = amax
+
+# The entry points for the index type that matches `Int`. COLAMD takes the row indices
+# in a work array of the size it recommends and the column pointers, both zero-based, and
+# returns the column order in place of the pointers; a null pointer selects its default
+# knobs, and AMD's default control. AMD reports the fill it predicts in `info`.
+@static if Int === Int64
+    _colamd_recommended(nz::Int, n::Int) = colamd_l_recommended(nz, n, n)
+    _colamd!(n::Int, work::Vector{Int}, ptr::Vector{Int}, stats::Vector{Int}) =
+        colamd_l(n, n, length(work), work, ptr, C_NULL, stats)
+    _amd!(n::Int, ptr::Vector{Int}, ind::Vector{Int}, perm::Vector{Int}, info::Vector{Float64}) =
+        amd_l_order(n, ptr, ind, perm, C_NULL, info)
+else
+    _colamd_recommended(nz::Int, n::Int) = colamd_recommended(nz, n, n)
+    _colamd!(n::Int, work::Vector{Int}, ptr::Vector{Int}, stats::Vector{Int}) =
+        colamd(n, n, length(work), work, ptr, C_NULL, stats)
+    _amd!(n::Int, ptr::Vector{Int}, ind::Vector{Int}, perm::Vector{Int}, info::Vector{Float64}) =
+        amd_order(n, ptr, ind, perm, C_NULL, info)
+end
+
+# Reorder the columns of every large diagonal block of A[p, q], whose blocks are
+# bp[b]:bp[b+1]-1, to reduce the fill of its factorization: with COLAMD, which orders
+# the columns for any row pivoting, or with AMD on the pattern of the block plus its
+# transpose, which suits pivots that stay on the diagonal; `:auto` takes AMD for a block
+# where most of the diagonal entries pass the pivot test with tolerance `tol` before any
+# elimination, or whose pattern is nearly symmetric. The rows are moved with their columns,
+# which keeps the matched diagonal.
+# A block whose ordering fails keeps its natural order. Only `blocks` are reordered. A
+# function `ordering` is called on each block of more than one column, as a sparse matrix,
+# and returns the order of its columns.
+#
+# AMD predicts the fill of a factorization whose pivots stay on the diagonal. For a block
+# that `:auto` gives to AMD, `limit` receives the number of entries of its factors past
+# which that prediction has failed, and the block is to be ordered again, with COLAMD.
+function _orderblocks!(limit::Vector{Int}, p::Vector{Int}, q::Vector{Int}, rowpos::Vector{Int},
+                       btol::Vector{Float64}, A::AbstractSparseMatrixCSC, bp::Vector{Int},
+                       ordering::O, tolamd::Float64, tolother::Float64,
+                       blocks::AbstractUnitRange{Int} = 1:(length(bp) - 1)) where {O}
+    testtol = _diagtesttol(tolamd, tolother)
+    predicted = 0
+    rv = rowvals(A)
+    nz = nonzeros(A)
+    ptr = Int[]
+    ind = Int[]
+    perm = Int[]
+    tptr = Int[]
+    tind = Int[]
+    stats = Vector{Int}(undef, COLAMD_STATS)
+    info = Vector{Float64}(undef, AMD_INFO)
+    @inbounds for b in blocks
+        lo = bp[b]
+        hi = bp[b + 1] - 1
+        nblk = hi - lo + 1
+        limit[b] = 0
+        btol[b] = tolother
+        if !(ordering isa Symbol)
+            nblk > 1 || continue
+            _userorder!(perm, ordering, A, p, q, lo, hi)
+            _permuteblock!(p, q, rowpos, perm, ptr, lo, hi)
+            continue
+        end
+        nblk >= _ORDERING_MIN_BLOCK || continue
+        # the pattern of the block, zero-based, and its columns with a strong diagonal
+        resize!(ptr, nblk + 1)
+        empty!(ind)
+        sizehint!(ind, sum(c -> length(nzrange(A, q[c])), lo:hi))
+        strong = 0
+        for c in lo:hi
+            ptr[c - lo + 1] = length(ind)
+            r = nzrange(A, q[c])
+            isempty(r) && continue
+            amax = adiag = abs(zero(eltype(nz)))
+            for k in r
+                t = rowpos[rv[k]]
+                t >= lo || continue
+                push!(ind, t - lo)
+                a = abs(nz[k])
+                a > amax && (amax = a)
+                t == c && (adiag = a)
+            end
+            strong += _acceptable(adiag, amax, testtol)
+        end
+        ptr[nblk + 1] = length(ind)
+        useamd = ordering === :amd || (ordering === :auto &&
+            (strong >= _ORDERING_DIAGONAL * nblk ||
+             _patternsymmetry(ptr, ind, nblk, tptr, tind, perm) >= _ORDERING_SYMMETRY))
+        if !useamd
+            len = Int(_colamd_recommended(length(ind), nblk))
+            len == 0 && continue
+            resize!(ind, len)
+            _colamd!(nblk, ind, ptr, stats) == 1 || continue
+            copyto!(resize!(perm, nblk), 1, ptr, 1, nblk)
+        else
+            resize!(perm, nblk)
+            0 <= _amd!(nblk, ptr, ind, perm, info) <= 1 || continue
+            btol[b] = tolamd
+            # L and U each hold the predicted entries below the diagonal, and a diagonal
+            lnz = info[AMD_LNZ + 1] + nblk
+            predicted += Int(min(lnz, typemax(Int) / 4))
+            if ordering === :auto
+                limit[b] = ceil(Int, min(_AMD_FILL_LIMIT * 2lnz, typemax(Int) / 2))
+            end
+        end
+        _permuteblock!(p, q, rowpos, perm, ptr, lo, hi)
+    end
+    # the entries AMD predicts in each of L and U of the blocks it ordered
+    return predicted
+end
+
+# The fraction of the entries off the diagonal of a block whose transpose is also an entry,
+# from its zero-based pattern `ptr`, `ind`, in O(nnz). `tptr`, `tind` and `mark` are work space.
+function _patternsymmetry(ptr::Vector{Int}, ind::Vector{Int}, n::Int, tptr::Vector{Int},
+                          tind::Vector{Int}, mark::Vector{Int})
+    nz = ptr[n + 1]
+    # the pattern by rows: tind[tptr[i]+1:tptr[i+1]] holds the columns of row i, zero-based
+    fill!(resize!(tptr, n + 1), 0)
+    @inbounds for k in 1:nz
+        tptr[ind[k] + 2] += 1
+    end
+    @inbounds for i in 1:n
+        tptr[i + 1] += tptr[i]
+    end
+    resize!(tind, nz)
+    @inbounds for j in 0:(n - 1), k in (ptr[j + 1] + 1):ptr[j + 2]
+        i = ind[k]
+        tptr[i + 1] += 1
+        tind[tptr[i + 1]] = j
+    end
+    # tptr[i+1] is now the end of row i; row i starts where row i-1 ends
+    fill!(resize!(mark, n), -1)
+    off = 0
+    matched = 0
+    @inbounds for j in 0:(n - 1)
+        for k in (ptr[j + 1] + 1):ptr[j + 2]
+            mark[ind[k] + 1] = j
+            off += ind[k] != j
+        end
+        # an entry (j, c) of row j, off the diagonal, has its transpose (c, j) in column j
+        for k in (j == 0 ? 1 : tptr[j] + 1):tptr[j + 1]
+            c = tind[k]
+            matched += c != j && mark[c + 1] == j
+        end
+    end
+    return off == 0 ? 1.0 : matched / off
+end
+
+# the number of entries of A[p, q] above its diagonal blocks, which go to U as they are
+function _aboveblocks(A::AbstractSparseMatrixCSC, q::Vector{Int}, rowpos::Vector{Int}, bp::Vector{Int})
+    rv = rowvals(A)
+    above = 0
+    @inbounds for b in 1:(length(bp) - 1), c in bp[b]:(bp[b + 1] - 1), k in nzrange(A, q[c])
+        above += rowpos[rv[k]] < bp[b]
+    end
+    return above
+end
+
+# Reorder the columns lo:hi of A[p, q] by the zero-based `perm`, moving each row with its
+# column. `ptr` is work space.
+function _permuteblock!(p::Vector{Int}, q::Vector{Int}, rowpos::Vector{Int}, perm::Vector{Int},
+                        ptr::Vector{Int}, lo::Int, hi::Int)
+    nblk = hi - lo + 1
+    resize!(ptr, max(length(ptr), nblk))
+    @inbounds for t in 1:nblk
+        ptr[t] = q[lo + perm[t]]
+        perm[t] = p[lo + perm[t]]
+    end
+    copyto!(q, lo, ptr, 1, nblk)
+    copyto!(p, lo, perm, 1, nblk)
+    @inbounds for t in lo:hi
+        rowpos[p[t]] = t
+    end
+    return nothing
+end
+
+# the order that a function `ordering` gives the columns of the block lo:hi of A[p, q], into
+# `perm`, zero-based
+function _userorder!(perm::Vector{Int}, ordering::F, A::AbstractSparseMatrixCSC, p::Vector{Int},
+                     q::Vector{Int}, lo::Int, hi::Int) where {F}
+    nblk = hi - lo + 1
+    order = ordering(A[p[lo:hi], q[lo:hi]])
+    order isa AbstractVector{<:Integer} && length(order) == nblk && isperm(order) ||
+        throw(ArgumentError(lazy"the ordering function must return a permutation of 1:$nblk for a block of $nblk columns"))
+    resize!(perm, nblk)
+    @inbounds for t in 1:nblk
+        perm[t] = Int(order[t]) - 1
+    end
+    return nothing
+end
+
+# Peel the rows of the square `A` from the end. A row with a single entry left is the last
+# row of what remains, with the column of that entry the last column; removing that column
+# may leave other rows with a single entry. Returns `p`, `q` and `k`: A[p, q] is block upper
+# triangular, with the core A[p[1:k], q[1:k]] first, its rows and columns in increasing
+# order, and blocks of one after it. `k == 0` exactly when `A` is a permuted upper
+# triangular matrix with a zero-free diagonal. The column of the entry left in row i is the
+# xor of the columns left in it, so only the column pattern is read: O(nnz + n).
+function _peelrows(A::AbstractSparseMatrixCSC)
+    n = size(A, 2)
+    rv = rowvals(A)
+    count = zeros(Int, n)
+    acc = zeros(Int, n)
+    @inbounds for j in 1:n, t in nzrange(A, j)
+        i = rv[t]
+        count[i] += 1
+        acc[i] ⊻= j
+    end
+    queue = Int[]
+    @inbounds for i in 1:n
+        count[i] == 1 && push!(queue, i)
+    end
+    isempty(queue) && return collect(1:n), collect(1:n), n
+    p = Vector{Int}(undef, n)
+    q = Vector{Int}(undef, n)
+    peeled = falses(n)    # the columns peeled
+    k = n
+    head = 1
+    @inbounds while head <= length(queue)
+        i = queue[head]
+        head += 1
+        count[i] == 1 || continue
+        j = acc[i]
+        peeled[j] = true
+        p[k] = i
+        q[k] = j
+        k -= 1
+        for t in nzrange(A, j)
+            r = rv[t]
+            count[r] -= 1
+            acc[r] ⊻= j
+            count[r] == 1 && push!(queue, r)
+        end
+        count[i] = -1   # peeled, where a row left has a count of 0 or more
+    end
+    k == 0 && return p, q, 0
+    # the core, in increasing order
+    s = t = 0
+    @inbounds for i in 1:n
+        count[i] == -1 || (p[s += 1] = i)
+        peeled[i] || (q[t += 1] = i)
+    end
+    return p, q, k
+end
+
+# Row and column permutations that make `A` upper triangular with a zero-free diagonal, or
+# `nothing` when there are none.
+function _triangularorder(A::AbstractSparseMatrixCSC)
+    p, q, k = _peelrows(A)
+    return k == 0 ? (p, q) : nothing
+end
+
+"""
+    SparseArrays.sparselu(A; tol, ordering = :auto, prune = true) -> F::SparseArrays.SparseLU
+
+Compute the LU factorization of the square sparse matrix `A` in Julia, for any element type
+with division. `F.L * F.U ≈ A[F.p, F.q]`; see [`SparseArrays.SparseLU`](@ref).
+
+`A` is permuted to block upper triangular form by [`btfperm`](@ref), and only the diagonal
+blocks are factored. Each block is ordered to reduce fill, then factored a column at a time
+by the left-looking algorithm of Gilbert and Peierls [^GilbertPeierls1988], in time
+proportional to the arithmetic, with the pruning of Eisenstat and Liu [^EisenstatLiu1993].
+
+Keywords:
+
+* `tol`: the diagonal entry is the pivot when it is at least `tol` times the largest
+  candidate in its column; `tol = 1` is partial pivoting. By default it is 0.001 for a
+  block ordered by AMD, whose ordering assumes pivots on the diagonal, and 0.1 otherwise.
+* `ordering`: the column ordering of each block: `:amd`, `:colamd`, `:natural`, or `:auto`,
+  the default, which chooses AMD or COLAMD for each block. It may also be a function, which
+  is called on each diagonal block with more than one column, as a sparse matrix `B`, and
+  returns a permutation of `1:size(B, 2)`, the order of its columns; the rows follow.
+* `prune`: `false` turns pruning off, which changes the work and the rounding, not the
+  factorization.
+
+Throws a `SingularException` when `A` is structurally or numerically singular, and an
+`ArgumentError` when its factors would hold more entries than the index type of `A` counts.
+
+[^GilbertPeierls1988]: J. R. Gilbert and T. Peierls, "Sparse partial pivoting in time proportional to arithmetic operations", SIAM Journal on Scientific and Statistical Computing 9(5), 1988, pp. 862-874. [doi:10.1137/0909058](https://doi.org/10.1137/0909058)
+
+[^EisenstatLiu1993]: S. C. Eisenstat and J. W. H. Liu, "Exploiting structural symmetry in a sparse partial pivoting code", SIAM Journal on Scientific Computing 14(1), 1993, pp. 253-257. [doi:10.1137/0914015](https://doi.org/10.1137/0914015)
+
+# Examples
+```jldoctest
+julia> A = sparse([2.0 0.0 1.0; 4.0 1.0 0.0; 0.0 0.0 5.0]);
+
+julia> F = SparseArrays.sparselu(A);
+
+julia> F.L * F.U == A[F.p, F.q]
+true
+
+julia> F \\ sparsevec([3], [10.0], 3)
+3-element SparseVector{Float64, Int64} with 3 stored entries:
+  [1]  =  -1.0
+  [2]  =  4.0
+  [3]  =  2.0
+```
+"""
+function sparselu(A::AbstractSparseMatrixCSC; tol::Union{Real,Nothing} = nothing,
+                  ordering::Union{Symbol,Function} = :auto, prune::Bool = true)
+    require_one_based_indexing(A)
+    checksquare(A)
+    tol === nothing || 0 <= tol <= 1 ||
+        throw(ArgumentError(lazy"the pivot tolerance must be in [0, 1], got $tol"))
+    ordering isa Function || ordering in (:auto, :colamd, :amd, :natural) ||
+        throw(ArgumentError(lazy"the ordering must be :auto, :colamd, :amd, :natural or a function, got :$ordering"))
+    return _sparselu(A, tol === nothing ? nothing : Float64(tol), ordering, prune)
+end
+sparselu(A::SparseMatrixCSCView; tol::Union{Real,Nothing} = nothing,
+         ordering::Union{Symbol,Function} = :auto, prune::Bool = true) =
+    sparselu(SparseMatrixCSC(A); tol, ordering, prune)
+
+function _sparselu(A::AbstractSparseMatrixCSC{TvA,Ti}, tol::Union{Float64,Nothing}, ordering::O,
+                   prune::Bool) where {TvA,Ti,O}
+    n = size(A, 2)
+    Tv = typeof(oneunit(TvA) / oneunit(TvA))
+    p, q, k = _peelrows(A)
+    if k == 0
+        # a permuted triangular matrix is its own U factor, in n blocks of one
+        upper = convert(SparseMatrixCSC{Tv,Ti}, permute(A, p, q))
+        Ux = nonzeros(upper)
+        @inbounds for j in 1:n
+            _iszero(Ux[last(nzrange(upper, j))]) && throw(LinearAlgebra.SingularException(q[j]))
+        end
+        lower = SparseMatrixCSC{Tv,Ti}(n, n, Vector{Ti}(1:(n + 1)), Vector{Ti}(1:n), ones(Tv, n))
+        bp = collect(1:(n + 1))
+        pfinal = convert(Vector{Ti}, p)
+    else
+        if 2 * (n - k) >= n
+            # most of A peels into blocks of one: find the blocks of the core alone
+            pc, qc, bpc, _, _, _, _, colmatch = _btfperm(A[p[1:k], q[1:k]])
+            unmatched = findfirst(iszero, colmatch)
+            unmatched === nothing || throw(LinearAlgebra.SingularException(q[unmatched]))
+            p[1:k] = p[pc]
+            q[1:k] = q[qc]
+            bp = append!(bpc, (k + 2):(n + 1))
+        else
+            p, q, bp, _, _, _, _, colmatch = _btfperm(A)
+            unmatched = findfirst(iszero, colmatch)
+            unmatched === nothing || throw(LinearAlgebra.SingularException(unmatched))
+        end
+        limit = zeros(Int, length(bp) - 1)
+        rowpos = Vector{Int}(undef, n)
+        @inbounds for t in 1:n
+            rowpos[p[t]] = t
+        end
+        tolamd, tolother = tol === nothing ? (_TOL_AMD, _TOL_OTHER) : (tol, tol)
+        btol = fill(tolother, length(bp) - 1)
+        # L and U start with room for the entries AMD predicts in its blocks, and U for the
+        # entries of A above the diagonal blocks too
+        predicted = ordering === :natural ? 0 :
+            _orderblocks!(limit, p, q, rowpos, btol, A, bp, ordering, tolamd, tolother)
+        above = _aboveblocks(A, q, rowpos, bp)
+        S = GPState{Tv,Ti}(n, n, n + (predicted == 0 ? nnz(A) - above : predicted), n + above + predicted)
+        crow, cval, perm = _columnbuffers(A)
+        first = 1
+        while true
+            blown = _gplu!(S, A, rowpos, bp, first, limit, btol, prune, q, crow, cval, perm, true)
+            blown == 0 && break
+            # AMD's prediction failed for this block: its pivots left the diagonal
+            _orderblocks!(limit, p, q, rowpos, btol, A, bp, :colamd, tolamd, tolother, blown:blown)
+            first = blown
+        end
+        lower, upper, pinv = _gpfinish!(S)
+        pfinal = Vector{Ti}(undef, n)
+        @inbounds for i in 1:n
+            pfinal[pinv[i]] = p[i]
+        end
+    end
+    return _sparselu(lower, upper, pfinal, convert(Vector{Ti}, q), bp)
+end
+
+# the factorization object, from the factors, the permutations and the block boundaries
+#
+# Every array of the object is in the index type `Ti` of the factors. Its largest entries,
+# n + 1 in `blockptr` and `solveptr` and the number of block edges plus one in `graphptr`,
+# are at most the column pointers of `lower` and `upper` end with, which fit.
+function _sparselu(lower::SparseMatrixCSC{Tv,Ti}, upper::SparseMatrixCSC{Tv,Ti}, p::Vector{Ti},
+                   q::Vector{Ti}, bp::Vector{Int}) where {Tv,Ti}
+    n = size(upper, 2)
+    Ui = rowvals(upper)
+    rowpos = Vector{Ti}(undef, n)
+    @inbounds for t in 1:n
+        rowpos[p[t]] = t
+    end
+    nb = length(bp) - 1
+    blockof = Vector{Ti}(undef, n)
+    solveptr = Ti[1]
+    @inbounds for b in 1:nb
+        lo = bp[b]
+        hi = bp[b + 1] - 1
+        for j in lo:hi
+            blockof[j] = b
+        end
+        # a block of one extends a run of them; anything else ends the run before it
+        if hi > lo
+            solveptr[end] == lo || push!(solveptr, lo)
+            push!(solveptr, hi + 1)
+        elseif b == nb
+            push!(solveptr, hi + 1)
+        end
+    end
+    # the block graph: an edge from a block to each block with a row in its columns
+    graphptr = Vector{Ti}(undef, nb + 1)
+    # room for an edge per block, as many as the other arrays of the object hold
+    graphadj = sizehint!(Ti[], nb)
+    seen = zeros(Int, nb)
+    @inbounds for b in 1:nb
+        graphptr[b] = length(graphadj) + 1
+        lo = bp[b]
+        for j in lo:(bp[b + 1] - 1)
+            for k in nzrange(upper, j)
+                i = Ui[k]
+                i < lo || break
+                a = blockof[i]
+                if seen[a] != b
+                    seen[a] = b
+                    push!(graphadj, a)
+                end
+            end
+        end
+    end
+    graphptr[nb + 1] = length(graphadj) + 1
+    return SparseLU{Tv,Ti}(lower, upper, p, q, rowpos, convert(Vector{Ti}, bp), blockof,
+                           solveptr, graphptr, graphadj)
+end
+
+## Solves with the factorization
+
+# Solve with the diagonal block lo:hi in place in `y`, and subtract its solution times
+# the entries above the block: L forward, then the columns of the stored upper matrix
+# backward, whose diagonal entry is the last of each column.
+@inline function _blocksolve!(y::AbstractVector, lower::SparseMatrixCSC, upper::SparseMatrixCSC,
+                              lo::Int, hi::Int)
+    Li = rowvals(lower); Lx = nonzeros(lower)
+    Ui = rowvals(upper); Ux = nonzeros(upper)
+    @inbounds for j in lo:(hi - 1)
+        yj = y[j]
+        _iszero(yj) && continue
+        r = nzrange(lower, j)
+        for k in (first(r) + 1):last(r)
+            y[Li[k]] -= Lx[k] * yj
+        end
+    end
+    @inbounds for j in hi:-1:lo
+        r = nzrange(upper, j)
+        d = last(r)
+        _iszero(y[j]) && continue
+        yj = Ux[d] \ y[j]
+        y[j] = yj
+        for k in first(r):(d - 1)
+            y[Ui[k]] -= Ux[k] * yj
+        end
+    end
+    return y
+end
+
+function _lusolve!(b::AbstractVector, F::SparseLU, y::Vector)
+    lower = getfield(F, :lower)
+    upper = getfield(F, :upper)
+    p = getfield(F, :p)
+    q = getfield(F, :q)
+    solveptr = getfield(F, :solveptr)
+    @inbounds for t in eachindex(y)
+        y[t] = b[p[t]]
+    end
+    @inbounds for blk in (length(solveptr) - 1):-1:1
+        _blocksolve!(y, lower, upper, Int(solveptr[blk]), Int(solveptr[blk + 1]) - 1)
+    end
+    @inbounds for t in eachindex(y)
+        b[q[t]] = y[t]
+    end
+    return b
+end
+
+# Solve op(A) x = b in place in `b`, for `op` `adjoint` or `transpose`, applied to each
+# entry. With M = A[p, q], op(M) y = b[q] and x[p] = y. op(M) is block lower triangular, so
+# the blocks are solved first to last: the stored upper matrix gives in column j the entries
+# of row j of op(M) left of its diagonal, those of the earlier blocks, whose solution is
+# final, and those of op(U) of the block, solved forward; op(L) is then solved backward.
+function _lusolve!(b::AbstractVector, F::SparseLU, y::Vector, op::Op) where {Op}
+    lower = getfield(F, :lower)
+    upper = getfield(F, :upper)
+    p = getfield(F, :p)
+    q = getfield(F, :q)
+    solveptr = getfield(F, :solveptr)
+    Li = rowvals(lower); Lx = nonzeros(lower)
+    Ui = rowvals(upper); Ux = nonzeros(upper)
+    @inbounds for t in eachindex(y)
+        y[t] = b[q[t]]
+    end
+    @inbounds for blk in 1:(length(solveptr) - 1)
+        lo = Int(solveptr[blk])
+        hi = Int(solveptr[blk + 1]) - 1
+        for j in lo:hi
+            r = nzrange(upper, j)
+            d = last(r)
+            yj = y[j]
+            for k in first(r):(d - 1)
+                yj -= op(Ux[k]) * y[Ui[k]]
+            end
+            y[j] = op(Ux[d]) \ yj
+        end
+        for j in (hi - 1):-1:lo
+            yj = y[j]
+            r = nzrange(lower, j)
+            for k in (first(r) + 1):last(r)
+                yj -= op(Lx[k]) * y[Li[k]]
+            end
+            y[j] = yj
+        end
+    end
+    @inbounds for t in eachindex(y)
+        b[p[t]] = y[t]
+    end
+    return b
+end
+
+# `op` is `nothing` for F itself
+function _ldiv_lu!(F::SparseLU, B::StridedVecOrMat, op)
+    require_one_based_indexing(B)
+    n = size(F, 1)
+    size(B, 1) == n ||
+        throw(DimensionMismatch(lazy"the factorization has $n rows, but the right-hand side has $(size(B, 1))"))
+    # B is written a column at a time, so a solution it cannot hold throws before the first
+    eltype(B) <: Real && !(promote_type(eltype(F), eltype(B)) <: Real) &&
+        throw(ArgumentError(string("a real right-hand side of eltype ", eltype(B), " cannot hold the ",
+            "solution with a factorization of eltype ", eltype(F), "; use a complex right-hand side")))
+    y = Vector{eltype(B)}(undef, n)
+    for c in axes(B, 2)
+        op === nothing ? _lusolve!(view(B, :, c), F, y) : _lusolve!(view(B, :, c), F, y, op)
+    end
+    return B
+end
+ldiv!(F::SparseLU, B::StridedVecOrMat) = _ldiv_lu!(F, B, nothing)
+ldiv!(F::AdjointFactorization{<:Any,<:SparseLU}, B::StridedVecOrMat) = _ldiv_lu!(parent(F), B, adjoint)
+ldiv!(F::TransposeFactorization{<:Any,<:SparseLU}, B::StridedVecOrMat) = _ldiv_lu!(parent(F), B, transpose)
+
+# With a sparse right-hand side, the adjoint and transpose solve as with a dense one, and
+# their solution is stored sparse, as that of `F \ B` is.
+function \(F::Union{AdjointFactorization{<:Any,<:SparseLU{<:Any,Ti}},TransposeFactorization{<:Any,<:SparseLU{<:Any,Ti}}},
+           B::SparseSolveRHS) where {Ti}
+    Bm = _rhs_matrix(B)
+    X = F \ Matrix(Bm)
+    return _rhs_shape(_sparse_solution(X, eltype(X), promote_type(Ti, _rhs_indtype(Bm))), B)
+end
+
+# X = F \ B for a sparse B. A block of the solution is nonzero when the column of B has
+# an entry in it or a nonzero later block has entries in its rows, and it is then full,
+# its diagonal block being irreducible. So the blocks to solve are those reachable in the
+# block graph, and reverse postorder solves each after the blocks that feed it: the
+# search of the triangular solve, a block at a time.
+function _lusolve(F::SparseLU, B::SparseMatrixCSCOrView, ::Type{T}, ::Type{Ti}) where {T,Ti}
+    require_one_based_indexing(B)
+    n = size(F, 1)
+    size(B, 1) == n ||
+        throw(DimensionMismatch(lazy"the factorization has $n rows, but the right-hand side has $(size(B, 1))"))
+    lower = getfield(F, :lower)
+    upper = getfield(F, :upper)
+    q = getfield(F, :q)
+    pinv = getfield(F, :pinv)
+    blockptr = getfield(F, :blockptr)
+    blockof = getfield(F, :blockof)
+    graphptr = getfield(F, :graphptr)
+    graphadj = getfield(F, :graphadj)
+    nb = length(blockptr) - 1
+    Bi = rowvals(B)
+    Bx = nonzeros(B)
+    k = size(B, 2)
+    y = zeros(T, n)     # in the permuted numbering
+    mark = zeros(Int, nb)
+    # the search stack and the reverse postorder share `order`, as in `_sptrisolve`
+    order = Vector{Int}(undef, nb)
+    pos = Vector{Int}(undef, nb)
+    # the rows and values of a column of the solution, and the order that sorts the rows
+    rows = Int[]
+    vals = T[]
+    perm = Int[]
+    z = T[]
+    Xp = Vector{Ti}(undef, k + 1)
+    Xi = Ti[]
+    Xx = T[]
+    @inbounds for c in 1:k
+        Xp[c] = _solutionptr(Ti, length(Xi))
+        top = nb + 1
+        for idx in nzrange(B, c)
+            t = Int(pinv[Bi[idx]])
+            y[t] = Bx[idx]
+            blk = Int(blockof[t])
+            mark[blk] == c && continue
+            mark[blk] = c
+            head = 1
+            order[1] = blk
+            pos[1] = Int(graphptr[blk])
+            while head > 0
+                blk = order[head]
+                g = pos[head]
+                stop = Int(graphptr[blk + 1]) - 1
+                descended = false
+                while g <= stop
+                    a = Int(graphadj[g])
+                    g += 1
+                    if mark[a] != c
+                        mark[a] = c
+                        pos[head] = g
+                        head += 1
+                        order[head] = a
+                        pos[head] = Int(graphptr[a])
+                        descended = true
+                        break
+                    end
+                end
+                if !descended
+                    head -= 1
+                    top -= 1
+                    order[top] = blk
+                end
+            end
+        end
+        empty!(rows)
+        empty!(vals)
+        for t in top:nb
+            blk = order[t]
+            lo = Int(blockptr[blk])
+            hi = Int(blockptr[blk + 1]) - 1
+            _blocksolve!(y, lower, upper, lo, hi)
+            # exact zeros are dropped, as on every other route of `\`
+            for j in lo:hi
+                yj = y[j]
+                if !_iszero(yj)
+                    push!(rows, Int(q[j]))
+                    push!(vals, yj)
+                end
+                y[j] = zero(T)
+            end
+        end
+        if length(rows) <= n >> 6
+            sortperm!(resize!(perm, length(rows)), rows)
+            for t in perm
+                push!(Xi, rows[t])
+                push!(Xx, vals[t])
+            end
+        else
+            # a large solution is sorted faster through a dense vector in its numbering
+            isempty(z) && (z = zeros(T, n))
+            for t in eachindex(rows)
+                z[rows[t]] = vals[t]
+            end
+            sort!(rows)
+            for r in rows
+                push!(Xi, r)
+                push!(Xx, z[r])
+                z[r] = zero(T)
+            end
+        end
+    end
+    Xp[k + 1] = _solutionptr(Ti, length(Xi))
+    return SparseMatrixCSC{T,Ti}(n, k, Xp, Xi, Xx)
+end
+
+_solve_eltype(::Type{TA}, ::Type{TB}) where {TA,TB} = typeof(oneunit(TA) \ oneunit(TB))
+# the column pointer that follows `nz` stored entries of a solution with index type `Ti`
+@inline _solutionptr(::Type{Ti}, nz::Int) where {Ti} =
+    nz < typemax(Ti) ? Ti(nz + 1) : _throw_solution_overflow(Ti)
+@noinline _throw_solution_overflow(Ti) =
+    throw(ArgumentError(string("the sparse solution has more stored entries than its index type ", Ti,
+        " can count; convert the matrix or the right-hand side to a wider index type, such as Int")))
+_rhs_indtype(::SparseMatrixCSCOrView{<:Any,Ti}) where {Ti} = Ti
+
+# a sparse right-hand side as a matrix the kernels can walk, and the solution back in
+# the shape of the right-hand side
+# a view of a unit range of columns is walked in place, and any other view of columns copied
+_rhs_matrix(B::AbstractSparseMatrixCSC) = B
+_rhs_matrix(B::SparseMatrixCSCColumnSubset) = B isa SparseMatrixCSCView ? B : SparseMatrixCSC(B)
+_rhs_matrix(B::AdjOrTrans{<:Any,<:AbstractSparseMatrixCSC}) = copy(B)
+_rhs_matrix(B::AdjOrTrans{<:Any,<:SparseMatrixCSCColumnSubset}) = copy(wrapperop(B)(SparseMatrixCSC(parent(B))))
+function _rhs_matrix(b::SparseVectorOrView{Tv,Ti}) where {Tv,Ti}
+    inds = Vector{Ti}(nonzeroinds(b))
+    return SparseMatrixCSC{Tv,Ti}(length(b), 1, Ti[1, _solutionptr(Ti, length(inds))], inds, Vector{Tv}(nonzeros(b)))
+end
+_rhs_matrix(b::SparseVectorPartialView) = _rhs_matrix(SparseVector(b))
+_rhs_shape(X::SparseMatrixCSC, B::AbstractMatrix) = X
+_rhs_shape(X::SparseMatrixCSC, b::AbstractVector) = SparseVector(size(X, 1), rowvals(X), nonzeros(X))
+
+function \(F::SparseLU{<:Any,Ti}, B::SparseSolveRHS) where {Ti}
+    Bm = _rhs_matrix(B)
+    return _rhs_shape(_lusolve(F, Bm, _solve_eltype(eltype(F), eltype(Bm)),
+                               promote_type(Ti, _rhs_indtype(Bm))), B)
+end

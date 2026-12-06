@@ -23,8 +23,7 @@ Changes on `main` that no release branch has yet.
   right-hand side, with or without a `workspace`, and give the results and errors of
   `F \ B`. A CHOLMOD solve returns the eltype that a dense factorization gives, such as
   `Float64` for a `Float32` factorization and a `Float64` right-hand side, which gave
-  `Float32`. A `Symmetric` or `Hermitian` sparse matrix solves a sparse right-hand side
-  into a dense result ([#1244], [#1257], [#1259], [#1260]).
+  `Float32` ([#1244], [#1257], [#1259], [#1260]).
 * **Faster:** The package image holds native code for `show`, `\`, products, broadcast,
   concatenation and `sprand` of sparse `Float64` and `ComplexF64` arrays, so their first
   call compiles less ([#1103]).
@@ -35,6 +34,36 @@ Changes on `main` that no release branch has yet.
   take, such as a view or a complex symmetric or integer matrix, factorizes it as a sparse
   matrix instead of a dense one. `det`, `logdet` and `logabsdet` of a `Symmetric` or
   `Hermitian` sparse matrix take the same sparse factorization as `\` ([#1230], [#1239]).
+* **New:** `btfperm` and `sprank` give the Dulmage-Mendelsohn decomposition and the
+  structural rank of a sparse matrix, and `SparseArrays.sparselu` is an LU factorization
+  written in Julia, for any element type, on builds with or without the GPL libraries.
+  `\` and `factorize` use it for a square matrix that UMFPACK and CHOLMOD do not take, such
+  as one of `BigFloat` or of dual numbers, which overflowed the stack or threw, and on
+  builds without them for every square matrix; `lu` of such a matrix returns a
+  `LinearAlgebra.LU` from the same code ([#999]).
+* **Changed:** `\` and `/` with a sparse matrix and a sparse right-hand side return a sparse
+  solution instead of a dense one, and a `Symmetric` or `Hermitian` sparse matrix no longer
+  throws there ([#999]).
+
+### Upgrading from v1.14
+
+```julia
+A = sparse([2.0 1; 1 3]); B = sparse([1.0 0; 0 1])
+A \ B         # v1.14: Matrix{Float64}; now: SparseMatrixCSC{Float64, Int64}
+A \ Array(B)  # Matrix{Float64}, as in v1.14
+```
+
+* `\` and `/` with a sparse matrix and a sparse right-hand side, a vector or a matrix,
+  return a sparse solution. A dense right-hand side, `A \ Array(B)`, gives the dense
+  solution ([#999]).
+* Their LU factors are indexed with the index type of the matrix. With an `Int8` or `Int16`
+  matrix whose factors outgrow that type they throw an `ArgumentError`; convert the matrix
+  to `Int` indices ([#999]).
+* `lu`, `\` and `factorize` convert a matrix to `Float64` or `ComplexF64` for UMFPACK only
+  when its elements are floats, integers or rationals. Others, such as fixed-point numbers,
+  are factorized in Julia in their own arithmetic; convert the matrix to `Float64` to use
+  UMFPACK. On builds without the GPL libraries, `factorize` of a square sparse matrix
+  returns a `SparseArrays.SparseLU` instead of a `LinearAlgebra.LU` ([#999]).
 
 ## Julia v1.14
 
@@ -896,6 +925,7 @@ Released with Julia v1.0.0 on 2018-08-08. SuiteSparse 4.4.5.
 [#985]: https://github.com/JuliaSparse/SparseArrays.jl/pull/985
 [#988]: https://github.com/JuliaSparse/SparseArrays.jl/pull/988
 [#989]: https://github.com/JuliaSparse/SparseArrays.jl/pull/989
+[#999]: https://github.com/JuliaSparse/SparseArrays.jl/pull/999
 [#1002]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1002
 [#1004]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1004
 [#1006]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1006

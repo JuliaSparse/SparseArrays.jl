@@ -389,6 +389,35 @@ julia> norm(A, 1), opnorm(A, 1), opnorm(A, Inf)
 (12.0, 5.0, 5.0)
 ```
 
+#### [Sparse right-hand sides](@id man-sparse-rhs)
+
+When `A` and `B` are both sparse, `A \ B` returns a sparse solution. So do `B / A`,
+`A' \ B`, and solves with a view of `A` or with its triangular, `Symmetric` or `Hermitian`
+wrapper. The method depends on the structure of `A`:
+
+* Triangular: substitution, visiting only the entries that the nonzeros of `B` reach.
+* Other square, Hermitian or not: [`SparseArrays.sparselu`](@ref), which splits `A` into
+  the irreducible blocks of [`btfperm`](@ref) and solves only the blocks that the nonzeros
+  of `B` reach.
+* Rectangular: the dense solve, stored as sparse.
+
+The solution is sparse only when `A` is reducible. When `A` is irreducible, as the matrix
+of a connected mesh is, every entry of the solution is stored, and `A \ Matrix(B)` is
+faster. To solve with many sparse right-hand sides, factor once with
+`F = SparseArrays.sparselu(A)`; each `F \ b` then solves only the blocks that `b` reaches.
+
+```jldoctest
+julia> A = sparse([2.0 1 0 0; 1 2 0 0; 0 0 4 0; 0 0 1 5]);
+
+julia> A \ sparsevec([3], [8.0], 4)
+4-element SparseVector{Float64, Int64} with 2 stored entries:
+  [3]  =  2.0
+  [4]  =  -0.4
+
+julia> length(btfperm(A).colblocks) - 1
+3
+```
+
 #### [Diagonals, triangles and permutations](@id man-sparse-structure)
 
 - `tr(A)` sums the diagonal, and [`diag(A, k)`](@ref SparseArrays.diag(::SparseArrays.SparseMatrixCSCOrView{Tv,Ti}, ::Integer) where {Tv,Ti})
@@ -710,6 +739,9 @@ SparseArrays.fkeep!
 ```@docs
 SparseArrays.permute
 Base.permute!(::SparseArrays.AbstractSparseMatrixCSC{Tv,Ti}, ::SparseArrays.AbstractSparseMatrixCSC{Tv,Ti}, ::AbstractVector{<:Integer}, ::AbstractVector{<:Integer}) where {Tv,Ti}
+SparseArrays.btfperm
+SparseArrays.BTFPermutation
+SparseArrays.sprank
 SparseArrays.ftranspose!
 SparseArrays.transpose!(::SparseArrays.AbstractSparseMatrixCSC{Tv,Ti}, ::SparseArrays.AbstractSparseMatrixCSC{Tv,Ti}) where {Tv,Ti}
 SparseArrays.adjoint!(::SparseArrays.AbstractSparseMatrixCSC{Tv,Ti}, ::SparseArrays.AbstractSparseMatrixCSC{Tv,Ti}) where {Tv,Ti}
@@ -747,6 +779,8 @@ SparseArrays.triu!(::SparseArrays.AbstractSparseMatrixCSC, ::Integer)
 SparseArrays.opnorm(::SparseArrays.AbstractSparseMatrixCSC, ::Real)
 SparseArrays.cond(::SparseArrays.AbstractSparseMatrixCSC, ::Real)
 Base.inv(::SparseArrays.AbstractSparseMatrixCSC)
+SparseArrays.sparselu
+SparseArrays.SparseLU
 ```
 
 ## Noteworthy External Sparse Packages

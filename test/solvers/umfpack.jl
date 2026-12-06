@@ -351,8 +351,10 @@ end
         end
     end
 
-    @testset "BigFloat not supported" for T in (BigFloat, (@static COMPREHENSIVE ? (Complex{BigFloat},) : ())...)
-        @test_throws ArgumentError lu(sparse(fill(T(1), 1, 1)))
+    @static if COMPREHENSIVE
+    @testset "lu of an abstract eltype takes the eltype of its values" begin
+        @test lu(SparseMatrixCSC{Real}(sparse([4.0 1; 1 4]))) isa UMFPACK.UmfpackLU{Float64}
+    end
     end
 
     @testset "size(::UmfpackLU)" begin

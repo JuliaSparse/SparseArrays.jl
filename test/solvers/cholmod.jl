@@ -1041,9 +1041,6 @@ end
     @static if COMPREHENSIVE
     Ac = sparse(Complex{Tv}[4 1+im 0; 1-im 3 1; 0 1 2])
     @test @inferred(cholesky(Ac) \ B)::SparseMatrixCSC{Complex{Tv}, Ti} ≈ Matrix(Ac) \ Bd
-    # with a Hermitian matrix it is dense, as for any other sparse matrix
-    @test @inferred(Symmetric(A) \ B)::Matrix{Tv} ≈ Ad \ Bd
-    @test @inferred(Hermitian(sparse(Tv[1 2 0; 2 1 0; 0 0 3])) \ sparsevec([1.0, 2, 3]))::Vector{Tv} ≈ [1, 0, 1]
     end
 end
 
