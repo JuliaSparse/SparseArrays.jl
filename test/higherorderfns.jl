@@ -927,6 +927,20 @@ end
     calls = Ref(0)
     @test_throws ErrorException C .= (() -> (calls[] += 1) > 2 ? error("boom") : 1.0).()
     @test nnz(C) == 0 && iszero(Array(C))
+    # a result that does not convert leaves the destination as it was, whether it throws on
+    # the first entry or part-way, from either dispatcher, and for a fixed destination
+    C, B = sparse([1 0; 0 2]), sparse([2, 1], [1, 2], [2.0, 0.5], 2, 2)
+    @test_throws InexactError C .= B .* 3
+    @test nnz(C) == 2 && mismatch(C, [1 0; 0 2]) === nothing
+    @test_throws InexactError C .= C .+ sparsevec([1], [0.5], 2)
+    @test nnz(C) == 2 && mismatch(C, [1 0; 0 2]) === nothing
+    F = fixed(C)
+    @test_throws InexactError F .= F .* sparse([3.0 0; 0 0.25])
+    @test mismatch(F, [1 0; 0 2]) === nothing
+    # `f` throwing part-way into a destination of another pattern moves none of its entries
+    C = sparse([1, 2, 3], [1, 1, 2], [1.0, 2.0, 3.0], 3, 2)
+    @test_throws ErrorException C .= (x -> x == 2 ? error("boom") : x).(sparse([1, 2, 3], [1, 2, 2], [1.0, 2.0, 3.0], 3, 2))
+    @test nnz(C) == 0 && iszero(Array(C))
 end
 
 @testset "map and broadcast of a function whose values are `missing` or equal f(0) in another type" begin
