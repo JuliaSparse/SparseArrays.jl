@@ -1798,6 +1798,44 @@ end
 Base.sort(x::AbstractCompressedVector; kws...) =
     sort!(_writablecopy(x); kws...)
 
+"""
+    sortslices(x::AbstractCompressedVector; dims, kws...)
+
+Sort the entries of `x`, which are its slices along `dims = 1`, into the order of the
+dense `sortslices`, and return a `SparseVector` that stores the entries of `x`, each moved
+to its new position. The keyword arguments are those of the dense `sortslices`. Under the
+default ordering, forward or reversed, only the stored values are sorted, as in
+[`sort`](@ref); other orderings are applied to the zero-dimensional slices, as in the dense
+method.
+"""
+function Base.sortslices(x::AbstractCompressedVector; dims::Union{Integer,Tuple{Vararg{Integer}}}, kws...)
+    d = dims isa Tuple{Integer} ? only(dims) : dims
+    d == 1 || return _sortslices_generic(x, dims; kws...)
+    _islessordering(_sortordering(; kws...)) &&
+        return _sortstored!(_writablecopy(x), Int[], true; kws...)
+    return _permutestored(x, sortperm(eachslice(x; dims=1); kws...))
+end
+
+# `x[perm]` for a permutation `perm` of the indices of `x`, which stores each stored entry
+# of `x` at its new position. A search in the stored indices finds each one, so that
+# nothing of the length of `x` is allocated besides `perm`.
+function _permutestored(x::AbstractCompressedVector{Tv,Ti}, perm::Vector{Int}) where {Tv,Ti}
+    nzind, nzval = nonzeroinds(x), nonzeros(x)
+    I = sizehint!(Ti[], length(nzind))
+    V = sizehint!(Tv[], length(nzind))
+    for k in eachindex(perm)
+        p = searchsortedfirst(nzind, perm[k])
+        if p <= length(nzind) && nzind[p] == perm[k]
+            push!(I, k)
+            push!(V, nzval[p])
+        end
+    end
+    return SparseVector(length(x), I, V)
+end
+
+Base.sortslices(x::Union{SparseColumnView, SparseVectorView, SparseVectorPartialView}; kws...) =
+    sortslices(copy(x); kws...)
+
 # the ordering that `sort!` builds from its keywords, ignoring those it passes to the
 # algorithm (such as `scratch`)
 _sortordering(; lt=isless, by=identity, rev::Union{Bool,Nothing}=nothing,
@@ -1809,13 +1847,19 @@ _tiesarezero(::Union{Base.Order.ForwardOrdering,
                      Base.Order.ReverseOrdering{Base.Order.ForwardOrdering}}) = true
 _tiesarezero(::Base.Order.Ordering) = false
 
+# the orderings by `isless`, forward or reversed, which `sortslices` evaluates on the stored
+# entries rather than on the slices
+_islessordering(::Union{Base.Order.ForwardOrdering,
+                        Base.Order.ReverseOrdering{Base.Order.ForwardOrdering}}) = true
+_islessordering(::Base.Order.Ordering) = false
+
 # Sort the stored values of `x` and rewrite its stored indices to match the stable dense
 # sort. `zpos` is a buffer for the stored values that compare equal to zero: each is given
 # its offset in the block of values equal to zero, which in a stable sort is the number of
 # values equal to zero, stored or structural, before it in `x`. Where ties with zero are
 # zeros, the stored ones go after the structural ones and the pass that finds them is
-# skipped.
-function _sortstored!(x, zpos::Vector{Int}; kws...)
+# skipped, unless `stablezeros` asks for the positions of the stable sort all the same.
+function _sortstored!(x, zpos::Vector{Int}, stablezeros::Bool=false; kws...)
     nz = nonzeros(x)
     I = nonzeroinds(x)
     Base.require_one_based_indexing(x, nz, I)
@@ -1830,7 +1874,7 @@ function _sortstored!(x, zpos::Vector{Int}; kws...)
     o = _sortordering(; kws...)
     z = _densezero(x)
     empty!(zpos)
-    if _tiesarezero(o)
+    if _tiesarezero(o) && !stablezeros
         sort!(nz; kws...)
         nbefore = searchsortedfirst(nz, z, o) - 1
     else

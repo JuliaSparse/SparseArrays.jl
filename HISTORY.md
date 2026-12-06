@@ -34,9 +34,9 @@ Changes on `main` that no release branch has yet.
   take, such as a view or a complex symmetric or integer matrix, factorizes it as a sparse
   matrix instead of a dense one. `det`, `logdet` and `logabsdet` of a `Symmetric` or
   `Hermitian` sparse matrix take the same sparse factorization as `\` ([#1230], [#1239]).
-* **Faster:** `sortslices` of a sparse matrix compares rows or columns through their
+* **Faster:** `sortslices` of a sparse matrix or vector compares slices through their
   stored entries and moves them in O(nnz), hundreds of times faster. Its result stores
-  just the entries of the matrix ([#1266]).
+  just the entries of its argument ([#1266]).
 * **New:** `btfperm` and `sprank` give the Dulmage-Mendelsohn decomposition and the
   structural rank of a sparse matrix, and `SparseArrays.sparselu` is an LU factorization
   written in Julia, for any element type, on builds with or without the GPL libraries.

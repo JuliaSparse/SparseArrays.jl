@@ -1581,8 +1581,7 @@ function _sortcolumnsperm(S::AbstractSparseMatrixCSC; lt=isless, by=identity,
                           order::Base.Order.Ordering=Forward, kws...)
     o = Base.Order.ord(lt, by, rev, order)
     # a fully stored `S` takes the generic route, so that its eltype needs no `zero`
-    if o isa Union{Base.Order.ForwardOrdering, Base.Order.ReverseOrdering{Base.Order.ForwardOrdering}} &&
-            nnz(S) < length(S)
+    if _islessordering(o) && nnz(S) < length(S)
         z = _densezero(S)
         return sortperm(collect(axes(S, 2)); kws..., lt=(i, j) -> _columnisless(S, z, i, j),
                         rev=o isa Base.Order.ReverseOrdering)
@@ -1613,9 +1612,9 @@ function _columnisless(S::AbstractSparseMatrixCSC, z, i::Int, j::Int)
     return false
 end
 
-# Base's generic `sortslices`, for the `dims` that are not a single 1 or 2: a trailing
-# dimension, whose one slice is all of `A`, or both dimensions, whose slices are the entries
-function _sortslices_generic(A::AbstractSparseMatrixCSC, dims; kws...)
+# Base's generic `sortslices`, for the `dims` that are not a single dimension of `A`: a
+# trailing dimension, whose one slice is all of `A`, or several, whose slices are the entries
+function _sortslices_generic(A::SparseVecOrMat, dims; kws...)
     B = similar(A)
     ves = vec(eachslice(A; dims))
     perm = sortperm(ves; kws...)

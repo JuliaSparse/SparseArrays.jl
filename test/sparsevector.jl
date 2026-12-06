@@ -1603,6 +1603,26 @@ end
         end
     end
 end
+
+@testset "sortslices" begin
+    # The slices are the entries. The structural zeros at 2 and 5 and the stored zero at 3
+    # tie, so the stored zero keeps its place between them, as in the stable dense sort,
+    # while the stored `-0.0` sorts before them.
+    x = SparseVector(6, [1, 3, 4, 6], [2.0, 0.0, -0.0, -1.0])
+    S = sortslices(x; dims=1)
+    @test mismatch(S, sortslices(Vector(x); dims=1)) === nothing
+    @test nonzeroinds(S) == [1, 2, 4, 6]
+    @static if COMPREHENSIVE
+    # the reversed default ordering, an ordering applied to the slices themselves, the
+    # `dims` that go through the generic method, a view, and the index type
+    for dims in (1, 2), kws in ((; rev=true), (; by=y -> abs(y[])))
+        @test mismatch(sortslices(x; dims, kws...), sortslices(Vector(x); dims, kws...)) === nothing
+    end
+    @test mismatch(sortslices(view(x, 2:6); dims=1), sortslices(Vector(x)[2:6]; dims=1)) === nothing
+    y = SparseVector{Float64,Int32}(x)
+    @test mismatch(sortslices(y; dims=1), sortslices(Vector(x); dims=1); Ti=Int32) === nothing
+    end
+end
 @static if COMPREHENSIVE
 @testset "fill!" begin
     for (Tv, Ti) in ((Float64, Int), (Float64, BigInt))
