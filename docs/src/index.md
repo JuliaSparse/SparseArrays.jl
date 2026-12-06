@@ -401,6 +401,9 @@ wrapper. The method depends on the structure of `A`:
   of `B` reach.
 * Rectangular: the dense solve, stored as sparse.
 
+A factorization from `lu` or `cholesky` also returns a sparse solution for a sparse `B`,
+from its own solve.
+
 The solution is sparse only when `A` is reducible. When `A` is irreducible, as the matrix
 of a connected mesh is, every entry of the solution is stored, and `A \ Matrix(B)` is
 faster. To solve with many sparse right-hand sides, factor once with

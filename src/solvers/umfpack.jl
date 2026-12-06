@@ -15,9 +15,9 @@ import LinearAlgebra: Factorization, AdjointFactorization, TransposeFactorizatio
 using SparseArrays
 using SparseArrays: getcolptr, getrowval, getnzval, AbstractSparseMatrixCSC, _checkconvertible,
     _check_workspace_aliasing
-import SparseArrays: nnz, _lu_eltype
+import SparseArrays: nnz, _lu_eltype, _factorindtype
 using SparseArrays: _rdiv_factorization!, _sparse_ldiv, _convert_solution, _ldiv_eltype, FixedSparseCSC,
-    StridedVecOrMatMaybeAdjOrTrans
+    StridedVecOrMatMaybeAdjOrTrans, SparseSolveRHS, SparseRDivLHS, _factorization_ldiv, _factorization_rdiv
 
 import Serialization: AbstractSerializer, deserialize, serialize
 using Serialization
@@ -1120,6 +1120,12 @@ const UmfpackLUs{T} = Union{UmfpackLU{T},TransposeFactorization{T,<:UmfpackLU{T}
 _umfpack_sys(F::UmfpackLU) = (F, UMFPACK_A)
 _umfpack_sys(F::TransposeFactorization) = (parent(F), UMFPACK_Aat)
 _umfpack_sys(F::AdjointFactorization) = (parent(F), UMFPACK_At)
+
+# UMFPACK solves a dense right-hand side only: a sparse one is solved dense and its solution
+# stored sparse, as `A \ B` stores it
+_factorindtype(::UmfpackLU{<:Any,Ti}) where {Ti} = Ti
+(\)(F::UmfpackLUs, B::SparseSolveRHS) = _factorization_ldiv(F, B)
+Base.:/(B::SparseRDivLHS, F::UmfpackLUs) = _factorization_rdiv(B, F)
 
 # The right-hand side has the eltype of the factorization, or is complex for a real one.
 ldiv!(F::UmfpackLUs{T}, B::StridedVecOrMat{T}; workspace=nothing) where {T<:UMFVTypes} =
