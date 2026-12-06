@@ -39,9 +39,9 @@ Changes on `main` that no release branch has yet.
   written in Julia, for any element type, on builds with or without the GPL libraries.
   `lu` and `\` use it for element types that UMFPACK does not take, such as `BigFloat` or a
   dual number, which overflowed the stack or threw ([#999]).
-* **Changed:** `\` and `/` with a sparse matrix and a sparse right-hand side return a sparse
-  solution instead of a dense one, and a `Symmetric` or `Hermitian` sparse matrix no longer
-  throws there ([#999]).
+* **Changed:** `\` and `/` with a sparse matrix, or a factorization of one from `lu` or
+  `cholesky`, and a sparse right-hand side return a sparse solution instead of a dense one,
+  and a `Symmetric` or `Hermitian` sparse matrix no longer throws there ([#999], [#1263]).
 
 ### Upgrading from v1.14
 
@@ -989,6 +989,7 @@ Released with Julia v1.0.0 on 2018-08-08. SuiteSparse 4.4.5.
 [#1257]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1257
 [#1259]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1259
 [#1260]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1260
+[#1263]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1263
 [JuliaLang/julia#24980]: https://github.com/JuliaLang/julia/pull/24980
 [JuliaLang/julia#28242]: https://github.com/JuliaLang/julia/pull/28242
 [JuliaLang/julia#28469]: https://github.com/JuliaLang/julia/pull/28469

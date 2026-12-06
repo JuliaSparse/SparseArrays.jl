@@ -25,7 +25,8 @@ import LinearAlgebra: (\), AdjointFactorization, TransposeFactorization,
 using SparseArrays
 using SparseArrays: getcolptr, getrowval, getnzval, AbstractSparseVecOrMat, FixedSparseCSC, _unsafe_unfix,
     _hermitian_ldiv, _rdiv_factorization!, _symherm_det, _symherm_logdet, _symherm_logabsdet, _checkconvertible,
-    _check_workspace_aliasing
+    _check_workspace_aliasing, SparseSolveRHS, SparseRDivLHS, _factorization_rdiv, _rhs_matrix, _rhs_shape,
+    SparseMatrixCSCOrView, SparseVectorOrView
 export
     Dense,
     Factor,
@@ -2265,8 +2266,13 @@ end
 # `sparse(::Sparse)`, is type-stable; it throws if CHOLMOD ever marks one symmetric.
 _sparse_rhs(B::SparseVector) = Sparse(B)
 _sparse_rhs(B::SparseMatrixCSC) = Sparse(B, 0)
-_sparse_solution(::SparseVector, X) = sparsevec(X)
-_sparse_solution(::SparseMatrixCSC, X) = SparseMatrixCSC(X)
+# The solution has the index type that those of `F` and `B` promote to, as with `A \ B`.
+_sparse_solution(::SparseVector{<:Any,Ti}, X) where {Ti} = _widenindex(sparsevec(X), Ti)
+_sparse_solution(::SparseMatrixCSC{<:Any,Ti}, X) where {Ti} = _widenindex(SparseMatrixCSC(X), Ti)
+_widenindex(X::SparseVector{Tv,Ti}, ::Type{TiB}) where {Tv,Ti,TiB} =
+    convert(SparseVector{Tv,promote_type(Ti,TiB)}, X)
+_widenindex(X::SparseMatrixCSC{Tv,Ti}, ::Type{TiB}) where {Tv,Ti,TiB} =
+    convert(SparseMatrixCSC{Tv,promote_type(Ti,TiB)}, X)
 
 # `F` and `F'` solve the same system, with `F` itself, as the factorized matrix is Hermitian.
 const FactorOrAdjoint = Union{Factor,AdjointFactorization{<:Any,<:Factor}}
@@ -2277,9 +2283,13 @@ const FactorOrAdjoint = Union{Factor,AdjointFactorization{<:Any,<:Factor}}
 # has its own strided method, which a union would make ambiguous with its method for any
 # other adjoint or transpose right-hand side.
 (\)(L::Union{Factor,FactorComponent{<:VTypes}}, B::StridedVecOrMatMaybeAdjOrTrans) = strided_solve(L, B)
-(\)(L::Union{FactorOrAdjoint,FactorComponent}, B::SparseVectorOrMatrixCSC) =
-    _sparse_solution(B, L \ _sparse_rhs(B))
+(\)(L::Union{Factor,FactorComponent}, B::SparseVectorOrMatrixCSC) = _sparse_solution(B, L \ _sparse_rhs(B))
 (\)(L::Union{Factor,FactorComponent}, B::AdjOrTrans{<:Any,<:SparseMatrixCSC}) = L \ copy(B)
+# any other sparse right-hand side, such as a view, is copied once into a `SparseMatrixCSC`
+# or a `SparseVector`; `F'` copies an adjoint or transpose one in its method below
+(\)(L::Union{Factor,FactorComponent}, B::SparseSolveRHS) = L \ _rhs_shape(SparseMatrixCSC(_rhs_matrix(B)), B)
+(\)(L::AdjointFactorization{<:Any,<:Factor}, B::Union{SparseMatrixCSCOrView,SparseVectorOrView}) = parent(L) \ B
+Base.:/(B::SparseRDivLHS, F::FactorOrAdjoint) = _factorization_rdiv(B, F)
 
 const FactorComponentRHS = Union{StridedVecOrMatMaybeAdjOrTrans, SparseVectorOrMatrixCSC, AdjOrTrans{<:Any,<:SparseMatrixCSC}}
 \(adjL::Adjoint{<:Any,<:FactorComponent}, B::FactorComponentRHS) = (L = parent(adjL); adjoint(L)\B)
