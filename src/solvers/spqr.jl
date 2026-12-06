@@ -31,7 +31,7 @@ const ORDERINGS = [ORDERING_FIXED, ORDERING_NATURAL, ORDERING_COLAMD, ORDERING_C
 using ..SparseArrays
 using ..SparseArrays: getcolptr, getrowval, getnzval, FixedSparseCSC, AbstractSparseMatrixCSC,
     _unsafe_unfix, SparseQMatOperand, SparseQVecOperand, _check_workspace_aliasing
-using ..SparseArrays: StridedVecOrMatMaybeAdjOrTrans
+using ..SparseArrays: StridedVecOrMatMaybeAdjOrTrans, _checkconvertible, _rdiv_factorization!
 using ..CHOLMOD
 using ..CHOLMOD: change_stype!, free!
 
@@ -999,14 +999,17 @@ for (TX, TB) in ((:StridedVecOrMatMaybeAdjOrTrans, :AbstractVecOrMat), (:Strided
     end
 end
 
-# In place, only for a square A, whose solution has the size of B.
-function LinearAlgebra.ldiv!(F::QRSparseFactors{T},
-                             B::Union{StridedVecOrMat{<:Union{T,Complex{T}}},
-                                      AdjOrTrans{<:Union{T,Complex{T}},<:StridedVecOrMat}};
+# In place, only for a square A, whose solution has the size of B. A B of another eltype, such
+# as a real one for a complex factorization, is solved into a copy whose values are checked to
+# convert before B is written, as for a dense factorization.
+function LinearAlgebra.ldiv!(F::QRSparseFactors{T}, B::StridedVecOrMatMaybeAdjOrTrans;
                              workspace::Union{Nothing,SpqrWS{T}} = nothing) where {T}
     LinearAlgebra.checkaliasing(B, F)
     LinearAlgebra.checksquare(F)
-    return copyto!(B, ldiv!(similar(B), F, B; workspace))
+    S = promote_type(T, eltype(B))
+    X = ldiv!(similar(B, S), F, B; workspace)
+    S === eltype(B) || _checkconvertible(eltype(B), X)
+    return copyto!(B, X)
 end
 
 # `B / F` is `(F' \ B')'`, as for dense matrices: the minimum-norm solution for the QR
@@ -1022,7 +1025,7 @@ _rdiv_qr(B::AbstractMatrix, F) = copy(adjoint(adjoint(F) \ adjoint(B)))
 _rdiv_qr(B::AdjointAbsVec, F) = adjoint(adjoint(F) \ parent(B))
 _rdiv_qr(B::TransposeAbsVec, F) = transpose(conj!(adjoint(F) \ conj(parent(B))))
 
-# In place, only for a square A, as LinearAlgebra does for `F'` and `transpose(F)`.
-LinearAlgebra.rdiv!(B::AbstractMatrix, F::QRSparse) = transpose(ldiv!(transpose(F), transpose(B)))
+# In place, only for a square A.
+LinearAlgebra.rdiv!(B::AbstractMatrix, F::QRSparseFactors) = _rdiv_factorization!(B, F)
 
 end # module

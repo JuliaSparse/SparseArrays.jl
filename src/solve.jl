@@ -15,7 +15,8 @@
 # method of `\` for a Hermitian matrix that a solver factorizes by `cholesky`; `_lu_eltype`
 # is the eltype a solver takes a sparse matrix in for `lu`, and `_lu_fallback` is `lu` for a
 # matrix that no solver takes; `_symherm_det`, `_symherm_logdet` and `_symherm_logabsdet` are
-# `det`, `logdet` and `logabsdet` of a `Symmetric` or `Hermitian` matrix that the solvers take.
+# `det`, `logdet` and `logabsdet` of a `Symmetric` or `Hermitian` matrix that the solvers take;
+# `_rdiv_factorization!` is `rdiv!` with a factorization of a solver, or its adjoint or transpose.
 #
 # Sections, in order:
 # - Result containers for `\` and `/`
@@ -25,6 +26,7 @@
 # - Sparse `lu`: the solver by eltype
 # - `factorize`
 # - `det`, `logdet` and `logabsdet` of a Hermitian matrix
+# - `rdiv!` with a factorization
 
 
 # ---- Result containers for `\` and `/` ----
@@ -455,3 +457,28 @@ function _symherm_det(A)
     d, s = _symherm_logabsdet_float(A)
     return _symherm_real(A, exp(d) * s)
 end
+
+# ---- `rdiv!` with a factorization ----
+
+# `X * G = B` for a factorization `G`, `F`, `F'` or `transpose(F)`, is solved in place as
+# `op(G) * op(X) = op(B)`, with the `op`, `adjoint` or `transpose`, that unwraps `B`, or else
+# `G`, so that neither side is wrapped twice and the solvers' in-place `ldiv!` takes both.
+function _rdiv_factorization!(B::AbstractMatrix, G::Factorization)
+    if B isa Adjoint
+        _ldiv_unwrapped!(adjoint(G), parent(B))
+    elseif B isa Transpose
+        _ldiv_unwrapped!(transpose(G), parent(B))
+    elseif G isa AdjointFactorization
+        _ldiv_unwrapped!(parent(G), adjoint(B))
+    else
+        _ldiv_unwrapped!(transpose(G), transpose(B))
+    end
+    return B
+end
+# `adjoint(transpose(F))` and `transpose(adjoint(F))` of a complex `F` are `conj(F)`, which no
+# solver takes: `conj(F) * Y = P` is `F * conj(Y) = conj(P)`, solved in a copy so that a solve
+# that throws leaves `P` untouched.
+_ldiv_unwrapped!(H::Union{AdjointFactorization{<:Any,<:TransposeFactorization},
+                          TransposeFactorization{<:Any,<:AdjointFactorization}}, P) =
+    copyto!(P, conj!(ldiv!(parent(parent(H)), conj(P))))
+_ldiv_unwrapped!(H, P) = ldiv!(H, P)

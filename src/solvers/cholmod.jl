@@ -24,7 +24,7 @@ import LinearAlgebra: (\), AdjointFactorization, TransposeFactorization,
 
 using SparseArrays
 using SparseArrays: getcolptr, getrowval, getnzval, AbstractSparseVecOrMat, FixedSparseCSC, _unsafe_unfix,
-    _hermitian_ldiv, _symherm_det, _symherm_logdet, _symherm_logabsdet, _checkconvertible,
+    _hermitian_ldiv, _rdiv_factorization!, _symherm_det, _symherm_logdet, _symherm_logabsdet, _checkconvertible,
     _check_workspace_aliasing
 export
     Dense,
@@ -2457,9 +2457,7 @@ end
 ldiv!(L::FactorOrAdjTrans{<:Any,Ti}, B::StridedVecOrMatMaybeAdjOrTrans;
       workspace::Union{Nothing,CholmodWS{Ti}} = nothing) where {Ti} = _ldiv_factor!(B, L, copy(B), workspace)
 
-# `B / F` solves `transpose(F) * transpose(X) = transpose(B)`, as LinearAlgebra does for `F'`
-# and `transpose(F)`.
-rdiv!(B::AbstractMatrix, L::Factor) = transpose(ldiv!(transpose(L), transpose(B)))
+rdiv!(B::AbstractMatrix, L::FactorOrAdjTrans) = _rdiv_factorization!(B, L)
 
 @inline function _check_ldiv_sizes(x, L, b)
     if size(L, 1) != size(b, 1)
