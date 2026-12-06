@@ -1261,6 +1261,19 @@ function (/)(x::SparseVectorOrView, a::Number)
     return SparseVector(length(x), Vector(nonzeroinds(x)), nonzeros(x) / a)
 end
 
+# LinearAlgebra scales a unit triangular matrix by copying it into `similar` of the
+# non-unit wrapper, which keeps a sparse parent's pattern with its values undefined, and
+# then scaling the whole parent. Scale instead the sparse copy, which stores the diagonal
+# and nothing outside the triangle.
+for (T, UT) in ((:UpperTriangular, :UnitUpperTriangular), (:LowerTriangular, :UnitLowerTriangular))
+    @eval begin
+        (*)(A::$UT{<:Any,<:SparseMatrixCSCOrView}, x::Number) = $T(sparse(A)) * x
+        (*)(x::Number, A::$UT{<:Any,<:SparseMatrixCSCOrView}) = x * $T(sparse(A))
+        (/)(A::$UT{<:Any,<:SparseMatrixCSCOrView}, x::Number) = $T(sparse(A)) / x
+        (\)(x::Number, A::$UT{<:Any,<:SparseMatrixCSCOrView}) = x \ $T(sparse(A))
+    end
+end
+
 
 # ---- Dense matrix * sparse vector ----
 

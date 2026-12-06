@@ -1222,6 +1222,18 @@ end
     @test mulcount(() -> dot(s, Symmetric(opcount_sparse(sparse(1.0I, 8, 8))), s)) == 2
 end
 
+@testset "scaling a unit triangular sparse matrix of a non-isbits eltype" begin
+    # stored entries on both sides of the diagonal, and a diagonal that is not stored
+    A = sparse(BigFloat[0 2; 3 4])
+    @testset "$UW" for (W, UW) in ((UpperTriangular, UnitUpperTriangular), (LowerTriangular, UnitLowerTriangular))
+        T, D = UW(A), UW(Matrix(A))
+        for (r, d) in ((2 * T, 2 * D), (T * 2, D * 2), (T / 2, D / 2), (2 \ T, 2 \ D))
+            @test r isa W{BigFloat,SparseMatrixCSC{BigFloat,Int}}
+            @test Matrix(r) == d
+        end
+    end
+end
+
 end # SparseTestsBase
 
 end # module
