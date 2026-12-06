@@ -2303,14 +2303,10 @@ const RealHermSymComplexHermSSL{Ti, Tr} = RealHermSymComplexHerm{Tr, <:SparseMat
 # CHOLMOD factorizes these by `cholesky`, so `\` takes the Hermitian solve of `solve.jl`.
 # The vector and the matrix right-hand sides have a method each, as in LinearAlgebra, so
 # that each is more specific than the methods of SparseArrays for any `Symmetric` or
-# `Hermitian` sparse matrix. A sparse right-hand side gives a dense solution, as it does for
-# any other sparse matrix, so it is copied into a dense one.
+# `Hermitian` sparse matrix. A sparse right-hand side takes the sparse solve of `solve.jl`.
 \(A::RealHermSymComplexHermSSL, B::StridedVector) = _hermitian_ldiv(A, B)
 \(A::RealHermSymComplexHermSSL, B::Union{StridedMatrix, AdjOrTrans{<:Any,<:StridedVecOrMat}}) =
     _hermitian_ldiv(A, B)
-\(A::RealHermSymComplexHermSSL, B::AbstractSparseVector) = _hermitian_ldiv(A, Vector(B))
-\(A::RealHermSymComplexHermSSL, B::Union{AbstractSparseMatrix, AdjOrTrans{<:Any,<:AbstractSparseVecOrMat}}) =
-    _hermitian_ldiv(A, Matrix(B))
 
 # `det`, `logdet` and `logabsdet` of a `Symmetric` or `Hermitian` sparse matrix take the
 # factorization of `solve.jl`, as `\` does, for the eltypes whose floating-point type CHOLMOD

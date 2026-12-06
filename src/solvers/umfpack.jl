@@ -15,7 +15,7 @@ import LinearAlgebra: Factorization, AdjointFactorization, TransposeFactorizatio
 using SparseArrays
 using SparseArrays: getcolptr, getrowval, getnzval, AbstractSparseMatrixCSC, _checkconvertible,
     _check_workspace_aliasing
-import SparseArrays: nnz, _lu_eltype, _lu_fallback
+import SparseArrays: nnz, _lu_eltype
 using SparseArrays: _rdiv_factorization!, _sparse_ldiv, _convert_solution, _ldiv_eltype, FixedSparseCSC,
     StridedVecOrMatMaybeAdjOrTrans
 
@@ -452,6 +452,10 @@ true
     As this library only supports sparse matrices with [`Float64`](@ref) or
     `ComplexF64` elements, `lu` converts `A` into a copy that is of type
     `SparseMatrixCSC{Float64}` or `SparseMatrixCSC{ComplexF64}` as appropriate.
+    Any other matrix, such as one of `BigFloat` or of dual numbers, or one with an index
+    type other than `Int32` or `Int64`, is factorized in Julia: `lu` then returns a
+    `LinearAlgebra.LU` with sparse factors, computed with partial pivoting and no
+    fill-reducing column ordering, and takes only the keywords `check` and `allowsingular`.
 
 [^ACM832]: Davis, Timothy A. (2004b). Algorithm 832: UMFPACK V4.3---an Unsymmetric-Pattern Multifrontal Method. ACM Trans. Math. Softw., 30(2), 196–199. [doi:10.1145/992200.992206](https://doi.org/10.1145/992200.992206)
 """
@@ -468,21 +472,6 @@ _lu_eltype(::Type{Float64}, ::Type{<:UMFITypes}) = Float64
 _lu_eltype(::Type{ComplexF64}, ::Type{<:UMFITypes}) = ComplexF64
 _lu_eltype(::Type{<:Union{Float16,Float32}}, ::Type{<:UMFITypes}) = Float64
 _lu_eltype(::Type{<:Union{ComplexF16,ComplexF32}}, ::Type{<:UMFITypes}) = ComplexF64
-
-# A matrix that UMFPACK does not take: a float throws, and any other eltype is converted by
-# `float` and tried again, unless `float` keeps it, as it does for a dual number.
-_lu_fallback(A::Union{AbstractSparseMatrixCSC{T},AbstractSparseMatrixCSC{Complex{T}}};
-    kws...) where {T<:AbstractFloat} = _throw_lu_unsupported(A)
-function _lu_fallback(A::AbstractSparseMatrixCSC; kws...)
-    B = float(A)
-    eltype(B) === eltype(A) && _throw_lu_unsupported(A)
-    return lu(B; kws...)
-end
-_throw_lu_unsupported(A) =
-    throw(ArgumentError(string("matrix type ", typeof(A), " not supported. ",
-    "Try lu(convert(SparseMatrixCSC{Float64/ComplexF64,Int}, A)) for ",
-    "sparse floating point LU using UMFPACK or lu(Array(A)) for generic ",
-    "dense LU.")))
 
 # We could do this as lu(A') = lu(A)' with UMFPACK, but the user could want to do one over the other
 lu(A::AdjOrTrans{T,S}; kws...) where {T<:UMFVTypes, S<:AbstractSparseMatrixCSC{T}} =
