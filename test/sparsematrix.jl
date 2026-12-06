@@ -964,6 +964,16 @@ end
         end
     end
 
+    @static if COMPREHENSIVE
+    @testset "stored values equal to zero under the ordering" begin
+        # they keep their order relative to the structural zeros, as in the stable dense sort
+        A = sparse([1, 3, 2, 3, 2], [1, 1, 2, 2, 3], [0.3, 0.2, 0.4, -0.3, 0.1], 4, 3)
+        for dims in (1, 2), kws in ((; by=round), (; by=round, rev=true))
+            @test mismatch(sort(A; dims, kws...), sort(Matrix(A); dims, kws...)) === nothing
+        end
+    end
+    end
+
     @testset "shared scratch buffer" begin
         # each column is sorted with one shared scratch buffer rather than a fresh one
         # per column, so the allocation count does not grow with the number of columns;
