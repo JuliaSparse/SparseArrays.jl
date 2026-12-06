@@ -9,7 +9,8 @@
 # Names: `_trimatdiv!` solves with a sparse triangle into a dense destination, and is what
 # LinearAlgebra's `generic_trimatdiv!` calls; `_bystructure` picks the method of `\` and
 # `factorize` from the structure of a sparse matrix, `_sparse_ldiv` is that method for `\`,
-# and the other `_sparse_*` helpers convert its factor and solution.
+# and the other `_sparse_*` helpers convert its factor and solution; `_hermitian_ldiv` is the
+# method of `\` for a Hermitian matrix that a solver factorizes by `cholesky`.
 #
 # Sections, in order:
 # - Result containers for `\` and `/`
@@ -345,6 +346,17 @@ _sparse_wide_ldiv(op, A, B) = _sparse_solversolve(identity, qr(op(_qr_matrix(A, 
     _sparse_ldiv(wrapperop(xA), parent(xA), B)
 
 \(A::Transpose{<:Complex,<:Hermitian{<:Complex,<:AbstractSparseMatrixCSC}}, B::VecOrMat) = copy(A) \ B
+
+# `\` for a Hermitian matrix that a solver factorizes by `cholesky`, and whose `\` methods
+# call this: the Cholesky factorization when `A` is positive definite, and otherwise the LU
+# factorization of the full matrix.
+function _hermitian_ldiv(A::HermOrSym{<:Any,<:SparseMatrixCSC}, B)
+    T = typeof(one(eltype(A)) \ one(eltype(B)))
+    F = cholesky(A; check = false)
+    LinearAlgebra.issuccess(F) && return convert(AbstractArray{T}, \(F, B))
+    full = SparseMatrixCSC{eltype(A), indtype(A)}(A)
+    return convert(AbstractArray{T}, \(lu(full), B))
+end
 
 
 # ---- `factorize` ----

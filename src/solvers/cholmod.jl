@@ -23,7 +23,8 @@ import LinearAlgebra: (\), AdjointFactorization, TransposeFactorization,
                  lowrankdowndate, lowrankdowndate!, lowrankupdate, lowrankupdate!
 
 using SparseArrays
-using SparseArrays: getcolptr, getrowval, getnzval, AbstractSparseVecOrMat, FixedSparseCSC, _unsafe_unfix
+using SparseArrays: getcolptr, getrowval, getnzval, AbstractSparseVecOrMat, FixedSparseCSC, _unsafe_unfix,
+    _hermitian_ldiv
 export
     Dense,
     Factor,
@@ -2273,20 +2274,11 @@ const FactorComponentRHS = Union{StridedVecOrMatMaybeAdjOrTrans, SparseVectorOrM
 
 const RealHermSymComplexHermSSL{Ti, Tr} = RealHermSymComplexHerm{Tr, <:SparseMatrixCSC{<:Any, Ti}} where {Ti<:ITypes, Tr<:Union{Float64, Float32, Float16}}
 
-function _hermitian_ldiv(A::RealHermSymComplexHermSSL{Ti}, B::StridedVecOrMatMaybeAdjOrTrans) where {Ti}
-    T = typeof(one(eltype(A)) \ one(eltype(B)))
-    F = cholesky(A; check = false)
-    if issuccess(F)
-        return convert(AbstractArray{T}, \(F, B))
-    else
-        return convert(AbstractArray{T}, \(lu(SparseMatrixCSC{eltype(A), Ti}(A)), B))
-    end
-end
-
 _throw_sparse_rhs() =
     throw(ArgumentError("self-adjoint sparse system solve not implemented for sparse rhs B," *
         " consider to convert B to a dense array"))
 
+# CHOLMOD factorizes these by `cholesky`, so `\` takes the Hermitian solve of `solve.jl`.
 # The vector and the matrix right-hand sides have a method each, as in LinearAlgebra, so
 # that each is more specific than the methods of SparseArrays for any `Symmetric` or
 # `Hermitian` sparse matrix.
