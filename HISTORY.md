@@ -27,7 +27,8 @@ Changes on `main` that no release branch has yet.
   [#1205], [#1212]).
 * **Faster:** `\` with a `Symmetric` or `Hermitian` sparse matrix that CHOLMOD does not
   take, such as a view or a complex symmetric or integer matrix, factorizes it as a sparse
-  matrix instead of a dense one ([#1230]).
+  matrix instead of a dense one. `det`, `logdet` and `logabsdet` of a `Symmetric` or
+  `Hermitian` sparse matrix take the same sparse factorization as `\` ([#1230], [#1239]).
 
 ## Julia v1.14
 
@@ -956,6 +957,7 @@ Released with Julia v1.0.0 on 2018-08-08. SuiteSparse 4.4.5.
 [#1209]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1209
 [#1212]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1212
 [#1230]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1230
+[#1239]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1239
 [JuliaLang/julia#24980]: https://github.com/JuliaLang/julia/pull/24980
 [JuliaLang/julia#28242]: https://github.com/JuliaLang/julia/pull/28242
 [JuliaLang/julia#28469]: https://github.com/JuliaLang/julia/pull/28469

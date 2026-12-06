@@ -224,6 +224,16 @@ end
     @test @inferred(Symmetric(sparse(Rational{Int}[4 0; 0 4])) \ Rational{Int}[1, 2]) isa Vector{Float64}
 end
 
+@testset "det of a Symmetric or Hermitian sparse matrix" begin
+    # it takes the Cholesky factorization of a positive definite matrix and the LU of another,
+    # as `\` does, instead of LinearAlgebra's Bunch-Kaufman, which reads every element; its
+    # result has the eltype of the dense one, here not the eltype that the solvers work in
+    for A in (sparse(Float16[4 1; 1 4]), sparse(Float16[1 2; 2 1])), W in (Symmetric, Hermitian)
+        @test @inferred(det(W(A))) isa Float16
+        @test det(W(A)) ≈ det(W(Matrix(A)))
+    end
+end
+
 @testset "AMD and COLAMD wrappers" begin
     L = SparseArrays.LibSuiteSparse
     # an arrow matrix pointing the wrong way: a good ordering puts the full column last

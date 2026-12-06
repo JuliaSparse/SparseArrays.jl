@@ -5,7 +5,8 @@
 # stored entries, so it lives with the products in `matmul.jl`. The factorizations belong to
 # the solvers, in `solvers/`, and are reached only through the generic `lu`, `qr`, `lq`,
 # `cholesky`, `factorize` and `\`. Sparse `lu` picks here the eltype a matrix is factorized in
-# and the solver that factorizes it.
+# and the solver that factorizes it, and the determinant of a Hermitian matrix the factorization
+# that it is taken from.
 #
 # Names: `_trimatdiv!` solves with a sparse triangle into a dense destination, and is what
 # LinearAlgebra's `generic_trimatdiv!` calls; `_bystructure` picks the method of `\` and
@@ -13,7 +14,8 @@
 # and the other `_sparse_*` helpers convert its factor and solution; `_hermitian_ldiv` is the
 # method of `\` for a Hermitian matrix that a solver factorizes by `cholesky`; `_lu_eltype`
 # is the eltype a solver takes a sparse matrix in for `lu`, and `_lu_fallback` is `lu` for a
-# matrix that no solver takes.
+# matrix that no solver takes; `_symherm_det`, `_symherm_logdet` and `_symherm_logabsdet` are
+# `det`, `logdet` and `logabsdet` of a `Symmetric` or `Hermitian` matrix that the solvers take.
 #
 # Sections, in order:
 # - Result containers for `\` and `/`
@@ -22,6 +24,7 @@
 # - Sparse matrix \ dense: the method by structure
 # - Sparse `lu`: the solver by eltype
 # - `factorize`
+# - `det`, `logdet` and `logabsdet` of a Hermitian matrix
 
 
 # ---- Result containers for `\` and `/` ----
@@ -403,4 +406,52 @@ function factorize(A::RealHermSymComplexHerm{<:Union{Float32,Float64},<:Abstract
     LinearAlgebra.issuccess(F) && return F
     # an indefinite matrix may need pivoting, which only the LU does, as in `\`
     return lu(A)
+end
+
+
+# ---- `det`, `logdet` and `logabsdet` of a Hermitian matrix ----
+
+# LinearAlgebra takes these of a `Symmetric` or `Hermitian` matrix from its Bunch-Kaufman
+# factorization, which reads every element of a sparse matrix. A solver that factorizes `A` by
+# `cholesky` defines them to call these instead, which take the factorization that `\` takes:
+# the Cholesky factorization when `A` is positive definite, and otherwise the LU factorization
+# of the full matrix. A complex symmetric matrix, which is not Hermitian, takes the LU
+# factorization.
+function _symherm_detfactor(A::RealHermSymComplexHerm{<:Any,<:SparseMatrixCSC})
+    F = cholesky(A; check = false)
+    LinearAlgebra.issuccess(F) && return F
+    return _symherm_lu(A)
+end
+_symherm_detfactor(A::Symmetric{<:Complex,<:SparseMatrixCSC}) = _symherm_lu(A)
+function _symherm_lu(A)
+    full = SparseMatrixCSC(A)
+    return lu(full; check = false)
+end
+
+# The results have the types and the semantics of LinearAlgebra's, which takes `logabsdet`,
+# `logdet` and `det` of its factorization in the floating-point type of `A`, and the real part
+# of each for a Hermitian matrix. The sign of the determinant of a Hermitian matrix is real, so
+# that `logdet` of a real matrix whose determinant is negative throws a `DomainError`, while
+# that of a complex Hermitian one is the logarithm of the absolute value.
+function _symherm_logabsdet_float(A)
+    T = float(eltype(A))
+    d, s = logabsdet(_symherm_detfactor(A))
+    return convert(real(T), d), convert(T, _symherm_sign(A, s))
+end
+_symherm_sign(::Symmetric{<:Complex}, s) = s
+_symherm_sign(::HermOrSym, s) = sign(real(s))
+_symherm_real(::Symmetric{<:Complex}, x) = x
+_symherm_real(::HermOrSym, x) = real(x)
+
+function _symherm_logabsdet(A)
+    d, s = _symherm_logabsdet_float(A)
+    return _symherm_real(A, d), _symherm_real(A, s)
+end
+function _symherm_logdet(A)
+    d, s = _symherm_logabsdet_float(A)
+    return _symherm_real(A, d + log(s))
+end
+function _symherm_det(A)
+    d, s = _symherm_logabsdet_float(A)
+    return _symherm_real(A, exp(d) * s)
 end
