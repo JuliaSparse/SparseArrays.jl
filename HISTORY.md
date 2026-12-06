@@ -162,8 +162,9 @@ A[true, 1]       # v1.13: 1.0; v1.14: ArgumentError
 * **Changed:** Scaling a sparse array by `NaN` or `Inf` with `rmul!`, `lmul!`, `mul!` or `x
   * NaN`, the outer product `x .* y'`, and `prod` propagate the non-finite value to the
   unstored entries, as for dense arrays ([#1065], [#1077], [#1101]).
-* **Changed:** `kron` with a view of a sparse matrix, and `diff` of a sparse view, transpose
-  or adjoint, return sparse results ([#953], [#1078], [#1118]).
+* **Changed:** `kron` with a view of a sparse matrix, and `diff` of a sparse vector or of a
+  sparse view, transpose or adjoint, return sparse results; `diff` of a `SparseVector` was a
+  dense `Vector` ([#953], [#1078], [#1118]).
 * **Faster:** Broadcasts of a sparse array with a scalar or a dense array, such as `A .+ 1`,
   skip the dense copy of the sparse operand ([#982], [#983], [#1105]).
 * **Faster:** Sparse broadcast grows its result storage on demand instead of allocating the
