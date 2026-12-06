@@ -495,7 +495,15 @@ end
         # a `CartesianIndex` start
         @test findnext(!iszero, x, CartesianIndex(3)) == 5
         @test findprev(!iszero, x, CartesianIndex(4)) == 2
+        # the searches return `Int` like dense too
+        for w in (x, view(x, :))
+            @test @inferred(Nothing, findfirst(!iszero, w)) === 2
+            @test @inferred(Nothing, findnext(!iszero, w, 3)) === 5
+            @test @inferred(Nothing, findprev(<(0), w, 6)) === 5
+            @test @inferred(Nothing, findlast(!iszero, w)) === 5
+        end
         b = SparseVector(6, Ti[2, 3, 5], [true, false, true])
+        @test @inferred(Nothing, findfirst(b)) === 2
         @test @inferred(findall(b)) == findall(Vector(b)) == [2, 5]
         @test typeof(findall(b)) === Vector{Int}
         @test findall(p -> false, x) == Int[]

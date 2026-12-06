@@ -905,12 +905,13 @@ function findnz(x::AdjOrTransSparseVectorOrView)
     return (I, J, V)
 end
 
+# Like `findall` and dense vectors, these return `Int` indices whatever the index type.
 function _sparse_findnextnz(v::SparseVectorOrView, i::Integer)
     n = searchsortedfirst(nonzeroinds(v), i)
     if n > length(nonzeroinds(v))
         return nothing
     else
-        return nonzeroinds(v)[n]
+        return Int(nonzeroinds(v)[n])
     end
 end
 
@@ -919,7 +920,7 @@ function _sparse_findprevnz(v::SparseVectorOrView, i::Integer)
     if iszero(n)
         return nothing
     else
-        return nonzeroinds(v)[n]
+        return Int(nonzeroinds(v)[n])
     end
 end
 
