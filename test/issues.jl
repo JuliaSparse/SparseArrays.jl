@@ -1222,6 +1222,19 @@ end
     @test mulcount(() -> dot(s, Symmetric(opcount_sparse(sparse(1.0I, 8, 8))), s)) == 2
 end
 
+@testset "sparse diff gives the signed zeros of dense diff" begin
+    # `0 - v` beside an unstored entry, `v - u` of two stored ones, and a `-0.0` stays stored
+    for x in (sparsevec([1], [0.0], 2), sparsevec([1, 2], [0.0, -0.0], 2), SparseVector(2, [1], [3.0 + 0im]))
+        @test isequal(Vector(diff(x)), diff(Vector(x)))
+    end
+    A = sparse([1], [1], [0.0], 2, 2)
+    @test isequal(Matrix(diff(A; dims=2)), diff(Matrix(A); dims=2))
+    @test isequal(Matrix(diff(A'; dims=1)), diff(Matrix(A'); dims=1))
+    # the differences of an adjoint are those of its conjugated entries
+    C = sparse([1, 1], [1, 2], [1.0 + 1im, 2.0 + 1im])
+    @test isequal(Matrix(diff(C'; dims=1)), diff(Matrix(C'); dims=1))
+end
+
 end # SparseTestsBase
 
 end # module
