@@ -430,6 +430,19 @@ end
         @test_throws DimensionMismatch qr(fixture(Float64, n, m))' \ zeros(m)
     end
 
+    @testset "a right-hand side that is not strided, and B / F" begin
+        A = fullrank(Float64, m, n)
+        F = qr(A)
+        M = reshape(collect(1.0:2m), 2, m)
+        @test ldiv!(zeros(n, 2), F, M'; workspace = SPQR.SpqrWS(F)) == F \ M'
+        @static COMPREHENSIVE && @test ldiv!(zeros(n, 2), F, M') == F \ M'
+        S = qr(fullrank(Float64, n, n))
+        N = reshape(collect(1.0:2n), 2, n)
+        @test ldiv!(S, copy(N)') == S \ N'
+        @test N / F ≈ N / Array(A)
+        @static COMPREHENSIVE && @test M / F' ≈ M / Array(A)'
+    end
+
     @testset "aliased X and B" begin
         # B is gathered into the workspace before X is written, so X may alias B
         F = qr(fullrank(Float64, n, n))
