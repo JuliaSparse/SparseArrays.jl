@@ -734,7 +734,9 @@ function opnorm2est(A::AbstractSparseMatrixCSC, tol::Real=1e-10, maxiter::Intege
     passed = false
     for k in 1:maxiter
         if iszero(α[k])
-            σ = first(_leading_ritz(α, β, k - 1))
+            # the subspaces are invariant, and the singular values of `B_k` are exact: its
+            # last column keeps `β[k-1]`, which couples `v_k` to them
+            σ = first(_leading_ritz(α, β, k))
             break
         end
         u ./= α[k] * s
