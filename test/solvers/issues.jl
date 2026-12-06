@@ -303,6 +303,15 @@ end
     @test cond(sparse(Float32[1 2; 3 4]), 1) isa Float32
 end
 
+@testset "a wide rank-deficient system with no solution has the minimum-norm least-squares solution" begin
+    A = sparse([1.0 0 im 0; 0 1 0 1; 1 0 im 0])   # of rank 2, the third row is the first
+    b = [1.0, 2.0, 3.0]                            # but b[3] != b[1]
+    x = Matrix(A) \ b
+    @test A \ b ≈ x
+    @test lq(A) \ b ≈ x
+    @test transpose(copy(transpose(A))) \ b ≈ x
+end
+
 @testset "the names SuiteSparse.jl binds exist" begin
     # JuliaSparse/SuiteSparse.jl, which Julia ships as a stdlib, binds these at load time
     for name in (:increment, :increment!, :decrement, :decrement!, :LibSuiteSparse,
