@@ -1111,18 +1111,18 @@ end
 
 ### Solve with Factorization
 
-ldiv!(lu::UmfpackLU{T}, B::StridedVecOrMat{T}; workspace=nothing) where {T<:UMFVTypes} =
-    ldiv!(B, lu, copy(B); workspace)
-ldiv!(translu::TransposeFactorization{T,<:UmfpackLU{T}}, B::StridedVecOrMat{T}; workspace=nothing) where {T<:UMFVTypes} =
-    ldiv!(B, translu, copy(B); workspace)
-ldiv!(adjlu::AdjointFactorization{T,<:UmfpackLU{T}}, B::StridedVecOrMat{T}; workspace=nothing) where {T<:UMFVTypes} =
-    ldiv!(B, adjlu, copy(B); workspace)
-ldiv!(lu::UmfpackLU{Float64}, B::StridedVecOrMat{<:Complex}; workspace=nothing) =
-    ldiv!(B, lu, copy(B); workspace)
-ldiv!(translu::TransposeFactorization{Float64,<:UmfpackLU{Float64}}, B::StridedVecOrMat{<:Complex}; workspace=nothing) =
-    ldiv!(B, translu, copy(B); workspace)
-ldiv!(adjlu::AdjointFactorization{Float64,<:UmfpackLU{Float64}}, B::StridedVecOrMat{<:Complex}; workspace=nothing) =
-    ldiv!(B, adjlu, copy(B); workspace)
+# `F`, `F'` and `transpose(F)`, each with the UMFPACK system it solves.
+const UmfpackLUs{T} = Union{UmfpackLU{T},TransposeFactorization{T,<:UmfpackLU{T}},
+                            AdjointFactorization{T,<:UmfpackLU{T}}}
+_umfpack_sys(F::UmfpackLU) = (F, UMFPACK_A)
+_umfpack_sys(F::TransposeFactorization) = (parent(F), UMFPACK_Aat)
+_umfpack_sys(F::AdjointFactorization) = (parent(F), UMFPACK_At)
+
+# The right-hand side has the eltype of the factorization, or is complex for a real one.
+ldiv!(F::UmfpackLUs{T}, B::StridedVecOrMat{T}; workspace=nothing) where {T<:UMFVTypes} =
+    ldiv!(B, F, copy(B); workspace)
+ldiv!(F::UmfpackLUs{Float64}, B::StridedVecOrMat{<:Complex}; workspace=nothing) =
+    ldiv!(B, F, copy(B); workspace)
 
 function ldiv!(lu::Union{UmfpackLU,UMFAdjOrTransLU}, B::AdjOrTrans{<:Any,<:StridedVecOrMat}; workspace=nothing)
     LinearAlgebra.checkaliasing(B, lu)
@@ -1132,21 +1132,14 @@ function ldiv!(lu::Union{UmfpackLU,UMFAdjOrTransLU}, B::AdjOrTrans{<:Any,<:Strid
     return copyto!(B, X)
 end
 
-ldiv!(X::StridedVecOrMat{T}, lu::UmfpackLU{T}, B::StridedVecOrMat{T}; workspace=nothing) where {T<:UMFVTypes} =
-    _Aq_ldiv_B!(X, lu, B, UMFPACK_A, workspace)
-ldiv!(X::StridedVecOrMat{T}, translu::TransposeFactorization{T,<:UmfpackLU{T}}, B::StridedVecOrMat{T}; workspace=nothing) where {T<:UMFVTypes} =
-    (lu = parent(translu); _Aq_ldiv_B!(X, lu, B, UMFPACK_Aat, workspace))
-ldiv!(X::StridedVecOrMat{T}, adjlu::AdjointFactorization{T,<:UmfpackLU{T}}, B::StridedVecOrMat{T}; workspace=nothing) where {T<:UMFVTypes} =
-    (lu = parent(adjlu); _Aq_ldiv_B!(X, lu, B, UMFPACK_At, workspace))
-ldiv!(X::StridedVecOrMat{Tb}, lu::UmfpackLU{Float64}, B::StridedVecOrMat{Tb}; workspace=nothing) where {Tb<:Complex} =
-    _Aq_ldiv_B!(X, lu, B, UMFPACK_A, workspace)
-ldiv!(X::StridedVecOrMat{Tb}, translu::TransposeFactorization{Float64,<:UmfpackLU{Float64}}, B::StridedVecOrMat{Tb}; workspace=nothing) where {Tb<:Complex} =
-    (lu = parent(translu); _Aq_ldiv_B!(X, lu, B, UMFPACK_Aat, workspace))
-ldiv!(X::StridedVecOrMat{Tb}, adjlu::AdjointFactorization{Float64,<:UmfpackLU{Float64}}, B::StridedVecOrMat{Tb}; workspace=nothing) where {Tb<:Complex} =
-    (lu = parent(adjlu); _Aq_ldiv_B!(X, lu, B, UMFPACK_At, workspace))
+ldiv!(X::StridedVecOrMat{T}, F::UmfpackLUs{T}, B::StridedVecOrMat{T}; workspace=nothing) where {T<:UMFVTypes} =
+    _Aq_ldiv_B!(X, F, B, workspace)
+ldiv!(X::StridedVecOrMat{Tb}, F::UmfpackLUs{Float64}, B::StridedVecOrMat{Tb}; workspace=nothing) where {Tb<:Complex} =
+    _Aq_ldiv_B!(X, F, B, workspace)
 
-function _Aq_ldiv_B!(X::StridedVecOrMat, lu::UmfpackLU, B::StridedVecOrMat, transposeoptype,
+function _Aq_ldiv_B!(X::StridedVecOrMat, F::UmfpackLUs, B::StridedVecOrMat,
                      workspace::Union{Nothing,UmfpackWS})
+    lu, transposeoptype = _umfpack_sys(F)
     LinearAlgebra.checkaliasing(X, lu) # X may be B, which is copied below
     _check_workspace_aliasing(workspace, X, B, lu)
     checksquare(lu)
@@ -1161,29 +1154,17 @@ function _Aq_ldiv_B!(X::StridedVecOrMat, lu::UmfpackLU, B::StridedVecOrMat, tran
     _AqldivB_kernel!(X, lu, B, transposeoptype, workspace === nothing ? UmfpackWS(lu) : workspace)
     return X
 end
-function _AqldivB_kernel!(x::StridedVector{T}, lu::UmfpackLU{T},
-                          b::StridedVector{T}, transposeoptype, workspace) where {T<:UMFVTypes}
-    solve!(x, lu, b, transposeoptype; workspace)
-end
-function _AqldivB_kernel!(X::StridedMatrix{T}, lu::UmfpackLU{T},
-                          B::StridedMatrix{T}, transposeoptype, workspace) where {T<:UMFVTypes}
+# A vector is solved as the one column of a matrix.
+function _AqldivB_kernel!(X::StridedVecOrMat{T}, lu::UmfpackLU{T},
+                          B::StridedVecOrMat{T}, transposeoptype, workspace) where {T<:UMFVTypes}
     for col in axes(X, 2)
         solve!(view(X, :, col), lu, view(B, :, col), transposeoptype; workspace)
     end
 end
-function _AqldivB_kernel!(x::StridedVector{Tb}, lu::UmfpackLU{Float64},
-                          b::StridedVector{Tb}, transposeoptype, workspace) where Tb<:Complex
-    r = similar(b, Float64)
-    i = similar(b, Float64)
-    c = similar(b, Float64)
-    c .= real.(b)
-    solve!(r, lu, c, transposeoptype; workspace)
-    c .= imag.(b)
-    solve!(i, lu, c, transposeoptype; workspace)
-    map!(complex, x, r, i)
-end
-function _AqldivB_kernel!(X::StridedMatrix{Tb}, lu::UmfpackLU{Float64},
-                          B::StridedMatrix{Tb}, transposeoptype, workspace) where Tb<:Complex
+# A complex right-hand side of a real factorization is solved for its real and its imaginary
+# part, one column at a time.
+function _AqldivB_kernel!(X::StridedVecOrMat{Tb}, lu::UmfpackLU{Float64},
+                          B::StridedVecOrMat{Tb}, transposeoptype, workspace) where Tb<:Complex
     r = similar(B, Float64, size(B, 1))
     i = similar(B, Float64, size(B, 1))
     c = similar(B, Float64, size(B, 1))
