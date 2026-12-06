@@ -352,6 +352,15 @@ end
             @test C == R
             @test nnz(C) == 1
         end
+        @static if COMPREHENSIVE
+        # a sparse argument that stores every entry gives a dense result its signed zeros
+        @test isequal((spzeros(T, 3, 2) ./ sparse(x))::Matrix{T}, zeros(T, 3, 2) ./ x)
+        @test isequal((spzeros(T, 3, 2) ./ sparse([x -x]))::Matrix{T}, zeros(T, 3, 2) ./ [x -x])
+        @test isequal((sparse(x) .\ spzeros(T, 3, 2))::Matrix{T}, x .\ zeros(T, 3, 2))
+        # `f` is not taken at a zero of a row that the matrix stores in full
+        g(a, b) = sqrt(a - b) + 1
+        @test g.(sparse(T[2 3; 0 0]), sparse(T[1, -1]))::Matrix{T} == g.(T[2 3; 0 0], T[1, -1])
+        end
         # zeros of the dense argument still give `Inf` and `NaN`, and only those rows fill
         x0 = T[1, 0, 2]
         C = (A .+ sparse(T[0 0; 0 0; 0 1])) ./ x0
