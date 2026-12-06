@@ -311,11 +311,16 @@ anysparse(X::T, Xs::T...) where {T} = anysparse(X)
 # is splatted, so the sparse branch of a concatenation is not inferred for dense arguments.
 anysparse(::Union{DenseArray,Number}, ::Vararg{Union{DenseArray,Number}}) = false
 
-# The result is sparse only when some input is sparse and every input has a `Number`
-# eltype; otherwise `zero` may not exist and Base's dense `cat` handles it (#71).
-_concatsparse(X...) = anysparse(X...) && _allnumeric(X...)
+# The result is sparse when some input is sparse and every input has a `Number` eltype, or
+# when every input is a sparse matrix or vector or a view of one, whose stored entries are
+# copied without needing `zero`, as `hcat` and `vcat` of sparse matrices do. Otherwise
+# `zero` may not exist and Base's dense `cat` handles it (#71).
+_concatsparse(X...) = anysparse(X...) && (_allnumeric(X...) || _allsparse(X...))
 _allnumeric() = true
 _allnumeric(X, Xs...) = eltype(X) <: Number && _allnumeric(Xs...)
+_allsparse() = true
+_allsparse(X, Xs...) = X isa Union{SparseMatrixCSCOrSubArray,SparseVectorOrView,AbstractSparseVector,
+    SparseVectorPartialView} && _allsparse(Xs...)
 # Base's dense concatenation allocates its result with `similar` of the first array. When
 # that array is sparse the result is too, and filling it needs `zero`, which a non-`Number`
 # eltype may not have, so the sparse inputs are made dense before Base sees them (#71)
@@ -562,13 +567,15 @@ end
 const _NumericSparseConcatGroup = Union{AbstractVecOrMat{<:Number},Number}
 Base.@constprop :aggressive Base._cat(dims, X1::_NumericSparseConcatGroup, X::_NumericSparseConcatGroup...) =
     length(X) < _MAX_SPECIALIZED_CAT_ARGS ? cat_internal(dims, X1, X...) : _cat_long(dims, X1, X...)
-# With a non-`Number` array, `cat` does not reach the hook above, and Base's `cat` would
-# allocate a sparse result when a sparse array comes first; see `_densesparse`. This is a
+# With a non-`Number` array, `cat` does not reach the hook above. Sparse arrays alone go to
+# the sparse kernel, as in `hcat`; otherwise Base's `cat` would allocate a sparse result
+# when a sparse array comes first, so they are made dense; see `_densesparse`. This is a
 # method of `cat`, which Base defines only for `A...`, because a method of `_cat` taking a
 # sparse array first is ambiguous with Base's `_cat(dims, A::AbstractArray{T}...)`.
 const _SparseCatLeader = Union{AbstractSparseVecOrMat,AdjOrTrans{<:Any,<:AbstractSparseVecOrMat}}
 @inline function Base.cat(X1::_SparseCatLeader, X::Vararg{Any,N}; dims) where {N}
     _allnumeric(X1, X...) && return Base._cat(dims, X1, X...)
+    _allsparse(X1, X...) && return _sparse_cat_t(dims, promote_eltype(X1, X...), X1, X...)
     return Base._cat(dims, _densesparse(X1), map(_densesparse, X)...)
 end
 # Numbers alone are not sparse: the methods for them below disambiguate against Base's
