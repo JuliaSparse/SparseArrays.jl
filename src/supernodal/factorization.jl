@@ -257,10 +257,14 @@ end
 const _SupernodalOp = Union{SupernodalLU, TransposeFactorization{<:Any, <:SupernodalLU},
     AdjointFactorization{<:Any, <:SupernodalLU}}
 
+# B := B / F, solved as op(F) * op(X) = op(B) as for the other sparse factorizations
+LinearAlgebra.rdiv!(B::AbstractMatrix, F::_SupernodalOp) = SparseArrays._rdiv_factorization!(B, F)
+
 # A sparse right-hand side is solved dense and its solution stored sparse, as `A \ B` stores it
 SparseArrays._factorindtype(::SupernodalLU{<:Any, Ti}) where {Ti} = Ti
 Base.:\(F::_SupernodalOp, B::SparseArrays.SparseSolveRHS) = SparseArrays._factorization_ldiv(F, B)
 Base.:/(B::SparseArrays.SparseRDivLHS, F::_SupernodalOp) = SparseArrays._factorization_rdiv(B, F)
+
 for TX in (AbstractVector, AbstractMatrix), TB in (AbstractVector, AbstractMatrix)
     @eval function LinearAlgebra.ldiv!(X::$TX, F::_SupernodalOp, B::$TB)
         _checksolve(F isa SupernodalLU ? F : parent(F), X, B)
