@@ -14,8 +14,9 @@ description: Open or update a pull request - branch, title, body with Before/Aft
 
 ## Title
 
-PRs are squash-merged with the title as the subject. It is imperative, names the API
-involved, and fits on one line of `git log --oneline`: one clause, not a list.
+PRs are squash-merged with the title as the subject. The title is imperative, names the
+API involved, and fits on one line of `git log --oneline`: one clause, not a list. A
+backport PR is the exception: it is merged with a merge commit (see the `backport` skill).
 
 ## Body
 
@@ -66,8 +67,8 @@ dimension of a dense result small.
 
 ## Backports
 
-Leave the backport label to the maintainers. Assembling a backport is the `backport`
-skill.
+Adding a backport label is for the maintainers. Assembling a backport, and removing the
+label from a PR once it is picked, is the `backport` skill.
 
 ## Attribution
 
