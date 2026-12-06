@@ -207,6 +207,23 @@ end
     end
 end
 
+@testset "Symmetric and Hermitian sparse matrices that CHOLMOD does not take" begin
+    # these used to reach LinearAlgebra's dense Bunch-Kaufman, in O(n^3), and a `Float32`
+    # parent that is not a `SparseMatrixCSC` gave a `Float32` solution of a `Float64` system
+    H = sparse([4.0 1 0; 1 4 1; 0 1 4])
+    C = sparse(ComplexF64[4 1+im 0; 1+im 4 2; 0 2 4])   # complex symmetric, not Hermitian
+    b = [1.0, 2, 3]
+    for M in (Hermitian(view(H, :, :)), Symmetric(view(H, 1:3, 1:3)), Symmetric(C),
+              Symmetric(sparse([4 1 0; 1 4 1; 0 1 4])), Hermitian(SparseMatrixCSC{Float64,Int16}(H)),
+              Hermitian(SparseArrays.FixedSparseCSC(Float32.(H))))
+        x = @inferred M \ b
+        @test x isa typeof(Matrix(M) \ b)
+        @test x ≈ Matrix(M) \ b rtol = sqrt(eps(real(float(eltype(M)))))
+    end
+    # a diagonal matrix gives the eltype of the dense solve too
+    @test @inferred(Symmetric(sparse(Rational{Int}[4 0; 0 4])) \ Rational{Int}[1, 2]) isa Vector{Float64}
+end
+
 @testset "AMD and COLAMD wrappers" begin
     L = SparseArrays.LibSuiteSparse
     # an arrow matrix pointing the wrong way: a good ordering puts the full column last

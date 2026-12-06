@@ -16,6 +16,7 @@ using SparseArrays
 using SparseArrays: getcolptr, getrowval, getnzval, AbstractSparseMatrixCSC, _checkconvertible,
     _check_workspace_aliasing
 import SparseArrays: nnz
+using SparseArrays: _sparse_ldiv, _convert_solution, _ldiv_eltype, FixedSparseCSC
 
 import Serialization: AbstractSerializer, deserialize, serialize
 using Serialization
@@ -1279,4 +1280,37 @@ for Tv in (:Float64, :ComplexF64), Ti in UmfpackIndexTypes
         return control
     end
 end
+# A `Symmetric` or `Hermitian` sparse matrix that CHOLMOD does not take would reach
+# LinearAlgebra's dense Bunch-Kaufman, in O(n^3). The right-hand sides are the dense ones that
+# CHOLMOD's methods take, with a method for vectors and one for matrices, as there and in
+# LinearAlgebra, so that CHOLMOD's methods stay more specific; others keep LinearAlgebra's.
+const SymHermSolveRHS = (:StridedVector, :(Union{StridedMatrix, AdjOrTrans{<:Any,<:StridedVecOrMat}}))
+
+# A wrapper of a view of a sparse matrix, or of a `FixedSparseCSC`, copies its parent once,
+# in O(nnz), into a `SparseMatrixCSC`, and calls `\` again on the wrapper of the copy, which
+# CHOLMOD or the method below takes. A `SparseMatrixCSC` parent must not match here.
+symherm_wrap(A::Symmetric, P) = Symmetric(P, LinearAlgebra.sym_uplo(A.uplo))
+symherm_wrap(A::Hermitian, P) = Hermitian(P, LinearAlgebra.sym_uplo(A.uplo))
+sparsecopy(P::FixedSparseCSC) = SparseMatrixCSC(P)
+sparsecopy(P::SubArray{<:Any,2,<:AbstractSparseMatrixCSC}) = SparseMatrixCSC(parent(P)[parentindices(P)...])
+
+# Any other wrapper of a `SparseMatrixCSC`, such as a complex symmetric one or one of
+# integers, is solved as the full sparse matrix by its structure, with the LU where it is
+# not triangular, and its solution has the eltype that dense `\` gives. An index type that
+# UMFPACK does not take is widened to `Int` first.
+umfindices(S::SparseMatrixCSC{<:Any,<:UMFITypes}) = S
+umfindices(S::SparseMatrixCSC) = SparseMatrixCSC{eltype(S),Int}(S)
+function symherm_ldiv(A, B)
+    S = umfindices(sparse(A))
+    return _convert_solution(_ldiv_eltype(S, B), _sparse_ldiv(identity, S, B, Val(false)))
+end
+
+for TB in SymHermSolveRHS
+    @eval begin
+        \(A::HermOrSym{<:Any,<:Union{FixedSparseCSC,SubArray{<:Any,2,<:AbstractSparseMatrixCSC}}}, B::$TB) =
+            symherm_wrap(A, sparsecopy(parent(A))) \ B
+        \(A::HermOrSym{<:Any,<:SparseMatrixCSC}, B::$TB) = symherm_ldiv(A, B)
+    end
+end
+
 end # UMFPACK module

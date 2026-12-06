@@ -277,9 +277,8 @@ end
 # For an integer eltype the Hermitian branches of `\` and `factorize` below would reach
 # LinearAlgebra's generic `factorize(::HermOrSym)`, a dense Bunch-Kaufman in floating
 # point, so they take the sparse `lu` branch instead, which converts to floating
-# point like dense `\` does. Every other eltype keeps its path: floating point goes to
-# the sparse Cholesky/LDLt, and `Rational` to LinearAlgebra's Hermitian solve, which
-# converts it to floating point.
+# point like dense `\` does. Every other eltype is solved as a `Hermitian` wrapper, which
+# the solvers take, or else LinearAlgebra.
 _hermitian_solve(A::AbstractSparseMatrixCSC) =
     !(eltype(A) <: Union{Integer, Complex{<:Integer}}) && ishermitian(A)
 
@@ -325,13 +324,17 @@ _qr_matrix(A, ::Nothing) = A
 # `A` takes the QR factorization; a tall `op(A)`, for a wide `A`, needs that of `op(A)`
 # itself, while a wide `op(A)` takes the LQ factorization of `A`, or its QR when `op` is
 # a transpose or adjoint, either of which gives the minimum-norm solution.
-function _sparse_ldiv(op::F, A::AbstractSparseMatrixCSC, B::AbstractVecOrMat) where {F}
+# A Hermitian `A` is solved as `Hermitian(A)`, which a solver may take, unless `hermitian`
+# is `false`, when it takes the LU factorization as any other square matrix.
+function _sparse_ldiv(op::F, A::AbstractSparseMatrixCSC, B::AbstractVecOrMat,
+                      ::Val{hermitian} = Val(true)) where {F,hermitian}
     require_one_based_indexing(A, B)
     solve = X -> _sparse_solve(op, X, B)
     solversolve = X -> _sparse_solversolve(op, X, A, B)
+    square = A -> solversolve(lu(A))
     return _bystructure(A, A -> solve(Diagonal(diag(A))), A -> solve(LowerTriangular(A)),
-                        A -> solve(UpperTriangular(A)), A -> solve(Hermitian(A)),
-                        A -> solversolve(lu(A)), A -> solversolve(qr(_qr_matrix(A, B))),
+                        A -> solve(UpperTriangular(A)), hermitian ? A -> solve(Hermitian(A)) : square,
+                        square, A -> solversolve(qr(_qr_matrix(A, B))),
                         A -> _sparse_wide_ldiv(op, A, B))
 end
 _sparse_wide_ldiv(::typeof(identity), A, B) = _sparse_solversolve(identity, lq(_qr_matrix(A, B)), A, B)
