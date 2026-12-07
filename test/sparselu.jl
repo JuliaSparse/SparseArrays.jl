@@ -448,7 +448,11 @@ end
     # `\` and `factorize` take `sparselu`, which orders the matrix to reduce fill
     @test factorize(A) isa SparseLU{T}
     @test (A \ (A * x))::Vector{T} ≈ x
+    # a sparse right-hand side has a sparse solution, as with the solvers
+    Bs = sparse(T.([1 0; 0 0; 0 0; 0 2]))
+    @test mismatch(F \ Bs, Matrix(A) \ Matrix(Bs); approx=true, Ti=Int) === nothing
     @static if COMPREHENSIVE
+        @test mismatch(copy(Bs') / F, Matrix(Bs)' / Matrix(A); approx=true, Ti=Int) === nothing
         @test mismatch(F.L * F.U, Matrix(A)[F.p, :]) === nothing
         @test A' \ (A' * x) == x
         @test transpose(A) \ (transpose(A) * x) == x
