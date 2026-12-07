@@ -23,9 +23,19 @@ Sparse factorizations call SuiteSparse:
 | [`qr`](@ref SparseArrays.SPQR.qr) | [`SPQR.QRSparse`](@ref SparseArrays.SPQR.QRSparse) | SPQR |
 | [`lq`](@ref SparseArrays.SPQR.lq) | `SPQR.AdjointQRSparse`, the adjoint of `qr(A')` | SPQR |
 
+UMFPACK works in `Float64` and `ComplexF64` with `Int32` or `Int64` indices, and `lu`
+converts `Float16`, `Float32`, integer and rational matrices, real or complex, to these.
+Any other matrix, such as one of `BigFloat`, of dual numbers or of fixed-point numbers, or
+one with another index type, is factorized in Julia, in its own arithmetic: `lu` returns a
+`LinearAlgebra.LU` with sparse factors, computed with partial pivoting and no
+fill-reducing column ordering, while `\` and `factorize` use
+[`SparseArrays.sparselu`](@ref), which orders the matrix to reduce fill. Builds without the
+GPL-licensed libraries do so for every sparse matrix.
+
 For a sparse `A` and a dense `b`, `A \ b` picks a method from the structure of `A` and
 returns a dense result. `factorize(A)` makes the same choice and returns the
-factorization.
+factorization. With a sparse `b` the result is sparse, as described under *Sparse
+right-hand sides* in the SparseArrays manual.
 
 * Diagonal or triangular: substitution, no factorization.
 * Hermitian (symmetric, if real): [`cholesky`](@ref SparseArrays.CHOLMOD.cholesky). If
@@ -33,7 +43,8 @@ factorization.
   `factorize` returns the [`ldlt`](@ref SparseArrays.CHOLMOD.ldlt) factorization. The LDLt
   factorization does not pivot, so it can lose accuracy on a matrix with small diagonal
   entries even when that matrix is well conditioned; `lu(A)` and `A \ b` pivot.
-* Other square: [`lu`](@ref SparseArrays.UMFPACK.lu).
+* Other square: [`lu`](@ref SparseArrays.UMFPACK.lu), or for a matrix that UMFPACK does not
+  take, Hermitian or not, [`SparseArrays.sparselu`](@ref).
 * Tall: [`qr`](@ref SparseArrays.SPQR.qr), giving the least squares solution.
 * Wide: [`lq`](@ref SparseArrays.SPQR.lq), giving the minimum-norm solution, or the
   minimum-norm least-squares solution if `A` is rank deficient, as dense `\` does.

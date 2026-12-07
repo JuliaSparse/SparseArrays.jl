@@ -60,11 +60,16 @@ Everything that depends on the GPL SuiteSparse libraries lives in `src/solvers/`
 `test/solvers/`, and nowhere else. `Base.USE_GPL_LIBS` is checked once per tree, with
 `@static`: where `SparseArrays.jl` includes the solvers and where `test/runtests.jl` lists
 their suites. Other code reaches a solver only through the generic LinearAlgebra
-functions (`lu`, `qr`, `cholesky`, `\`), never by naming a solver module. A test that
-factorizes or solves with a sparse matrix goes in `test/solvers/`, whatever feature it is
-about: the other suites must pass on a build without GPL libraries.
-`.ci/check-gpl-usage.jl` enforces this, but cannot see a factorization of a sparse
-variable.
+functions (`lu`, `qr`, `cholesky`, `\`), never by naming a solver module; the one import
+from `LibSuiteSparse` outside `src/solvers/` is that of the BSD-licensed orderings AMD and
+COLAMD, which every build ships, into `sparselu.jl`. A test that reaches the GPL libraries
+goes in `test/solvers/`, whatever feature it is about: a sparse `lu`, `qr`, `cholesky`,
+`ldlt` or `factorize` of an eltype they take, and a solve with such a matrix that is square
+and not triangular and a dense right-hand side, or that is rectangular. A sparse
+right-hand side takes the dense route for a rectangular matrix, one that stores an Inf or
+a NaN, and an abstract eltype. The other suites must pass on a build without GPL
+libraries. `.ci/check-gpl-usage.jl` enforces this, but cannot see a factorization of a
+sparse variable.
 
 ## Layout
 
@@ -72,8 +77,11 @@ Files in `src/` and `test/` are named by area. `sparsevector.jl` holds everythin
 vectors except products (`matmul.jl`), solves (`solve.jl`) and concatenation
 (`concatenation.jl`); `matmul.jl` also holds the division by a number or a `Diagonal`,
 which scales like a product; `solve.jl` holds `\`, `/`, `ldiv!` with triangles,
-`factorize` and the choice of eltype and solver for sparse `lu`, and reaches the
-factorizations only through the generic functions;
+`factorize` and the choice of eltype and solver for sparse `lu`, and reaches the solvers
+only through the generic functions; `btfperm.jl` holds the block triangular form, and
+`sparselu.jl` the factorization and solves written in Julia: `sparselu`, the triangular
+solve and LU behind `\` with a sparse right-hand side, and `lu` of an eltype that no solver
+takes;
 `linalg.jl` holds `dot`, `kron`, norms and the LinearAlgebra wrappers; the shared dispatch
 aliases live in `SparseArrays.jl`.
 
@@ -155,8 +163,9 @@ How an operation dispatches:
   already know, never `findnz` to materialize.
 - **Follow dense semantics** where sparse behaviour is in doubt: shapes, promotion,
   aliasing, NaN and signed zeros. Products and solves follow the dense factor: sparse
-  times dense is dense, sparse times a banded structured type stays sparse, solves return
-  dense. A result that would store every entry is dense (sparse `+` or `-` with a dense
+  times dense is dense, sparse times a banded structured type stays sparse, and a solve
+  with a sparse matrix returns sparse for a sparse right-hand side and dense for a dense
+  one. A result that would store every entry is dense (sparse `+` or `-` with a dense
   array or a scalar, a broadcast of a function that is not zero at zero). Decide it from
   the function and argument types so it stays inferable, and look at the shape of the
   result before densifying an argument.
@@ -195,8 +204,11 @@ How an operation dispatches:
   `with_aqua` so a failure leaves Base CI's worker usable.
 - Placement: triangular products and solves in `triangular.jl`; all concatenation in
   `concatenation.jl`; every other product in `matmul.jl`, except the vector `axpy!` and
-  `dot` in `sparsevector.jl`; `transpose`, `adjoint` and `permute` in `sparsematrix.jl`.
-  The files in `test/solvers/` carry no GPL guards of their own.
+  `dot` in `sparsevector.jl`; `transpose`, `adjoint` and `permute` in `sparsematrix.jl`;
+  `btfperm` and `sprank` in `btfperm.jl`; `sparselu`, `lu` of an eltype that no solver
+  takes, and `\` with a sparse matrix and a sparse right-hand side in `sparselu.jl`, except
+  the routes to the GPL libraries above, in `solvers/solvers.jl`. The files in
+  `test/solvers/` carry no GPL guards of their own.
 - `solvers/threads.jl` owns the tests that need a fresh process, through
   `testprocess.jl`. Standard mode starts one child, `threads_child.jl`, with four
   threads; the other cases, including `cholmod_lifetime.jl`, are guarded.
