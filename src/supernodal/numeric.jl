@@ -73,7 +73,6 @@ mutable struct SupernodalLU{Tv, Ti <: Integer, R <: Real} <: Factorization{Tv}
     rscale::Vector{R}                # Dr
     cscale::Vector{R}                # Dc
     matched::Bool
-    B::SparseMatrixCSC{Tv, Ti}       # the factorized matrix
     lock::ReentrantLock
 end
 
@@ -116,12 +115,11 @@ PanelWork{Tv}(m::Int, n::Int) where {Tv} = PanelWork{Tv}(zeros(Int, m), zeros(In
     Int[], Int[], Int[], Tv[], Tv[], Tv[], Tv[], Vector{Int}(undef, m), Vector{Int}(undef, m),
     Vector{Int}(undef, m), Int[], Int[], Vector{Int}(undef, m))
 
-# Factor F.B into F, whose `colperm`, `panels`, `nnzl` and `nsnval` are set. For a square
+# Factor B into F, whose `colperm`, `panels`, `nnzl` and `nsnval` are set. For a square
 # or tall matrix column j gets pivot position j, and a column without a nonzero candidate a
 # zero pivot. For a wide matrix such a column, and every column once the rows run out, is
 # deferred instead: it gets no pivot, moves to the end of the column order and holds only U.
-function _factor!(F::SupernodalLU{Tv}) where {Tv}
-    B = F.B
+function _factor!(F::SupernodalLU{Tv}, B::SparseMatrixCSC{Tv}) where {Tv}
     m = F.m
     n = F.n
     npos = min(m, n)
@@ -620,14 +618,11 @@ function _analyze_and_factor(
         copy(getcolptr(A)), copy(rowvals(A)),
         ms === nothing ? collect(1:m) : ms.rowperm,
         ms === nothing ? ones(R, m) : ms.r, ms === nothing ? ones(R, n) : ms.c,
-        ms !== nothing, ms === nothing ? copy(A) : B,
-        ReentrantLock()
+        ms !== nothing, ReentrantLock()
     )
-    return _factor!(F)
+    return _factor!(F, B)
 end
 
 # Refactor F with the values of A, which has the pattern F was analyzed with.
-function _refactor!(F::SupernodalLU{Tv}, A::SparseMatrixCSC{Tv}) where {Tv}
-    F.B = F.matched ? _scaled_matrix(A, F.rowperm, F.rscale, F.cscale) : copy(A)
-    return _factor!(F)
-end
+_refactor!(F::SupernodalLU{Tv}, A::SparseMatrixCSC{Tv}) where {Tv} =
+    _factor!(F, F.matched ? _scaled_matrix(A, F.rowperm, F.rscale, F.cscale) : A)

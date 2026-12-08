@@ -143,7 +143,7 @@ function Base.copy(F::SupernodalLU{Tv}) where {Tv}
             F.m, F.n, F.colperm, F.panels, copy(F.qfac), F.npiv, F.nnzl, F.nsnval, copy(F.pivrow), copy(F.xsup), copy(F.sn),
             copy(F.Up), copy(F.Ui), copy(F.Ux), F.zeropiv, F.finite,
             F.matchfail, F.ordering, F.matching, F.qinit, F.colptr, F.rowval, F.rowperm, F.rscale,
-            F.cscale, F.matched, F.B, ReentrantLock()
+            F.cscale, F.matched, ReentrantLock()
         )
     end
 end
@@ -155,8 +155,8 @@ Refactorize `F`, the result of [`lu`](@ref) of a sparse matrix, with `A`. When `
 size and sparsity pattern of the matrix `F` factorizes, `reuse_symbolic = true` and no `q`
 is given, the ordering, matching and scaling of `F` are kept and only the numerical
 factorization is redone, with pivoting as before; otherwise `A` is analyzed afresh, in the
-column order `q` when given. `A` is converted to the element type of `F`. `lu!(F)` redoes
-the numerical factorization of the matrix `F` holds.
+column order `q` when given. `A` is converted to the element type of `F`. `lu!(F)`, which
+refactorized an `UmfpackLU`, returns `F` unchanged.
 
 `check` and `q` are as for [`lu`](@ref).
 
@@ -199,11 +199,10 @@ function LinearAlgebra.lu!(
     return F
 end
 
+# `lu!(F::UmfpackLU)` refactorized the unchanged copy of the matrix it kept, which gives the
+# same factorization again; kept for compatibility.
 function LinearAlgebra.lu!(F::SupernodalLU; check::Bool = true)
-    @lock F.lock begin
-        _factor!(F)
-        check && _checksuccess(F)
-    end
+    @lock F.lock check && _checksuccess(F)
     return F
 end
 
