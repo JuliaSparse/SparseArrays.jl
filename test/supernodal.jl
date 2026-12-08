@@ -502,7 +502,7 @@ end
     @test lu(A) \ Complex{BigFloat}[1, 2] ≈ Matrix(A) \ Complex{BigFloat}[1, 2]
 end
 
-@testset "factorize of a Hermitian matrix that CHOLMOD does not take is sparse" begin
+@testset "factorize of a BigFloat Hermitian matrix is a sparse LU" begin
     A = sparse(BigFloat[4 1 0; 1 -3 1; 0 1 2])
     b = BigFloat[1, 2, 3]
     for H in (A, Symmetric(A), Hermitian(view(A, :, :)))
