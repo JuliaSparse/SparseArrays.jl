@@ -1004,6 +1004,39 @@ if isdefined(Docs, :undocumented_names) # new in Julia 1.11
     end
 end
 
+@testset "lu!(F, S) with a matrix of another size (PR #1029), $Ti" for Ti in core_itypes
+    F = lu(SparseMatrixCSC{Float64,Ti}(sparse([4.0 1; 1 3])))
+    C = sparse([4.0 1 0; 1 3 0; 0 0 7])
+    lu!(F, C)
+    @test size(F.L) == (3, 3)
+    @test F \ [1.0, 2.0, 3.0] ≈ Matrix(C) \ [1.0, 2.0, 3.0]
+    @test det(F) ≈ det(Matrix(C))
+end
+
+@testset "logabsdet after lu! with a matrix of another size (#1029, PR #1034), $Tv" for Tv in STD_ELTYPES
+    F = lu(sparse(Diagonal(Tv[2, 3])))
+    A = sparse(Diagonal(Tv[7, 11, 13]))
+    lu!(F, A)
+    @test all(logabsdet(F) .≈ logabsdet(Matrix(A)))
+end
+
+@testset "lu!(F, S) leaves F unchanged when the values of S do not convert" begin
+    A = sparse(ComplexF64[4 1 0 0; 1 4 1 0; 0 1 4 1; 0 0 1 4])
+    F = lu(A)
+    L, U = F.L, F.U
+    S = SparseMatrixCSC{Any,Int}(2, 2, [1, 2, 4], [1, 1, 2], Any[1.0, "x", 1.0])
+    @test_throws MethodError lu!(F, S)
+    @test size(F) == (4, 4)
+    @test F.L == L && F.U == U
+    b = ComplexF64[1, 2, 3, 4]
+    @test F \ b ≈ Matrix(A) \ b
+end
+
+@testset "ldiv! of a real sparse LU with a ComplexF32 vector" begin
+    A = sparse([2.0 1; 1 3])
+    @test ldiv!(lu(A), ComplexF32[1, 2]) ≈ ComplexF32.(Matrix(A) \ [1, 2])
+end
+
 # As part of the migration of SparseArrays.jl into its own repo,
 # these tests have been moved from other files in julia tests to
 # the SparseArrays.jl repo

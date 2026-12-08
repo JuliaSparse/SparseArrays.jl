@@ -17,6 +17,9 @@ changes that can require updating code written for v1.13.
 
 Changes on `main` that no release branch has yet.
 
+* **New:** Sparse `lu`, and `\` with a square matrix that is not Hermitian, work on Julia
+  built without the GPL libraries, and for any number type, such as `BigFloat` or a dual
+  number of automatic differentiation ([#1009]).
 * **Changed:** Every form of a sparse product follows one set of rules for zero
   coefficients and stored zeros, whatever wraps its operands ([#1150], [#1199], [#1209]).
 * **Changed:** `\`, `/`, `ldiv!` and `rdiv!` with a sparse factorization take any
@@ -24,6 +27,10 @@ Changes on `main` that no release branch has yet.
   `F \ B`. A CHOLMOD solve returns the eltype that a dense factorization gives, such as
   `Float64` for a `Float32` factorization and a `Float64` right-hand side, which gave
   `Float32` ([#1244], [#1257], [#1259], [#1260]).
+* **Changed:** Sparse `lu` is a pure-Julia supernodal LU, and returns a
+  `SparseArrays.Supernodal.SupernodalLU` in the precision of the matrix, where it returned
+  an `UmfpackLU` in `Float64` or `ComplexF64`. Its factors and `F.p`, `F.q` and `F.Rs` keep
+  their meaning; the `control` keyword is ignored ([#1009]).
 * **Faster:** The package image holds native code for `show`, `\`, products, broadcast,
   concatenation and `sprand` of sparse `Float64` and `ComplexF64` arrays, so their first
   call compiles less ([#1103]).
@@ -39,14 +46,14 @@ Changes on `main` that no release branch has yet.
   just the entries of its argument ([#1266]).
 * **New:** `btfperm` and `sprank` give the Dulmage-Mendelsohn decomposition and the
   structural rank of a sparse matrix, and `SparseArrays.sparselu` is an LU factorization
-  written in Julia, for any element type, on builds with or without the GPL libraries.
-  `\` and `factorize` use it for a square matrix that UMFPACK and CHOLMOD do not take, such
-  as one of `BigFloat` or of dual numbers, which overflowed the stack or threw, and on
-  builds without them for every square matrix; `lu` of such a matrix returns a
-  `LinearAlgebra.LU` from the same code ([#999]).
+  written in Julia, for any element type, that orders and factors the diagonal blocks of
+  that form; `\` with a sparse right-hand side solves with it only the blocks that the
+  right-hand side reaches ([#999]).
 * **Changed:** `\` and `/` with a sparse matrix, or a factorization of one from `lu` or
   `cholesky`, and a sparse right-hand side return a sparse solution instead of a dense one,
   and a `Symmetric` or `Hermitian` sparse matrix no longer throws there ([#999], [#1263]).
+* **Removed:** The UMFPACK wrapper, `SparseArrays.UMFPACK` with `UmfpackLU` and
+  `UmfpackWS`. It moves to SuiteSparse.jl, with CHOLMOD and SPQR ([#1009]).
 
 ### Upgrading from v1.14
 
@@ -62,11 +69,9 @@ A \ Array(B)  # Matrix{Float64}, as in v1.14
 * Their LU factors are indexed with the index type of the matrix. With an `Int8` or `Int16`
   matrix whose factors outgrow that type they throw an `ArgumentError`; convert the matrix
   to `Int` indices ([#999]).
-* `lu`, `\` and `factorize` convert a matrix to `Float64` or `ComplexF64` for UMFPACK only
-  when its elements are floats, integers or rationals. Others, such as fixed-point numbers,
-  are factorized in Julia in their own arithmetic; convert the matrix to `Float64` to use
-  UMFPACK. On builds without the GPL libraries, `factorize` of a square sparse matrix
-  returns a `SparseArrays.SparseLU` instead of a `LinearAlgebra.LU` ([#999]).
+* `lu`, `\` and `factorize` factorize a matrix in its own precision, after `float`, where
+  UMFPACK took it in `Float64` or `ComplexF64`; convert the matrix to `Float64` for the old
+  precision. Code that names `SparseArrays.UMFPACK` uses SuiteSparse.jl instead ([#1009]).
 
 ## Julia v1.14
 
@@ -933,6 +938,7 @@ Released with Julia v1.0.0 on 2018-08-08. SuiteSparse 4.4.5.
 [#1004]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1004
 [#1006]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1006
 [#1008]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1008
+[#1009]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1009
 [#1011]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1011
 [#1013]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1013
 [#1019]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1019

@@ -8,29 +8,20 @@ EditURL = "https://github.com/JuliaSparse/SparseArrays.jl/blob/main/docs/src/sol
 DocTestSetup = :(using SparseArrays, LinearAlgebra)
 ```
 
-The factorizations use the CHOLMOD, UMFPACK and SPQR libraries of SuiteSparse, which are
-licensed under the GPL. Julia built with `USE_GPL_LIBS=0` leaves them out, and with them
-everything on this page.
+The factorizations other than `lu` use the CHOLMOD and SPQR libraries of SuiteSparse,
+which are licensed under the GPL. Julia built with `USE_GPL_LIBS=0` leaves them out, and with them
+everything on this page but `lu` and `\` with a square matrix that is not Hermitian.
 
 ## [Solving linear systems](@id man-sparse-solving)
 
-Sparse factorizations call SuiteSparse:
+Sparse factorizations call SuiteSparse, except the LU factorization, which is pure Julia:
 
 | Function | Returns | Library |
 |:---------|:--------|:--------|
 | [`cholesky`](@ref SparseArrays.CHOLMOD.cholesky), [`ldlt`](@ref SparseArrays.CHOLMOD.ldlt) | [`CHOLMOD.Factor`](@ref SparseArrays.CHOLMOD.Factor) | CHOLMOD |
-| [`lu`](@ref SparseArrays.UMFPACK.lu) | [`UMFPACK.UmfpackLU`](@ref SparseArrays.UMFPACK.UmfpackLU) | UMFPACK |
+| [`lu`](@ref SparseArrays.lu(::SparseArrays.AbstractSparseMatrixCSC)) | `Supernodal.SupernodalLU` | pure Julia |
 | [`qr`](@ref SparseArrays.SPQR.qr) | [`SPQR.QRSparse`](@ref SparseArrays.SPQR.QRSparse) | SPQR |
 | [`lq`](@ref SparseArrays.SPQR.lq) | `SPQR.AdjointQRSparse`, the adjoint of `qr(A')` | SPQR |
-
-UMFPACK works in `Float64` and `ComplexF64` with `Int32` or `Int64` indices, and `lu`
-converts `Float16`, `Float32`, integer and rational matrices, real or complex, to these.
-Any other matrix, such as one of `BigFloat`, of dual numbers or of fixed-point numbers, or
-one with another index type, is factorized in Julia, in its own arithmetic: `lu` returns a
-`LinearAlgebra.LU` with sparse factors, computed with partial pivoting and no
-fill-reducing column ordering, while `\` and `factorize` use
-[`SparseArrays.sparselu`](@ref), which orders the matrix to reduce fill. Builds without the
-GPL-licensed libraries do so for every sparse matrix.
 
 For a sparse `A` and a dense `b`, `A \ b` picks a method from the structure of `A` and
 returns a dense result. `factorize(A)` makes the same choice and returns the
@@ -39,12 +30,11 @@ right-hand sides* in the SparseArrays manual.
 
 * Diagonal or triangular: substitution, no factorization.
 * Hermitian (symmetric, if real): [`cholesky`](@ref SparseArrays.CHOLMOD.cholesky). If
-  the matrix is not positive definite, `\` uses [`lu`](@ref SparseArrays.UMFPACK.lu) and
+  the matrix is not positive definite, `\` uses [`lu`](@ref SparseArrays.lu(::SparseArrays.AbstractSparseMatrixCSC)) and
   `factorize` returns the [`ldlt`](@ref SparseArrays.CHOLMOD.ldlt) factorization. The LDLt
   factorization does not pivot, so it can lose accuracy on a matrix with small diagonal
   entries even when that matrix is well conditioned; `lu(A)` and `A \ b` pivot.
-* Other square: [`lu`](@ref SparseArrays.UMFPACK.lu), or for a matrix that UMFPACK does not
-  take, Hermitian or not, [`SparseArrays.sparselu`](@ref).
+* Other square: [`lu`](@ref SparseArrays.lu(::SparseArrays.AbstractSparseMatrixCSC)).
 * Tall: [`qr`](@ref SparseArrays.SPQR.qr), giving the least squares solution.
 * Wide: [`lq`](@ref SparseArrays.SPQR.lq), giving the minimum-norm solution, or the
   minimum-norm least-squares solution if `A` is rank deficient, as dense `\` does.
@@ -71,10 +61,9 @@ true
 To solve several systems with one matrix, factorize once. `F \ B` takes a vector or a
 matrix of right-hand sides, and `ldiv!(x, F, b)` writes into `x`.
 
-`ldiv!` allocates scratch space on each call. To avoid that in a loop, create a workspace
-once and pass it with the `workspace` keyword:
-[`UMFPACK.UmfpackWS(F)`](@ref SparseArrays.UMFPACK.UmfpackWS) for `lu`,
-[`CHOLMOD.CholmodWS(F)`](@ref SparseArrays.CHOLMOD.CholmodWS) for `cholesky` and `ldlt`,
+Every factorization allocates scratch space on each `ldiv!` call. For the factorizations
+other than `lu`, to avoid that in a loop, create a workspace once and pass it with the
+`workspace` keyword: [`CHOLMOD.CholmodWS(F)`](@ref SparseArrays.CHOLMOD.CholmodWS) for `cholesky` and `ldlt`,
 and [`SPQR.SpqrWS(F)`](@ref SparseArrays.SPQR.SpqrWS) for `qr`. A workspace can be reused,
 but not by two calls at once; `similar(ws)` makes another one.
 
@@ -109,7 +98,7 @@ permuted `A`. Using `F.L` as if it were a factor of `A` gives wrong answers. Sol
 
 | Factorization | Factors | Relation |
 |:--------------|:--------|:---------|
-| `lu` | `L`, `U`, `p`, `q`, `Rs` (row scaling) | `F.L * F.U == (F.Rs .* A)[F.p, F.q]` |
+| `lu` | `L`, `U`, `p`, `q`, `Rs` (row scaling) | `F.L * F.U ≈ (F.Rs .* A)[F.p, F.q]` |
 | `cholesky` | `L`, `p` | `L * L' == A[F.p, F.p]` with `L = sparse(F.L)` |
 | `ldlt` | `LD`, `p` | `L * D * L' == A[F.p, F.p]`, with `D` on the diagonal of `sparse(F.LD)` and the unit triangular `L` below it |
 | `qr` | `Q`, `R`, `prow`, `pcol` | `F.Q * F.R == A[F.prow, F.pcol]` |
@@ -142,6 +131,11 @@ A failed factorization throws a `PosDefException` (`cholesky`), a `ZeroPivotExce
 (`ldlt`) or a `SingularException` (`lu`). With `check = false` it returns anyway, and
 `issuccess(F)` tells whether it can be used.
 
+`lu` fails when a pivot is zero or not finite. For a rectangular `A` that means it does not
+have full rank; its factors are still exact, with zeros on the diagonal of `U` or, for a
+wide `A`, fewer pivots than rows. A solve with a factorization that did not succeed throws
+a `SingularException`.
+
 ```jldoctest
 julia> N = sparse([1.0 2; 2 1]);
 
@@ -153,11 +147,12 @@ julia> issuccess(cholesky(N; check = false)), issuccess(ldlt(N; check = false))
 
 A solve (`\` or `ldiv!`, with `F`, `F'` or `transpose(F)`) only reads the factorization,
 and so do `det`, `logdet` and the factor properties. Any number of tasks can therefore use
-one factorization at the same time. Give each task its own workspace, made with
-`similar(ws)`, to avoid allocating in `ldiv!`.
+one `lu`, `cholesky`, `ldlt` or `qr` factorization at the same time. For `cholesky`,
+`ldlt` and `qr`, give each task its own workspace, made with `similar(ws)`, to avoid
+allocating in `ldiv!`.
 
 ```julia
-F = lu(A)                       # or cholesky(A), or qr(A)
+F = cholesky(A)                 # or qr(A)
 X = similar(B)
 Threads.@threads for j in axes(B, 2)
     ldiv!(view(X, :, j), F, view(B, :, j))
@@ -180,8 +175,9 @@ function has the detail.
 
 - `cholesky` and `ldlt` take `perm`, a permutation to use instead of CHOLMOD's
   fill-reducing ordering, and `shift`, to factorize `A + shift*I` without forming it.
-- `lu` takes `q`, an initial column ordering, and `control`, UMFPACK's vector of settings.
-  Unlike UMFPACK itself, SparseArrays turns iterative refinement off by default.
+- `lu` takes `q`, a column ordering to use instead of AMD or COLAMD, which it still
+  postorders by its elimination tree; `F.q` is the final one. It accepts and ignores
+  `control`, for compatibility with earlier versions of SparseArrays.
 - `qr` takes `ordering`, the fill-reducing column ordering, and `tol`: columns whose norm
   drops to `tol` or below are treated as zero, which is how rank deficiency is detected.
   `rank(F)` is the numerical rank for that `tol`.
@@ -230,15 +226,11 @@ SparseArrays.CHOLMOD.rcond
 SparseArrays.CHOLMOD.CholmodWS
 ```
 
-### UMFPACK
+### LU
 
 ```@docs
-SparseArrays.UMFPACK.UmfpackLU
-SparseArrays.UMFPACK.lu(::SparseArrays.AbstractSparseMatrixCSC{Tv,Ti}) where {Tv<:SparseArrays.UMFPACK.UMFVTypes, Ti<:SparseArrays.UMFPACK.UMFITypes}
-SparseArrays.UMFPACK.lu!(::SparseArrays.UMFPACK.UmfpackLU, ::SparseArrays.AbstractSparseMatrixCSC)
-SparseArrays.UMFPACK.rcond
-SparseArrays.UMFPACK.UmfpackWS
-Base.copy(::SparseArrays.UMFPACK.UmfpackLU)
+SparseArrays.lu(::SparseArrays.AbstractSparseMatrixCSC)
+SparseArrays.Supernodal.lu!(::SparseArrays.Supernodal.SupernodalLU, ::SparseArrays.AbstractSparseMatrixCSC)
 ```
 
 ### SPQR

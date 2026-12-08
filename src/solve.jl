@@ -3,11 +3,11 @@
 # Solves: `\`, `/`, `ldiv!` and `factorize` with a sparse matrix, a sparse triangle or a
 # sparse vector, and the kernels behind them. Division by a number or a `Diagonal` scales the
 # stored entries, so it lives with the products in `matmul.jl`. The factorizations belong to
-# the solvers, in `solvers/`, and are reached only through the generic `lu`, `qr`, `lq`,
-# `cholesky`, `factorize` and `\`, except the kernels written in Julia for a sparse
-# right-hand side, the triangular solve and `sparselu`, in `sparselu.jl`. Sparse `lu`
-# picks here the eltype a matrix is factorized in and the solver that factorizes it, and the
-# determinant of a Hermitian matrix the factorization that it is taken from.
+# the solvers, in `solvers/` and `supernodal/`, and are reached only through the generic `lu`,
+# `qr`, `lq`, `cholesky`, `factorize` and `\`, except the kernels written in Julia for a
+# sparse right-hand side, the triangular solve and `sparselu`, in `sparselu.jl`. Sparse `lu`,
+# which calls the supernodal LU, is defined here, and so is the factorization that the
+# determinant of a Hermitian matrix is taken from.
 #
 # Names: `_trimatdiv!` solves with a sparse triangle into a dense destination, and is what
 # LinearAlgebra's `generic_trimatdiv!` calls; `_bystructure` picks the method of `\` and
@@ -16,10 +16,9 @@
 # `_sparse_*` helpers convert its factor and solution; `_factorization_ldiv` and
 # `_factorization_rdiv` are `\` and `/` of a factorization and a sparse right-hand side;
 # `_hermitian_ldiv` is the method of `\` for a Hermitian matrix that a solver factorizes by
-# `cholesky`; `_lu_eltype` is the eltype a solver takes a sparse matrix in for `lu`, and
-# `_lu_fallback` is `lu` for a matrix that no solver takes; `_symherm_det`, `_symherm_logdet`
-# and `_symherm_logabsdet` are `det`, `logdet` and `logabsdet` of a `Symmetric` or `Hermitian`
-# matrix that the solvers take;
+# `cholesky`, and `_symherm_ldiv` that of any other `Symmetric` or `Hermitian` sparse matrix;
+# `_symherm_det`, `_symherm_logdet` and `_symherm_logabsdet` are `det`, `logdet` and
+# `logabsdet` of a `Symmetric` or `Hermitian` matrix that the solvers take;
 # `_rdiv_factorization!` is `rdiv!` with a factorization of a solver, or its adjoint or transpose.
 #
 # Sections, in order:
@@ -28,7 +27,7 @@
 # - Dense triangle \ sparse vector
 # - Sparse matrix \ dense: the method by structure
 # - Sparse \ sparse and sparse / sparse triangle: a sparse solution
-# - Sparse `lu`: the solver by eltype
+# - Sparse `lu`
 # - `factorize`
 # - `det`, `logdet` and `logabsdet` of a Hermitian matrix
 # - `rdiv!` with a factorization
@@ -325,9 +324,9 @@ _sparse_solve(op, F, B) = \(op(_solve_factor(F)), B)
 # solver gives it.
 _ldiv_eltype(A, B) = isconcretetype(eltype(A)) && isconcretetype(eltype(B)) ?
     float(typeof(one(eltype(A)) \ one(eltype(B)))) : nothing
-# The sparse LU works in double precision and the QR and LQ in the precision of the matrix,
-# so their solution is converted to that eltype, and for the QR and LQ a matrix of a narrower
-# eltype than that is converted before it is factorized.
+# The sparse LU, QR and LQ work in the precision of the matrix, so their solution is
+# converted to that eltype, and for the QR and LQ a matrix of a narrower eltype than that is
+# converted before it is factorized.
 _sparse_solversolve(op, F, A, B) = _convert_solution(_ldiv_eltype(A, B), _sparse_solve(op, F, B))
 _convert_solution(T, X) = convert(AbstractArray{T}, X)
 _convert_solution(::Nothing, X) = X
@@ -340,19 +339,15 @@ _qr_matrix(A, ::Nothing) = A
 # itself, while a wide `op(A)` takes the LQ factorization of `A`, or its QR when `op` is
 # a transpose or adjoint, either of which gives the minimum-norm solution.
 # A Hermitian `A` is solved as `Hermitian(A)`, which a solver may take, unless `hermitian`
-# is `false`, when it takes the LU factorization as any other square matrix. A square `A`
-# of an eltype that no solver takes, Hermitian or not, is factorized by `sparselu`, in its
-# own arithmetic, as the dense `\` factorizes it.
+# is `false`, when it takes the LU factorization as any other square matrix.
 function _sparse_ldiv(op::F, A::AbstractSparseMatrixCSC, B::AbstractVecOrMat,
                       ::Val{hermitian} = Val(true)) where {F,hermitian}
     require_one_based_indexing(A, B)
     solve = X -> _sparse_solve(op, X, B)
     solversolve = X -> _sparse_solversolve(op, X, A, B)
-    julia = _julia_lu(A)
-    square = julia ? A -> solve(_sparselu(A)) : A -> solversolve(lu(A))
+    square = A -> solversolve(lu(A))
     return _bystructure(A, A -> solve(Diagonal(diag(A))), A -> solve(LowerTriangular(A)),
-                        A -> solve(UpperTriangular(A)),
-                        hermitian && !julia ? A -> solve(Hermitian(A)) : square,
+                        A -> solve(UpperTriangular(A)), hermitian ? A -> solve(Hermitian(A)) : square,
                         square, A -> solversolve(qr(_qr_matrix(A, B))),
                         A -> _sparse_wide_ldiv(op, A, B))
 end
@@ -374,6 +369,36 @@ function _hermitian_ldiv(A::HermOrSym{<:Any,<:SparseMatrixCSC}, B)
     LinearAlgebra.issuccess(F) && return convert(AbstractArray{T}, \(F, B))
     full = SparseMatrixCSC{eltype(A), indtype(A)}(A)
     return convert(AbstractArray{T}, \(lu(full), B))
+end
+
+# A `Symmetric` or `Hermitian` sparse matrix that CHOLMOD does not take would reach
+# LinearAlgebra's dense Bunch-Kaufman, in O(n^3). The right-hand sides are the dense ones that
+# CHOLMOD's methods take, with a method for vectors and one for matrices, as there and in
+# LinearAlgebra, so that CHOLMOD's methods stay more specific; others keep LinearAlgebra's.
+const _SymHermSolveRHS = (:StridedVector, :(Union{StridedMatrix, AdjOrTrans{<:Any,<:StridedVecOrMat}}))
+
+# A wrapper of a view of a sparse matrix, or of a `FixedSparseCSC`, copies its parent once,
+# in O(nnz), into a `SparseMatrixCSC`, and calls `\` again on the wrapper of the copy, which
+# CHOLMOD or the method below takes. A `SparseMatrixCSC` parent must not match here.
+_symherm_wrap(A::Symmetric, P) = Symmetric(P, LinearAlgebra.sym_uplo(A.uplo))
+_symherm_wrap(A::Hermitian, P) = Hermitian(P, LinearAlgebra.sym_uplo(A.uplo))
+_sparsecopy(P::FixedSparseCSC) = SparseMatrixCSC(P)
+_sparsecopy(P::SubArray{<:Any,2,<:AbstractSparseMatrixCSC}) = SparseMatrixCSC(parent(P)[parentindices(P)...])
+
+# Any other wrapper of a `SparseMatrixCSC`, such as a complex symmetric one or one of
+# integers, is solved as the full sparse matrix by its structure, with the LU where it is
+# not triangular, and its solution has the eltype that dense `\` gives.
+function _symherm_ldiv(A, B)
+    S = sparse(A)
+    return _convert_solution(_ldiv_eltype(S, B), _sparse_ldiv(identity, S, B, Val(false)))
+end
+
+for TB in _SymHermSolveRHS
+    @eval begin
+        \(A::HermOrSym{<:Any,<:Union{FixedSparseCSC,SubArray{<:Any,2,<:AbstractSparseMatrixCSC}}}, B::$TB) =
+            _symherm_wrap(A, _sparsecopy(parent(A))) \ B
+        \(A::HermOrSym{<:Any,<:SparseMatrixCSC}, B::$TB) = _symherm_ldiv(A, B)
+    end
 end
 
 
@@ -501,78 +526,90 @@ end
 _factorization_rdiv(B, F) = copy(adjoint(adjoint(F) \ _sparsecsc(adjoint(B))))
 const SparseRDivLHS = Union{SparseMatrixCSCOrView,AdjOrTrans{<:Any,<:SparseMatrixCSCOrView}}
 
-# the `LU` with sparse factors that `lu` gives for an eltype that no solver takes
-const _LUSparseFactors = LU{<:Any,<:AbstractSparseMatrixCSC}
-const _LUSparseFactorsOrWrapped = Union{_LUSparseFactors,AdjointFactorization{<:Any,<:_LUSparseFactors},
-                                        TransposeFactorization{<:Any,<:_LUSparseFactors}}
-_factorindtype(F::_LUSparseFactors) = indtype(F.factors)
-\(F::_LUSparseFactorsOrWrapped, B::SparseSolveRHS) = _factorization_ldiv(F, B)
-/(B::SparseRDivLHS, F::_LUSparseFactorsOrWrapped) = _factorization_rdiv(B, F)
 
+# ---- Sparse `lu` ----
 
-# ---- Sparse `lu`: the solver by eltype ----
+"""
+    lu(A::AbstractSparseMatrixCSC; check = true, q = nothing) -> F
 
-# A solver in `solvers/` adds a method of `lu` for the eltypes and index types it takes, and a
-# method of `_lu_eltype` that gives the eltype it takes a matrix of eltype `Tv` and index type
-# `Ti` in: that eltype itself, or the floating-point one that the matrix is converted to, as
-# for integers and rationals. `nothing` means that no solver takes it, and the matrix is
-# factorized in Julia, in its own arithmetic.
-_lu_eltype(::Type, ::Type) = nothing
+Compute the LU factorization of a sparse matrix `A`.
 
-# whether `\` and `factorize` factorize the square `A` by `sparselu`: its eltype is concrete
-# and no solver takes it. A matrix of an abstract eltype goes to `lu`, which narrows it to
-# the values stored.
-_julia_lu(A::AbstractSparseMatrixCSC) =
-    isconcretetype(eltype(A)) && _lu_eltype(eltype(A), indtype(A)) === nothing
-_sparselu(A::AbstractSparseMatrixCSC) = _sparselu(A, nothing, :auto, true)
+`F` is a `SparseArrays.Supernodal.SupernodalLU`, computed in pure Julia in the element type
+`float(eltype(A))`, such as `BigFloat` or a dual number of automatic differentiation; an
+abstract element type is first narrowed to the types of the stored values. The
+factorization is a left-looking supernodal LU with threshold partial pivoting over all rows,
+after SuperLU[^DEGLL99]. A square `A` with a nearly symmetric pattern is ordered by AMD on
+the pattern of `A + Aᵀ`, after a maximum-weight matching with row and column scaling, as in
+PARDISO[^SG04], when much of its diagonal is missing or when its rows are permuted away
+from a symmetric pattern; any other `A` is ordered by COLAMD. The matching needs a
+floating-point element type, and without it partial pivoting alone keeps the factorization
+stable.
 
-function lu(A::AbstractSparseMatrixCSC; kws...)
-    Ti = indtype(A)
-    # an abstract eltype is narrowed to the values stored, as LinearAlgebra's `lu` does
-    V = _storedeltype(A)
-    T = _lu_eltype(V, Ti)
-    T === nothing || return lu(convert(SparseMatrixCSC{T,Ti}, A); kws...)
-    return _lu_fallback(A, LinearAlgebra.lutype(V); kws...)
-end
+`q` is a column ordering to use instead of the fill-reducing one, a permutation of `1:n` or
+`0:n-1`; the factorization still postorders it by its elimination tree, so `F.q` can differ
+from it. The keyword `control` is accepted for compatibility with earlier versions of
+SparseArrays and ignored.
 
-# the eltype of a sparse matrix, or for an abstract one the type its stored values promote
-# to, as LinearAlgebra's `_valeltype` gives it for a dense matrix, in O(nnz)
-function _storedeltype(A::AbstractSparseMatrixCSC)
-    T = eltype(A)
-    isconcretetype(T) && return T
-    V = Union{}
-    nz = nonzeros(A)
-    for j in axes(A, 2), k in nzrange(A, j)
-        V = promote_type(V, typeof(nz[k]))
-    end
-    return V === Union{} ? T : V
-end
+When `check = true`, a `SingularException` is thrown if the factorization fails, when a
+pivot is zero or not finite. When `check = false`, responsibility for checking the
+factorization's validity (via [`issuccess`](@ref)) lies with the user; the factors of a
+singular or rank-deficient `A` have zeros on the diagonal of `U`.
 
-# `lu` of a sparse matrix that no solver takes, such as one of `BigFloat` or of dual numbers,
-# in the eltype `T`: the sparse LU with partial pivoting of `sparselu.jl`, which returns a
-# `LinearAlgebra.LU` with sparse factors. It takes the keywords of LinearAlgebra's `lu`, but
-# none of the solvers'.
-function _lu_fallback(A::AbstractSparseMatrixCSC, ::Type{T}; check::Bool = true,
-                      allowsingular::Bool = false, kws...) where {T}
-    isempty(kws) || throw(ArgumentError(string("`lu` of a ", typeof(A), " takes only the keywords ",
-        "`check` and `allowsingular`, not `", join(keys(kws), "`, `"), "`: those are for the sparse ",
-        "solvers, ", _lu_eltype(Float64, Int) === nothing ? "which this build of Julia does not include" :
-        "which take real and complex matrices of floating-point, integer or rational elements with `Int32` or `Int64` indices")))
-    return _generic_lu(A, T; check, allowsingular)
-end
+The components of `F` are
+
+| Component | Description                         |
+|:----------|:------------------------------------|
+| `L`       | `L` (unit lower triangular, m×min(m, n)) part of `LU` |
+| `U`       | `U` (upper triangular, min(m, n)×n) part of `LU` |
+| `p`       | row permutation `Vector`            |
+| `q`       | column permutation `Vector`         |
+| `Rs`      | `Vector` of row scaling factors     |
+
+and they satisfy `F.L * F.U ≈ (F.Rs .* A)[F.p, F.q]`. `F` supports [`issuccess`](@ref),
+`nnz`, `copy` and refactorization with [`lu!`](@ref), and for a square `A` also `\\`,
+`ldiv!`, `adjoint`, `transpose`, [`det`](@ref) and `logabsdet`. Solves and the other
+calls that only read `F` take no lock, so several tasks can solve with one `F` at once;
+`lu!` must not run on `F` while another task reads it.
+
+[^DEGLL99]: Demmel, James W., Eisenstat, Stanley C., Gilbert, John R., Li, Xiaoye S. and Liu, Joseph W. H. (1999). A supernodal approach to sparse partial pivoting. SIAM Journal on Matrix Analysis and Applications, 20(3), 720–755. [doi:10.1137/S0895479895291765](https://doi.org/10.1137/S0895479895291765)
+
+[^SG04]: Schenk, Olaf and Gärtner, Klaus (2004). Solving unsymmetric sparse systems of linear equations with PARDISO. Future Generation Computer Systems, 20(3), 475–487. [doi:10.1016/j.future.2003.07.011](https://doi.org/10.1016/j.future.2003.07.011)
+
+# Examples
+```jldoctest
+julia> A = sparse([4.0 1.0 0.0; 1.0 4.0 1.0; 0.0 1.0 4.0]);
+
+julia> F = lu(A);
+
+julia> F.L * F.U ≈ (F.Rs .* A)[F.p, F.q]
+true
+
+julia> F \\ [5.0, 6.0, 5.0]
+3-element Vector{Float64}:
+ 1.0
+ 1.0
+ 1.0
+```
+"""
+lu(A::AbstractSparseMatrixCSC; check::Bool = true, q = nothing, control = nothing) =
+    Supernodal.supernodal_lu(A; check, q)
+lu(A::AdjOrTrans{<:Any,<:AbstractSparseMatrixCSC}; kws...) = lu(copy(A); kws...)
+lu(A::HermOrSym{<:Any,<:Union{AbstractSparseMatrixCSC,SubArray{<:Any,2,<:AbstractSparseMatrixCSC}}}; kws...) =
+    lu(sparse(A); kws...)
 
 # LinearAlgebra's generic `lu` of a wrapper or a view copies it into a sparse matrix, and hands
 # that copy to this hook
 LinearAlgebra._lu(A::AbstractSparseMatrixCSC; kwargs...) = lu(A; kwargs...)
+LinearAlgebra._lu(::AbstractSparseMatrixCSC, ::LinearAlgebra.PivotingStrategy; kwargs...) =
+    error("Pivoting Strategies are not supported by `SparseMatrixCSC`s")
 
 
 # ---- `factorize` ----
 
 # the factorization that `\` takes
 function factorize(A::AbstractSparseMatrixCSC)
-    square = _julia_lu(A) ? _sparselu : lu
     return _bystructure(A, A -> Diagonal(diag(A)), A -> LowerTriangular(A), A -> UpperTriangular(A),
-                        _julia_lu(A) ? square : A -> factorize(Hermitian(A)), square, qr, lq)
+                        A -> factorize(Hermitian(A)), lu, qr, lq)
 end
 
 function factorize(A::RealHermSymComplexHerm{<:Union{Float32,Float64},<:AbstractSparseMatrixCSC})
@@ -583,6 +620,11 @@ function factorize(A::RealHermSymComplexHerm{<:Union{Float32,Float64},<:Abstract
     # an indefinite matrix may need pivoting, which only the LU does, as in `\`
     return lu(A)
 end
+
+# Any other `Symmetric` or `Hermitian` sparse matrix, such as one of `BigFloat` or a view,
+# takes the sparse LU of the full matrix rather than LinearAlgebra's dense Bunch-Kaufman
+factorize(A::HermOrSym{<:Any,<:Union{AbstractSparseMatrixCSC,SubArray{<:Any,2,<:AbstractSparseMatrixCSC}}}) =
+    lu(A)
 
 
 # ---- `det`, `logdet` and `logabsdet` of a Hermitian matrix ----

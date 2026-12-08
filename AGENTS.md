@@ -4,8 +4,8 @@ Guidance for agents and other contributors to SparseArrays.jl. Follow it unless 
 maintainer says otherwise.
 
 SparseArrays is a Julia stdlib: `SparseMatrixCSC`, `SparseVector`, sparse broadcast and
-linear algebra, and the SuiteSparse solver wrappers (CHOLMOD, UMFPACK, SPQR) in
-`src/solvers/`.
+linear algebra, and the SuiteSparse solver wrappers (CHOLMOD, SPQR) in
+`src/solvers/`. Sparse `lu` is the pure-Julia supernodal LU in `src/supernodal/`.
 
 ## Skills
 
@@ -16,16 +16,15 @@ Procedures for particular tasks live in skills. Read the one that fits before yo
 - [`write-tests`](.agents/skills/write-tests/SKILL.md): adding, changing or reorganizing
   a test. The repository's suites and helpers are in the Tests section below.
 - [`sparse-solvers`](.agents/skills/sparse-solvers/SKILL.md): any change in
-  `src/solvers/`. The workspaces are `UmfpackWS`, `CholmodWS` and `SpqrWS`; `UmfpackLU`
-  and `CHOLMOD.Factor` carry the `lock` field, and the immutable `QRSparse` has none.
-  An UMFPACK solve writes its statistics to the workspace's `info`, never `F.info`; a
-  lock-free CHOLMOD solve passes no `Bset`. Library handles belong to `LibSuiteSparse`.
+  `src/solvers/`. The workspaces are `CholmodWS` and `SpqrWS`; `CHOLMOD.Factor`
+  carries the `lock` field, and the immutable `QRSparse` has none. A lock-free CHOLMOD
+  solve passes no `Bset`. Library handles belong to `LibSuiteSparse`.
 - [`restructure-code`](.agents/skills/restructure-code/SKILL.md): whether and how to
   restructure code: moves within and between files, renames, merged kernels, operand
   normalization, each step proven behaviour-neutral.
 - [`manual-page`](.agents/skills/manual-page/SKILL.md): `docs/src/index.md`, which is
   `SparseArrays.md` in Julia's manual, and the docstrings it lists. The solvers'
-  index-type aliases are `UMFPACK.UMFITypes` and `CHOLMOD.ITypes`.
+  index-type alias is `CHOLMOD.ITypes`.
 - [`fixed-pattern`](.agents/skills/fixed-pattern/SKILL.md): `FixedSparseCSC` and
   `FixedSparseVector`. The helpers are `_checkpatternwritable`, `_is_fixed` and
   `_writablecopy`, in `src/fixed.jl`.
@@ -60,16 +59,17 @@ Everything that depends on the GPL SuiteSparse libraries lives in `src/solvers/`
 `test/solvers/`, and nowhere else. `Base.USE_GPL_LIBS` is checked once per tree, with
 `@static`: where `SparseArrays.jl` includes the solvers and where `test/runtests.jl` lists
 their suites. Other code reaches a solver only through the generic LinearAlgebra
-functions (`lu`, `qr`, `cholesky`, `\`), never by naming a solver module; the one import
-from `LibSuiteSparse` outside `src/solvers/` is that of the BSD-licensed orderings AMD and
-COLAMD, which every build ships, into `sparselu.jl`. A test that reaches the GPL libraries
-goes in `test/solvers/`, whatever feature it is about: a sparse `lu`, `qr`, `cholesky`,
-`ldlt` or `factorize` of an eltype they take, and a solve with such a matrix that is square
-and not triangular and a dense right-hand side, or that is rectangular. A sparse
-right-hand side takes the dense route for a rectangular matrix, one that stores an Inf or
-a NaN, and an abstract eltype. The other suites must pass on a build without GPL
-libraries. `.ci/check-gpl-usage.jl` enforces this, but cannot see a factorization of a
-sparse variable.
+functions (`qr`, `cholesky`, `\`), never by naming a solver module; the one import from
+`LibSuiteSparse` outside `src/solvers/` is that of the BSD-licensed orderings AMD and
+COLAMD, which every build ships, into `sparselu.jl` and `src/supernodal/`. A test that
+reaches a GPL solver (sparse `qr`, `cholesky`, `ldlt`, or a solve with a dense right-hand
+side and a Hermitian or rectangular matrix) goes in `test/solvers/`, whatever feature it is
+about: the other suites must pass on a build without GPL libraries. Sparse `lu`, the square
+unsymmetric `\`, and `\` with a sparse right-hand side and a square matrix are pure Julia
+and are tested outside `test/solvers/`; a sparse right-hand side takes the dense route for
+a rectangular matrix, one that stores an Inf or a NaN, and an abstract eltype.
+`.ci/check-gpl-usage.jl` enforces this, but cannot see a factorization of a sparse
+variable.
 
 ## Layout
 
@@ -77,13 +77,14 @@ Files in `src/` and `test/` are named by area. `sparsevector.jl` holds everythin
 vectors except products (`matmul.jl`), solves (`solve.jl`) and concatenation
 (`concatenation.jl`); `matmul.jl` also holds the division by a number or a `Diagonal`,
 which scales like a product; `solve.jl` holds `\`, `/`, `ldiv!` with triangles,
-`factorize` and the choice of eltype and solver for sparse `lu`, and reaches the solvers
-only through the generic functions; `btfperm.jl` holds the block triangular form, and
-`sparselu.jl` the factorization and solves written in Julia: `sparselu`, the triangular
-solve and LU behind `\` with a sparse right-hand side, and `lu` of an eltype that no solver
-takes;
+`factorize` and sparse `lu`, and reaches the factorizations only through the generic
+functions; `btfperm.jl` holds the block triangular form, and `sparselu.jl` `sparselu`, the
+triangular solve and LU behind `\` with a sparse right-hand side;
 `linalg.jl` holds `dot`, `kron`, norms and the LinearAlgebra wrappers; the shared dispatch
-aliases live in `SparseArrays.jl`.
+aliases live in `SparseArrays.jl`. `src/supernodal/` is the supernodal LU behind sparse `lu`, a
+submodule whose matching and analysis are ported from LinearSolve.jl; it needs no GPL
+library (its AMD and COLAMD orderings are BSD), so it and its suite, `test/supernodal.jl`,
+stay outside the solver directories.
 
 ## Commands
 
@@ -205,9 +206,9 @@ How an operation dispatches:
 - Placement: triangular products and solves in `triangular.jl`; all concatenation in
   `concatenation.jl`; every other product in `matmul.jl`, except the vector `axpy!` and
   `dot` in `sparsevector.jl`; `transpose`, `adjoint` and `permute` in `sparsematrix.jl`;
-  `btfperm` and `sprank` in `btfperm.jl`; `sparselu`, `lu` of an eltype that no solver
-  takes, and `\` with a sparse matrix and a sparse right-hand side in `sparselu.jl`, except
-  the routes to the GPL libraries above, in `solvers/solvers.jl`. The files in
+  `btfperm` and `sprank` in `btfperm.jl`; `sparselu` and `\` with a sparse matrix and a
+  sparse right-hand side in `sparselu.jl`, except the routes to the GPL libraries above, in
+  `solvers/solvers.jl`; sparse `lu` in `supernodal.jl`. The files in
   `test/solvers/` carry no GPL guards of their own.
 - `solvers/threads.jl` owns the tests that need a fresh process, through
   `testprocess.jl`. Standard mode starts one child, `threads_child.jl`, with four

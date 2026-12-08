@@ -511,13 +511,13 @@ end
 increment(A::AbstractArray{<:Integer}) = increment!(copy(A))
 
 include("solvers/LibSuiteSparse.jl")
+include("supernodal/Supernodal.jl")
 
 # the solves written in Julia; `sparselu.jl` calls the ordering libraries
 include("btfperm.jl")
 include("sparselu.jl")
 
 @static if Base.USE_GPL_LIBS
-    include("solvers/umfpack.jl")
     include("solvers/cholmod.jl")
     include("solvers/spqr.jl")
 end

@@ -3,7 +3,7 @@
 module SparseSolverIssuesTests
 using Test
 using SparseArrays
-using SparseArrays: CHOLMOD, UMFPACK
+using SparseArrays: CHOLMOD
 using LinearAlgebra
 using Serialization
 include("../testhelpers.jl")
@@ -163,50 +163,6 @@ end
     @test_throws ArgumentError diag(F)
 end
 
-@testset "Issue #4523 - complex sparse \\" begin
-    A, b = sparse((1.0 + im)I, 2, 2), fill(1., 2)
-    @test A * (lu(A)\b) ≈ b
-
-    @test det(sparse([1,3,3,1], [1,1,3,3], [1,1,1,1])) == 0
-end
-
-@testset "Issues #18246,18244 - lu sparse pivot" begin
-    A = sparse(1.0I, 4, 4)
-    A[1:2,1:2] = [-.01 -200; 200 .001]
-    F = lu(A)
-    UMFPACK.umfpack_report_numeric(F, 0)
-    UMFPACK.umfpack_report_symbolic(F, 0)
-    @test F.p == [3 ; 4 ; 2 ; 1]
-end
-
-@testset "lu!(F, S) does not reuse the symbolic factors of another size (PR #1029), $Ti" for Ti in core_itypes
-    F = lu(SparseMatrixCSC{Float64,Ti}(sparse([4.0 1; 1 3])))
-    C = sparse([4.0 1 0; 1 3 0; 0 0 7])
-    lu!(F, C)
-    @test size(F.L) == (3, 3)
-    @test F \ [1.0, 2.0, 3.0] ≈ Matrix(C) \ [1.0, 2.0, 3.0]
-    @test det(F) ≈ det(Matrix(C))
-end
-
-@testset "logabsdet after lu! with a matrix of another size (#1029, PR #1034), $Tv" for Tv in STD_ELTYPES
-    F = lu(sparse(Diagonal(Tv[2, 3])))
-    A = sparse(Diagonal(Tv[7, 11, 13]))
-    lu!(F, A)
-    @test all(logabsdet(F) .≈ logabsdet(Matrix(A)))
-end
-
-@testset "lu!(F, S) leaves F unchanged when the values of S do not convert" begin
-    A = sparse(ComplexF64[4 1 0 0; 1 4 1 0; 0 1 4 1; 0 0 1 4])
-    F = lu(A)
-    colptr, rowval, nzval = copy(F.colptr), copy(F.rowval), copy(F.nzval)
-    S = SparseMatrixCSC{Any,Int}(2, 2, [1, 2, 4], [1, 1, 2], Any[1.0, "x", 1.0])
-    @test_throws MethodError lu!(F, S)
-    @test size(F) == (4, 4)
-    @test (F.colptr, F.rowval, F.nzval) == (colptr, rowval, nzval)
-    b = ComplexF64[1, 2, 3, 4]
-    @test F \ b ≈ Matrix(A) \ b
-end
-
 @testset "cholesky and cholesky! with an index type other than CHOLMOD's" begin
     A = sparse([4.0 1 0; 1 4 1; 0 1 4])
     @test_throws ArgumentError cholesky(SparseMatrixCSC{Float64,UInt64}(A))
@@ -272,11 +228,6 @@ end
     @test Vector(dest) == zeros(3)
 end
 
-@testset "ldiv! of a real UmfpackLU with a ComplexF32 vector" begin
-    A = sparse([2.0 1; 1 3])
-    @test ldiv!(lu(A), ComplexF32[1, 2]) ≈ ComplexF32.(Matrix(A) \ [1, 2])
-end
-
 @testset "factorize of an indefinite Hermitian matrix whose LDLt needs pivoting" begin
     b = [1.0, 2.0]
     @test factorize(sparse([0.0 1; 1 0])) \ b ≈ [0.0 1; 1 0] \ b
@@ -299,7 +250,7 @@ end
     @test cond(sparse([1.0 0; 0 0]), 1) === Inf
     # Hermitian, so `factorize` tries Cholesky and LDLt before the LU finds it singular
     @test cond(sparse([1.0 1; 1 1]), 1) === Inf
-    # the LU works in double precision, but the result is of the matrix's precision
+    # the result is of the matrix's precision
     @test cond(sparse(Float32[1 2; 3 4]), 1) isa Float32
 end
 
@@ -315,7 +266,7 @@ end
 @testset "the names SuiteSparse.jl binds exist" begin
     # JuliaSparse/SuiteSparse.jl, which Julia ships as a stdlib, binds these at load time
     for name in (:increment, :increment!, :decrement, :decrement!, :LibSuiteSparse,
-                 :CHOLMOD, :SPQR, :UMFPACK)
+                 :CHOLMOD, :SPQR)
         @test isdefined(SparseArrays, name)
     end
     @test SparseArrays.decrement!([1, 2, 3]) == [0, 1, 2]
