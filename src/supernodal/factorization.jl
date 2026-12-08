@@ -156,7 +156,8 @@ size and sparsity pattern of the matrix `F` factorizes, `reuse_symbolic = true` 
 is given, the ordering, matching and scaling of `F` are kept and only the numerical
 factorization is redone, with pivoting as before; otherwise `A` is analyzed afresh, in the
 column order `q` when given. `A` is converted to the element type of `F`. `lu!(F)`, which
-refactorized an `UmfpackLU`, returns `F` unchanged.
+refactorized an `UmfpackLU`, returns `F` unchanged; it accepts `reuse_symbolic`, and throws
+an `ArgumentError` for a `q`.
 
 `check` and `q` are as for [`lu`](@ref).
 
@@ -200,8 +201,13 @@ function LinearAlgebra.lu!(
 end
 
 # `lu!(F::UmfpackLU)` refactorized the unchanged copy of the matrix it kept, which gives the
-# same factorization again; kept for compatibility.
-function LinearAlgebra.lu!(F::SupernodalLU; check::Bool = true)
+# same factorization again, with or without `reuse_symbolic`; kept for compatibility.
+function LinearAlgebra.lu!(
+        F::SupernodalLU; check::Bool = true, reuse_symbolic::Bool = true,
+        q::Union{Nothing, AbstractVector{<:Integer}} = nothing
+    )
+    q === nothing || throw(ArgumentError(
+        "lu!(F; q) cannot reorder a $(typeof(F)), which does not keep the matrix; use lu!(F, A; q) instead"))
     @lock F.lock check && _checksuccess(F)
     return F
 end

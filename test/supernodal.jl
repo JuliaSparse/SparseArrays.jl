@@ -120,6 +120,10 @@ end
     @test lu!(F, A2) === F
     @test F \ b ≈ Matrix(A2) \ b
     @test G \ b ≈ Matrix(A) \ b
+    # `lu!(F)` keeps the keywords of `lu!(F::UmfpackLU)`
+    @test lu!(F; reuse_symbolic = false) === F
+    @test F \ b ≈ Matrix(A2) \ b
+    @test_throws ArgumentError lu!(F; q = 1:size(A, 2))
     A3 = shifted(A)
     lu!(F, A3)
     @test F.matched
