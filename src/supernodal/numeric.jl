@@ -54,6 +54,7 @@ mutable struct SupernodalLU{Tv, Ti <: Integer, R <: Real} <: Factorization{Tv}
     qfac::Vector{Int}                # factor column j is B[:, qfac[j]]
     npiv::Int
     nnzl::Int                        # entries of L the analysis predicts
+    nsnval::Int                      # values of the supernodes the analysis predicts
     pivrow::Vector{Int}              # pivot position (1:min(m, n)) -> row of B
     xsup::Vector{Int}
     sn::Supernodes{Tv}               # the supernodes of L and the diagonal blocks of U
@@ -115,9 +116,9 @@ PanelWork{Tv}(m::Int, n::Int) where {Tv} = PanelWork{Tv}(zeros(Int, m), zeros(In
     Int[], Int[], Int[], Tv[], Tv[], Tv[], Tv[], Vector{Int}(undef, m), Vector{Int}(undef, m),
     Vector{Int}(undef, m), Int[], Int[], Vector{Int}(undef, m))
 
-# Factor F.B into F, whose `colperm`, `panels` and `nnzl` are set. For a square or tall
-# matrix column j gets pivot position j, and a column without a nonzero candidate a zero
-# pivot. For a wide matrix such a column, and every column once the rows run out, is
+# Factor F.B into F, whose `colperm`, `panels`, `nnzl` and `nsnval` are set. For a square
+# or tall matrix column j gets pivot position j, and a column without a nonzero candidate a
+# zero pivot. For a wide matrix such a column, and every column once the rows run out, is
 # deferred instead: it gets no pivot, moves to the end of the column order and holds only U.
 function _factor!(F::SupernodalLU{Tv}) where {Tv}
     B = F.B
@@ -142,7 +143,7 @@ function _factor!(F::SupernodalLU{Tv}) where {Tv}
     xsup = empty!(F.xsup)
     push!(xsup, 1)
     L = _empty!(F.sn)
-    sizehint!(L.nzval, F.nnzl)
+    sizehint!(L.nzval, F.nsnval)
     Up = empty!(F.Up)
     push!(Up, 1)
     Ui = resize!(F.Ui, F.nnzl)
@@ -245,14 +246,14 @@ function _factor!(F::SupernodalLU{Tv}) where {Tv}
         end
         zp != 0 && zeropiv == 0 && (zeropiv = kpos + zp - 1)
         # U above the panel, and for the columns without a pivot also the panel's own rows
-        need = nu + w * (length(uloc) + wp)
-        if length(Ui) < need
-            resize!(Ui, max(need, 2 * length(Ui)))
-            resize!(Ux, length(Ui))
-        end
         @inbounds for a in 1:w
             ca = corder[a]
             if a <= wp
+                need = nu + length(uloc)
+                if length(Ui) < need
+                    resize!(Ui, max(need, 2 * length(Ui)))
+                    resize!(Ux, length(Ui))
+                end
                 for li in uloc
                     v = Xm[li, ca]
                     if !iszero(v)
@@ -611,10 +612,10 @@ function _analyze_and_factor(
         end
     end
     B = ms === nothing ? A : _scaled_matrix(A, ms.rowperm, ms.r, ms.c)
-    q, panels, nnzl = unsym ? rect_panel_analysis(B; q0 = qinit) :
+    q, panels, nnzl, nsnval = unsym ? rect_panel_analysis(B; q0 = qinit) :
         panel_analysis(B; ordering = ordering === :auto ? :amd : ordering, q0 = qinit, relax)
     F = SupernodalLU{Tv, Ti, R}(
-        m, n, q, panels, Int[], 0, nnzl, Vector{Int}(undef, min(m, n)), Int[], Supernodes{Tv}(),
+        m, n, q, panels, Int[], 0, nnzl, nsnval, Vector{Int}(undef, min(m, n)), Int[], Supernodes{Tv}(),
         Int[], Int[], Tv[], 0, true, matchfail, ordering, matching, qinit,
         copy(getcolptr(A)), copy(rowvals(A)),
         ms === nothing ? collect(1:m) : ms.rowperm,

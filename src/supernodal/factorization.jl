@@ -140,7 +140,7 @@ end
 function Base.copy(F::SupernodalLU{Tv}) where {Tv}
     @lock F.lock begin
         return typeof(F)(
-            F.m, F.n, F.colperm, F.panels, copy(F.qfac), F.npiv, F.nnzl, copy(F.pivrow), copy(F.xsup), copy(F.sn),
+            F.m, F.n, F.colperm, F.panels, copy(F.qfac), F.npiv, F.nnzl, F.nsnval, copy(F.pivrow), copy(F.xsup), copy(F.sn),
             copy(F.Up), copy(F.Ui), copy(F.Ux), F.zeropiv, F.finite,
             F.matchfail, F.ordering, F.matching, F.qinit, F.colptr, F.rowval, F.rowperm, F.rscale,
             F.cscale, F.matched, F.B, ReentrantLock()
