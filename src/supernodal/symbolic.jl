@@ -263,6 +263,8 @@ end
 # for the PDE-like matrices it was tried on the factorization was 3-9% faster with it,
 # while on circuit matrices, whose fundamental supernodes are nearly all single columns, the
 # explicit zeros it adds made the factors 2-3.4 times larger and the factorization slower.
+# Without BLAS the wider blocks are no faster per entry, so for other element types the
+# explicit zeros are only extra work: on 2D and 3D grids they made it 3-19% slower.
 const RELAX_MIN_WIDTH = 1.2
 
 # The analysis indexes with `q0` without bounds checks.
@@ -305,7 +307,8 @@ function panel_analysis(
     parentF = etree_sym(cpF, riF, n)
     counts = colcounts(cpF, riF, parentF, n)
     sstart = fundamental_supernodes(parentF, counts, n)
-    if relax === true || (relax === :auto && n >= RELAX_MIN_WIDTH * (length(sstart) - 1))
+    if relax === true || (relax === :auto && eltype(A) <: LinearAlgebra.BlasFloat &&
+            n >= RELAX_MIN_WIDTH * (length(sstart) - 1))
         sstart = amalgamate(sstart, counts, parentF, n)
     end
     panels = [1]
