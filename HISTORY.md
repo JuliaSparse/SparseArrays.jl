@@ -34,6 +34,9 @@ Changes on `main` that no release branch has yet.
   take, such as a view or a complex symmetric or integer matrix, factorizes it as a sparse
   matrix instead of a dense one. `det`, `logdet` and `logabsdet` of a `Symmetric` or
   `Hermitian` sparse matrix take the same sparse factorization as `\` ([#1230], [#1239]).
+* **Faster:** `sortslices` of a sparse matrix or vector compares slices through their
+  stored entries and moves them in O(nnz), hundreds of times faster. Its result stores
+  just the entries of its argument ([#1266]).
 * **New:** `btfperm` and `sprank` give the Dulmage-Mendelsohn decomposition and the
   structural rank of a sparse matrix, and `SparseArrays.sparselu` is an LU factorization
   written in Julia, for any element type, on builds with or without the GPL libraries.
@@ -1000,6 +1003,7 @@ Released with Julia v1.0.0 on 2018-08-08. SuiteSparse 4.4.5.
 [#1259]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1259
 [#1260]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1260
 [#1263]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1263
+[#1266]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1266
 [JuliaLang/julia#24980]: https://github.com/JuliaLang/julia/pull/24980
 [JuliaLang/julia#28242]: https://github.com/JuliaLang/julia/pull/28242
 [JuliaLang/julia#28469]: https://github.com/JuliaLang/julia/pull/28469

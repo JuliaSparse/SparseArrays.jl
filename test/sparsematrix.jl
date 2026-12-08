@@ -1072,6 +1072,34 @@ end
     end
 end
 
+@testset "sortslices" begin
+    # The slices are compared through their stored entries, a structural zero as `0.0`:
+    # the stored `-0.0` at (4, 1) puts row 4 before row 1, whose `-2.0` comes later. Each
+    # stored entry moves with its slice, and no other entry is stored. With `(2, 1)` the
+    # slices are the entries, placed in row-major order.
+    A = sparse([2, 4, 1, 3, 3], [1, 1, 2, 2, 3], [-1.0, -0.0, -2.0, 2.0, 1.0], 4, 3)
+    for dims in (1, 2, (2, 1))
+        S = sortslices(A; dims)
+        @test mismatch(S, sortslices(Matrix(A); dims)) === nothing
+        @test nnz(S) == nnz(A)
+    end
+    @static if COMPREHENSIVE
+    # the reversed default ordering, an ordering applied to the slices themselves, the
+    # entries in column-major order, and a trailing dimension, whose one slice is all of `A`
+    for dims in (1, 2, (1, 2), 3), kws in ((; rev=true), (; order=Base.Order.Reverse), (; by=last))
+        S = sortslices(A; dims, kws...)
+        @test mismatch(S, sortslices(Matrix(A); dims, kws...)) === nothing
+        @test nnz(S) == nnz(A)
+    end
+    # a fully stored matrix, a wrapper, and the index type
+    F = sparse([2 1; 1 3])
+    @test mismatch(sortslices(F; dims=1), sortslices(Matrix(F); dims=1)) === nothing
+    @test mismatch(sortslices(transpose(A); dims=1), sortslices(Matrix(transpose(A)); dims=1)) === nothing
+    B = SparseMatrixCSC{Float64,Int32}(A)
+    @test mismatch(sortslices(B; dims=2), sortslices(Matrix(A); dims=2); Ti=Int32) === nothing
+    end
+end
+
 @testset "repeat tests" begin
     A = fixture(Float64, 5, 3)
     A_full = Matrix(A)
