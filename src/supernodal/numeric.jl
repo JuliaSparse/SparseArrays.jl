@@ -53,8 +53,9 @@ mutable struct SupernodalLU{Tv, Ti <: Integer, R <: Real} <: Factorization{Tv}
     panels::Vector{Int}              # panel P holds colperm[panels[P]:panels[P+1]-1]
     qfac::Vector{Int}                # factor column j is B[:, qfac[j]]
     npiv::Int
-    nnzl::Int                        # entries of L the analysis predicts
-    nsnval::Int                      # values of the supernodes the analysis predicts
+    nnzu::Int                        # the storage the analysis predicts: entries of U above
+    nsnrow::Int                      # the diagonal blocks, and row indices and values of
+    nsnval::Int                      # the supernodes
     pivrow::Vector{Int}              # pivot position (1:min(m, n)) -> row of B
     xsup::Vector{Int}
     sn::Supernodes{Tv}               # the supernodes of L and the diagonal blocks of U
@@ -115,7 +116,13 @@ PanelWork{Tv}(m::Int, n::Int) where {Tv} = PanelWork{Tv}(zeros(Int, m), zeros(In
     Int[], Int[], Int[], Tv[], Tv[], Tv[], Tv[], Vector{Int}(undef, m), Vector{Int}(undef, m),
     Vector{Int}(undef, m), Int[], Int[], Vector{Int}(undef, m))
 
-# Factor B into F, whose `colperm`, `panels`, `nnzl` and `nsnval` are set. For a square
+# Grow the work buffer v to at least n, geometrically, as the panels grow along the order.
+function _grow!(v::Vector, n::Int)
+    length(v) < n && resize!(v, max(n, 2 * length(v)))
+    return v
+end
+
+# Factor B into F, whose `colperm`, `panels` and predicted sizes are set. For a square
 # or tall matrix column j gets pivot position j, and a column without a nonzero candidate a
 # zero pivot. For a wide matrix such a column, and every column once the rows run out, is
 # deferred instead: it gets no pivot, moves to the end of the column order and holds only U.
@@ -141,11 +148,12 @@ function _factor!(F::SupernodalLU{Tv}, B::SparseMatrixCSC{Tv}) where {Tv}
     xsup = empty!(F.xsup)
     push!(xsup, 1)
     L = _empty!(F.sn)
+    sizehint!(L.rowval, F.nsnrow)
     sizehint!(L.nzval, F.nsnval)
     Up = empty!(F.Up)
     push!(Up, 1)
-    Ui = resize!(F.Ui, F.nnzl)
-    Ux = resize!(F.Ux, F.nnzl)
+    Ui = resize!(F.Ui, F.nnzu)
+    Ux = resize!(F.Ux, F.nnzu)
     nu = 0
     zeropiv = 0
     finite = true
@@ -189,7 +197,7 @@ function _factor!(F::SupernodalLU{Tv}, B::SparseMatrixCSC{Tv}) where {Tv}
         @inbounds for (li, r) in enumerate(pattern)
             relmap[r] = li
         end
-        length(ws.X) < nall * w && resize!(ws.X, nall * w)
+        _grow!(ws.X, nall * w)
         Xm = reshape(view(ws.X, 1:(nall * w)), nall, w)
         fill!(Xm, zero(Tv))
         @inbounds for c in c1:c2, p in Bp[q[c]]:(Bp[q[c] + 1] - 1)
@@ -203,7 +211,7 @@ function _factor!(F::SupernodalLU{Tv}, B::SparseMatrixCSC{Tv}) where {Tv}
         @inbounds for (li, r) in enumerate(pattern)
             perm_r[r] != 0 && push!(uloc, li)
         end
-        length(ws.lp) < nr * w && resize!(ws.lp, nr * w)
+        _grow!(ws.lp, nr * w)
         Lp = reshape(view(ws.lp, 1:(nr * w)), nr, w)
         lrows = ws.lrows
         cost = ws.cost
@@ -247,15 +255,12 @@ function _factor!(F::SupernodalLU{Tv}, B::SparseMatrixCSC{Tv}) where {Tv}
         @inbounds for a in 1:w
             ca = corder[a]
             if a <= wp
-                need = nu + length(uloc)
-                if length(Ui) < need
-                    resize!(Ui, max(need, 2 * length(Ui)))
-                    resize!(Ux, length(Ui))
-                end
                 for li in uloc
                     v = Xm[li, ca]
                     if !iszero(v)
                         nu += 1
+                        # grown only when full, so that an exact prediction never grows
+                        nu > length(Ui) && resize!(Ux, length(_grow!(Ui, nu)))
                         Ui[nu] = perm_r[pattern[li]]
                         Ux[nu] = v
                     end
@@ -390,7 +395,7 @@ function _update_panel!(Xm::AbstractMatrix{Tv}, s::Int, xsup::Vector{Int},
     nc = xsup[s + 1] - xsup[s]
     w = size(Xm, 2)
     nb = nr - nc
-    length(ridx) < nr && resize!(ridx, nr)
+    _grow!(ridx, nr)
     @inbounds for i in 1:nr
         ridx[i] = relmap[rows[i]]
     end
@@ -406,7 +411,7 @@ function _update_panel!(Xm::AbstractMatrix{Tv}, s::Int, xsup::Vector{Int},
         return nothing
     end
     # the panel columns with a nonzero in the block rows of s, packed into Seg
-    length(buf1) < nc * w && resize!(buf1, nc * w)
+    _grow!(buf1, nc * w)
     empty!(cols)
     k = 0
     @inbounds for a in 1:w
@@ -433,9 +438,9 @@ function _update_panel!(Xm::AbstractMatrix{Tv}, s::Int, xsup::Vector{Int},
         Xm[ridx[i], a] = Seg[i, t]
     end
     if nb > 0
-        length(buf2) < nb * k && resize!(buf2, nb * k)
+        _grow!(buf2, nb * k)
         T = reshape(view(buf2, 1:(nb * k)), nb, k)
-        mul!(T, view(M, (nc + 1):nr, 1:nc), Seg)
+        _mul!(T, view(M, (nc + 1):nr, 1:nc), Seg, true, false)
         @inbounds for (t, a) in enumerate(cols), b in 1:nb
             Xm[ridx[nc + b], a] -= T[b, t]
         end
@@ -518,11 +523,29 @@ function _panel_getrf!(Lp::AbstractMatrix{Tv}, diagloc::Vector{Int}, wp::Int,
         end
         if ke < w
             ldiv!(UnitLowerTriangular(view(Lp, kb:ke, kb:ke)), view(Lp, kb:ke, (ke + 1):w))
-            mul!(view(Lp, (ke + 1):nr, (ke + 1):w), view(Lp, (ke + 1):nr, kb:ke),
-                 view(Lp, kb:ke, (ke + 1):w), -one(Tv), one(Tv))
+            _mul!(view(Lp, (ke + 1):nr, (ke + 1):w), view(Lp, (ke + 1):nr, kb:ke),
+                  view(Lp, kb:ke, (ke + 1):w), -one(Tv), one(Tv))
         end
     end
     return zp
+end
+
+# C = α·A·B + β·C. Without BLAS this is the loop of LinearAlgebra's generic `mul!`, in its
+# order of operations, without the allocation that path makes on every call.
+_mul!(C::AbstractMatrix{T}, A::AbstractMatrix{T}, B::AbstractMatrix{T}, α, β) where {T <: LinearAlgebra.BlasFloat} =
+    mul!(C, A, B, α, β)
+function _mul!(C::AbstractMatrix, A::AbstractMatrix, B::AbstractMatrix, α, β)
+    axes(C) == (axes(A, 1), axes(B, 2)) && axes(A, 2) == axes(B, 1) ||
+        throw(DimensionMismatch("cannot multiply $(size(A)) by $(size(B)) into $(size(C))"))
+    iszero(β) ? fill!(C, zero(eltype(C))) : rmul!(C, β)
+    @inbounds for n in axes(B, 2), k in axes(B, 1)
+        b = isone(α) ? B[k, n] : B[k, n] * α
+        iszero(b) && continue
+        @simd for m in axes(A, 1)
+            C[m, n] = muladd(A[m, k], b, C[m, n])
+        end
+    end
+    return C
 end
 
 # B = (diag(r)·A·diag(c))[rowperm, :], the matrix the factorization works on when the
@@ -610,10 +633,11 @@ function _analyze_and_factor(
         end
     end
     B = ms === nothing ? A : _scaled_matrix(A, ms.rowperm, ms.r, ms.c)
-    q, panels, nnzl, nsnval = unsym ? rect_panel_analysis(B; q0 = qinit) :
+    q, panels, nnzu, nsnrow, nsnval = unsym ? rect_panel_analysis(B; q0 = qinit) :
         panel_analysis(B; ordering = ordering === :auto ? :amd : ordering, q0 = qinit, relax)
     F = SupernodalLU{Tv, Ti, R}(
-        m, n, q, panels, Int[], 0, nnzl, nsnval, Vector{Int}(undef, min(m, n)), Int[], Supernodes{Tv}(),
+        m, n, q, panels, Int[], 0, nnzu, nsnrow, nsnval, Vector{Int}(undef, min(m, n)), Int[],
+        Supernodes{Tv}(),
         Int[], Int[], Tv[], 0, true, matchfail, ordering, matching, qinit,
         copy(getcolptr(A)), copy(rowvals(A)),
         ms === nothing ? collect(1:m) : ms.rowperm,

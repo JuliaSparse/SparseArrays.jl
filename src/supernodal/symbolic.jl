@@ -276,9 +276,10 @@ _checkorder(q0::Vector{Int}, n::Int) = length(q0) == n && isperm(q0) ? nothing :
 # panels[P]:panels[P+1]-1, at most `maxpanel` of them. The fill-reducing order is `q0` when
 # given, and otherwise comes from `ordering`; with `:amd`, a matrix whose symmetric pattern
 # is a densely populated narrow band keeps the natural order, which is already
-# fill-optimal. Either is then postordered. `nnzl` is the number of entries of L the
-# analysis predicts, and `nsnval` the number of values its supernodes store, which with
-# relaxed amalgamation include explicit zeros and the diagonal blocks of U.
+# fill-optimal. Either is then postordered. Without pivoting off the diagonal, the
+# factorization stores `nnzu` entries of U above the diagonal blocks, or fewer when relaxed
+# amalgamation adds explicit zeros, and its supernodes `nsnrow` row indices and `nsnval`
+# values, which include the diagonal blocks of U.
 function panel_analysis(
         A::SparseMatrixCSC; ordering::Symbol = :amd, relax::Union{Symbol, Bool} = :auto,
         maxpanel::Int = 256, q0::Union{Nothing, Vector{Int}} = nothing
@@ -312,19 +313,24 @@ function panel_analysis(
         sstart = amalgamate(sstart, counts, parentF, n)
     end
     panels = [1]
-    nsnval = 0
+    nnzu = nsnrow = nsnval = 0
     for s in 1:(length(sstart) - 1)
         c = sstart[s]
         l = sstart[s + 1] - 1
         while c <= l
             c2 = min(c + maxpanel, l + 1)
-            # the panel's rows are its supernode's columns from c on and their update rows
-            nsnval += (c2 - c) * (l - c + 1 + counts[l])
+            # the panel's rows are its supernode's columns from c on and their update rows;
+            # those below the panel mirror its entries of U above the later panels
+            nr = l - c + 1 + counts[l]
+            nnzu += (c2 - c) * (nr - (c2 - c))
+            nsnrow += nr
+            nsnval += (c2 - c) * nr
             push!(panels, c2)
             c = c2
         end
     end
-    return qf, panels, n + sum(counts), nsnval
+    # explicit zeros of relaxed panels are not stored in U, which the entries of L bound
+    return qf, panels, min(nnzu, sum(counts)), nsnrow, nsnval
 end
 
 # Column elimination tree of A[:, q], the elimination tree of A[:, q]ᵀ·A[:, q], without
@@ -363,7 +369,8 @@ const RELAX_SUBTREE = 16
 
 # Column order and panels for the unsymmetric strategy: COLAMD on A (or the order `q0`
 # when given), the column elimination tree postordered, relaxed subtrees as panels and the
-# remaining columns grouped in chains of single children, at most `maxpanel` columns each.
+# remaining columns grouped in chains of single children, at most `maxpanel` columns each,
+# and storage sizes as `panel_analysis` returns them.
 function rect_panel_analysis(
         A::SparseMatrixCSC; maxpanel::Int = 256, q0::Union{Nothing, Vector{Int}} = nothing
     )
@@ -405,5 +412,6 @@ function rect_panel_analysis(
         push!(panels, last + 1)
         j = last + 1
     end
-    return q, panels, 4 * nnz(A), 4 * nnz(A)
+    # the sizes of U and of the supernodes are guesses, as pivoting decides them
+    return q, panels, 4 * nnz(A), 0, 4 * nnz(A)
 end
