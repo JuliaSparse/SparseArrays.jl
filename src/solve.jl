@@ -3,9 +3,14 @@
 # Solves: `\`, `/`, `ldiv!` and `factorize` with a sparse matrix, a sparse triangle or a
 # sparse vector, and the kernels behind them. Division by a number or a `Diagonal` scales the
 # stored entries, so it lives with the products in `matmul.jl`. The factorizations belong to
-# the solvers, in `solvers/`, and are reached only through the generic `lu`, `qr`, `lq`,
-# `cholesky`, `factorize` and `\`, except the kernels written in Julia for a sparse
-# right-hand side, the triangular solve and `sparselu`, in `sparselu.jl`. Sparse `lu`
+# the SuiteSparse solvers, in JuliaSparse/SuiteSparse.jl, and are reached only through the
+# generic `lu`, `qr`, `lq`, `cholesky`, `factorize` and `\`, except the kernels written in
+# Julia for a sparse right-hand side, the triangular solve and `sparselu`, in `sparselu.jl`.
+# SuiteSparse.jl extends `_lu_eltype` and `_factorindtype`, and calls `_sparse_ldiv`,
+# `_hermitian_ldiv`, `_symherm_*`, `_factorization_ldiv`, `_factorization_rdiv`,
+# `_rdiv_factorization!`, `_convert_solution`, `_ldiv_eltype`, `_rhs_matrix`, `_rhs_shape`,
+# `_checkconvertible`, `_check_workspace_aliasing`, `_unsafe_unfix` and the dispatch aliases
+# its sources import: change or remove one only with a paired PR there. Sparse `lu`
 # picks here the eltype a matrix is factorized in and the solver that factorizes it, and the
 # determinant of a Hermitian matrix the factorization that it is taken from.
 #
@@ -512,7 +517,7 @@ _factorindtype(F::_LUSparseFactors) = indtype(F.factors)
 
 # ---- Sparse `lu`: the solver by eltype ----
 
-# A solver in `solvers/` adds a method of `lu` for the eltypes and index types it takes, and a
+# A solver in SuiteSparse.jl adds a method of `lu` for the eltypes and index types it takes, and a
 # method of `_lu_eltype` that gives the eltype it takes a matrix of eltype `Tv` and index type
 # `Ti` in: that eltype itself, or the floating-point one that the matrix is converted to, as
 # for integers and rationals. `nothing` means that no solver takes it, and the matrix is
@@ -556,7 +561,7 @@ function _lu_fallback(A::AbstractSparseMatrixCSC, ::Type{T}; check::Bool = true,
                       allowsingular::Bool = false, kws...) where {T}
     isempty(kws) || throw(ArgumentError(string("`lu` of a ", typeof(A), " takes only the keywords ",
         "`check` and `allowsingular`, not `", join(keys(kws), "`, `"), "`: those are for the sparse ",
-        "solvers, ", _lu_eltype(Float64, Int) === nothing ? "which this build of Julia does not include" :
+        "solvers, ", _lu_eltype(Float64, Int) === nothing ? "which come with SuiteSparse.jl" :
         "which take real and complex matrices of floating-point, integer or rational elements with `Int32` or `Int64` indices")))
     return _generic_lu(A, T; check, allowsingular)
 end

@@ -334,8 +334,9 @@ The functions of LinearAlgebra have methods for sparse arrays. Products, `dot`, 
 the norms are implemented in this package, and the docstrings of those that behave
 differently for sparse arrays are listed under
 [Linear algebra](@ref stdlib-sparse-linalg-api). The factorizations, and the solves that use
-them, call [SuiteSparse](https://github.com/DrTimothyAldenDavis/SuiteSparse) and are
-described on the Sparse Linear Solvers page.
+them, call [SuiteSparse](https://github.com/DrTimothyAldenDavis/SuiteSparse) through
+[SuiteSparse.jl](https://github.com/JuliaSparse/SuiteSparse.jl), whose documentation
+describes them.
 
 The result of [`*`](@ref Base.:*(::SparseArrays.SparseMatrixCSCOrView, ::SparseArrays.SparseMatrixCSCOrView))
 follows the other factor:
@@ -809,8 +810,9 @@ Other Julia packages provide further sparse formats and operations:
 8. [Finch.jl](https://github.com/willow-ahrens/Finch.jl) supports extensive multidimensional sparse array formats and operations through a mini tensor language and compiler, all in native Julia. Support for COO, CSF, CSR, CSC and more, as well as operations like broadcast, reduce, etc. and custom operations.
 
 External packages providing sparse direct solvers:
-1. [KLU.jl](https://github.com/JuliaSparse/KLU.jl)
-2. [Pardiso.jl](https://github.com/JuliaSparse/Pardiso.jl/)
+1. [SuiteSparse.jl](https://github.com/JuliaSparse/SuiteSparse.jl) wraps CHOLMOD, UMFPACK and SPQR, which give the sparse `lu`, `cholesky`, `ldlt` and `qr`.
+2. [KLU.jl](https://github.com/JuliaSparse/KLU.jl)
+3. [Pardiso.jl](https://github.com/JuliaSparse/Pardiso.jl/)
 
 External packages providing solvers for iterative solution of eigensystems and singular value decompositions:
 1. [ArnoldiMethod.jl](https://github.com/JuliaLinearAlgebra/ArnoldiMethod.jl)

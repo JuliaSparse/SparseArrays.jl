@@ -1,10 +1,10 @@
 # This file is a part of Julia. License is MIT: https://julialang.org/license
 
 # Runs the common operations on Float64 and ComplexF64 arrays while the package image is built,
-# so that their native code is cached; `show` and the `\` polyalgorithm otherwise take seconds
-# on first call. Each eltype's block runs in the interpreter, without a loop, so that it
-# calls every method dynamically as the REPL does: compiled code would inline small methods
-# such as `sprand`, which then get no native code of their own.
+# so that their native code is cached; `show` otherwise takes seconds on first call. Each
+# eltype's block runs in the interpreter, without a loop, so that it calls every method
+# dynamically as the REPL does: compiled code would inline small methods such as `sprand`,
+# which then get no native code of their own.
 if Base.generating_output()
     for T in (Float64, ComplexF64)
         @eval let T = $T
@@ -32,12 +32,6 @@ if Base.generating_output()
             sprint(show, MIME"text/plain"(), v); sprint(show, v)
             if T <: Real
                 A[A .> 2.5]; maximum(A); findmax(A); sprand(3, 3, 0.5)
-            end
-            @static if Base.USE_GPL_LIBS
-                A \ x; qr(A) \ x
-                F = lu(A); F \ x; lu!(F, A); det(F)
-                H = Hermitian(A' * A + 10 * LinearAlgebra.I)
-                C = cholesky(H); C \ x; logdet(C); ldlt(H) \ x
             end
         end
     end

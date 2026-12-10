@@ -67,8 +67,7 @@ A change goes under the first Julia `v1.x.0` release that ships it.
 ## Cutting a release
 
 When a release branch is cut from `main`, Unreleased becomes that release's section:
-give it the line on which Julia ships it and the SuiteSparse version, group the entries
-by topic if there are many, and add highlights for a large release. Start a new empty
+give it the line on which Julia ships it, group the entries by topic if there are many, and add highlights for a large release. Start a new empty
 Unreleased section. When the release ships, replace "not yet released" with the date.
 
 ## Checking

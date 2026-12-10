@@ -24,7 +24,7 @@ using SparseArrays, LinearAlgebra
 A = sparse([1, 2, 3, 3], [1, 2, 1, 3], [4.0, 5.0, 1.0, 6.0])  # rows, columns, values
 A[3, 1]          # 1.0
 nnz(A)           # 4 stored entries
-x = A \ ones(3)  # sparse direct solve through SuiteSparse
+x = A \ ones(3)  # sparse direct solve
 ```
 
 ## Contributing
@@ -36,20 +36,19 @@ julia +nightly --project -e 'using Pkg; Pkg.test()'
 ```
 
 That runs the standard mode, which is also what Julia's own CI runs. The comprehensive
-mode adds the tests guarded with `COMPREHENSIVE`, `test/issues.jl`, and
-`test/solvers/issues.jl` when GPL libraries are available. Run it before a pull request
-that touches a kernel, since only the coverage job in CI runs it:
+mode adds the tests guarded with `COMPREHENSIVE` and `test/issues.jl`. Run it before a
+pull request that touches a kernel, since only the coverage job in CI runs it:
 
 ```sh
 julia +nightly --project -e 'using Pkg; Pkg.test(test_args=["--comprehensive"])'
 ```
 
-To run just the standalone regressions, use `test_args=["issues"]`; this selects both
-issue suites. `test_args=["solvers/issues"]` selects only the solver regressions.
-The `solvers` selector includes them only in comprehensive mode, and `!issues` excludes
-both issue suites.
+To run just the standalone regressions, use `test_args=["issues"]`, and `!issues`
+excludes them.
 
 [AGENTS.md](AGENTS.md) has the conventions this repository follows, the commands for
 running a single test file, the whitespace check and the doctests, and links to the
 skills in [`.agents/skills`](.agents/skills), which cover particular tasks such as
-writing tests, changing the solvers, opening a pull request or upgrading SuiteSparse.
+writing tests or opening a pull request. The SuiteSparse solvers (CHOLMOD, UMFPACK, SPQR)
+and orderings (AMD, COLAMD) are developed in
+[SuiteSparse.jl](https://github.com/JuliaSparse/SuiteSparse.jl).

@@ -17,6 +17,11 @@ changes that can require updating code written for v1.13.
 
 Changes on `main` that no release branch has yet.
 
+* **Changed:** SuiteSparse moves to [SuiteSparse.jl](https://github.com/JuliaSparse/SuiteSparse.jl):
+  the CHOLMOD, UMFPACK and SPQR solvers behind sparse `lu`, `cholesky`, `ldlt` and `qr`, the
+  AMD and COLAMD orderings of `sparselu`, and the `LibSuiteSparse` bindings. Julia loads
+  SuiteSparse.jl with SparseArrays, so these and `SparseArrays.UMFPACK`, `CHOLMOD` and `SPQR`
+  work as before, and SparseArrays itself calls no GPL library.
 * **Changed:** Every form of a sparse product follows one set of rules for zero
   coefficients and stored zeros, whatever wraps its operands ([#1150], [#1199], [#1209]).
 * **Changed:** `\`, `/`, `ldiv!` and `rdiv!` with a sparse factorization take any
