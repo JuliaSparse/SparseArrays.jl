@@ -9,7 +9,6 @@ makedocs(
     pages = Any[
         "SparseArrays" => Any[
             "index.md",
-            "Sparse Linear Solvers" => "solvers.md",
             ],
         ];
     # The same limits as Julia's manual, which renders each of these as one page.

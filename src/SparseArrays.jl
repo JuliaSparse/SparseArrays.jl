@@ -63,36 +63,12 @@ public sparse!, spzeros!, sparselu, SparseLU, BTFPermutation
 end
 _haszero(::Type{Tv}) where Tv = isconcretetype(Tv) || nonmissingtype(Tv) <: Number
 
-## Functions to switch to 0-based indexing to call external sparse solvers
-
-# Convert from 1-based to 0-based indices
-# `decrement!` has no caller here; JuliaSparse/SuiteSparse.jl, which Julia ships as a
-# stdlib, binds it at load time.
-function decrement!(A::AbstractArray{T}) where T<:Integer
-    for i in eachindex(A); A[i] -= oneunit(T) end
-    A
-end
-decrement(A::AbstractArray) = let y = Array(A)
-    y .= y .- oneunit(eltype(A))
-end
-
-# A solve writes the caller's workspace while it reads the right-hand side `B` and the
-# factorization `F`, and between writes to the output `X`.
-_check_workspace_aliasing(::Nothing, X, B, F) = nothing
-@inline function _check_workspace_aliasing(ws, X, B, F)
-    (LinearAlgebra.deepmightalias(ws, X) || LinearAlgebra.deepmightalias(ws, B) ||
-        LinearAlgebra.deepmightalias(ws, F)) && _throw_workspace_aliasing()
-    return nothing
-end
-@noinline _throw_workspace_aliasing() = throw(ArgumentError(
-    "the workspace must not share memory with the output, the right-hand side or the factorization"))
-
 """
     AbstractSparseArray{Tv,Ti,N}
 
 Supertype for `N`-dimensional sparse arrays (or array-like types) with elements
 of type `Tv` and index type `Ti`. [`SparseMatrixCSC`](@ref), [`SparseVector`](@ref)
-and `SparseArrays.CHOLMOD.Sparse` are subtypes of this.
+and `SuiteSparse.CHOLMOD.Sparse` are subtypes of this.
 """
 abstract type AbstractSparseArray{Tv,Ti,N} <: AbstractArray{Tv,N} end
 
@@ -151,7 +127,7 @@ abstract type AbstractSparseMatrixCSC{Tv,Ti<:Integer} <: AbstractSparseMatrix{Tv
 # ---- Type aliases used for dispatch across files ----
 # Alias names use the Sparse family name and accept the abstract tier of the type they
 # are built on; an alias restricted to the concrete types says so in its name.
-# (Aliases for solver scalar types live with the solvers.)
+# (Aliases for solver scalar types live with the solvers, in SuiteSparse.jl.)
 
 const AbstractSparseVecOrMat = Union{AbstractSparseVector,AbstractSparseMatrix}
 # types exposing compressed storage via nonzeros, rowvals/nonzeroinds and nzrange
@@ -200,8 +176,6 @@ const SparseSolveRHS = Union{SparseMatrixCSCOrColumnSubset, AdjOrTrans{<:Any,<:S
 
 # dense operands of the sparse-dense kernels
 const DenseMatrixUnion = Union{StridedMatrix, BitMatrix}
-# dense operands of the solvers, which copy an adjoint or transpose
-const StridedVecOrMatMaybeAdjOrTrans{Tv} = Union{StridedVecOrMat{Tv}, AdjOrTrans{Tv,<:StridedVecOrMat}}
 # LinearAlgebra wrappers of a matrix of type MT, and those plus 2-d views (for dot)
 const MatrixWrappers{T,MT} = Union{AdjOrTrans{T,MT}, HermOrSym{T,MT}, UpperOrLowerTriangular{T,MT}, UpperHessenberg{T,MT}}
 const MatrixWrappersOrView{T,MT} = Union{SubArray{T,2,MT}, MatrixWrappers{T,MT}}
@@ -501,32 +475,17 @@ include("linalg.jl")
 include("matmul.jl")
 include("solve.jl")
 
-
-
-# Convert from 0-based to 1-based indices
-function increment!(A::AbstractArray{T}) where T<:Integer
-    for i in eachindex(A); A[i] += oneunit(T) end
-    A
-end
-increment(A::AbstractArray{<:Integer}) = increment!(copy(A))
-
-include("solvers/LibSuiteSparse.jl")
-
-# the solves written in Julia; `sparselu.jl` calls the ordering libraries
+# the solves written in Julia. The SuiteSparse solvers and their bindings are in
+# JuliaSparse/SuiteSparse.jl.
 include("btfperm.jl")
 include("sparselu.jl")
-
-@static if Base.USE_GPL_LIBS
-    include("solvers/umfpack.jl")
-    include("solvers/cholmod.jl")
-    include("solvers/spqr.jl")
-end
 
 zero(a::AbstractSparseArray{Tv,Ti}) where {Tv,Ti} = spzeros(Tv, Ti, size(a)...)
 
 LinearAlgebra.diagzero(D::Diagonal{<:AbstractSparseMatrix{T}},i,j) where {T} =
     spzeros(T, size(D.diag[i], 1), size(D.diag[j], 2))
 
+include("suitesparse.jl")
 include("precompile.jl")
 
 end

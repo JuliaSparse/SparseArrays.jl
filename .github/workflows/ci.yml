@@ -88,10 +88,10 @@ jobs:
       - name: Check whitespace
         run: |
           julia --color=yes .ci/check-whitespace.jl
-      - name: Check that only src/solvers and test/solvers use the GPL solvers
+      - name: Check that nothing here uses SuiteSparse
         if: ${{ !cancelled() }}
         run: |
-          julia --color=yes .ci/check-gpl-usage.jl
+          julia --color=yes .ci/check-suitesparse-usage.jl
       - name: Run ambiguity tests
         if: ${{ !cancelled() }}
         run: |

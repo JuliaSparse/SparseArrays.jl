@@ -22,9 +22,8 @@ is almost all compilation. Both facts shape every rule below.
   checks beyond one per kernel. One CI job runs it; run it locally before a PR that
   touches a kernel or a constructor.
 
-**A new test is comprehensive.** A standalone issue reproducer goes in the issue suite
-(the solver one if it uses a sparse solver); those suites are selected as a whole and need
-no guards. Additional feature cases go in the existing feature testset, behind the
+**A new test is comprehensive.** A standalone issue reproducer goes in the issue suite,
+which is selected as a whole and needs no guards. Additional feature cases go in the existing feature testset, behind the
 compile-time comprehensive guard. An unguarded test is only for new code, and is one
 representative case; its variations are guarded. Keep existing standard regression
 coverage when reorganizing, and keep issue references on regression tests.

@@ -4,8 +4,8 @@ Guidance for agents and other contributors to SparseArrays.jl. Follow it unless 
 maintainer says otherwise.
 
 SparseArrays is a Julia stdlib: `SparseMatrixCSC`, `SparseVector`, sparse broadcast and
-linear algebra, and the SuiteSparse solver wrappers (CHOLMOD, UMFPACK, SPQR) in
-`src/solvers/`.
+linear algebra, and the sparse solves written in Julia. The SuiteSparse solvers (CHOLMOD,
+UMFPACK, SPQR) and orderings (AMD, COLAMD) are in JuliaSparse/SuiteSparse.jl.
 
 ## Skills
 
@@ -15,17 +15,11 @@ Procedures for particular tasks live in skills. Read the one that fits before yo
   pull request, and the measurements it shows.
 - [`write-tests`](.agents/skills/write-tests/SKILL.md): adding, changing or reorganizing
   a test. The repository's suites and helpers are in the Tests section below.
-- [`sparse-solvers`](.agents/skills/sparse-solvers/SKILL.md): any change in
-  `src/solvers/`. The workspaces are `UmfpackWS`, `CholmodWS` and `SpqrWS`; `UmfpackLU`
-  and `CHOLMOD.Factor` carry the `lock` field, and the immutable `QRSparse` has none.
-  An UMFPACK solve writes its statistics to the workspace's `info`, never `F.info`; a
-  lock-free CHOLMOD solve passes no `Bset`. Library handles belong to `LibSuiteSparse`.
 - [`restructure-code`](.agents/skills/restructure-code/SKILL.md): whether and how to
   restructure code: moves within and between files, renames, merged kernels, operand
   normalization, each step proven behaviour-neutral.
 - [`manual-page`](.agents/skills/manual-page/SKILL.md): `docs/src/index.md`, which is
-  `SparseArrays.md` in Julia's manual, and the docstrings it lists. The solvers'
-  index-type aliases are `UMFPACK.UMFITypes` and `CHOLMOD.ITypes`.
+  `SparseArrays.md` in Julia's manual, and the docstrings it lists.
 - [`fixed-pattern`](.agents/skills/fixed-pattern/SKILL.md): `FixedSparseCSC` and
   `FixedSparseVector`. The helpers are `_checkpatternwritable`, `_is_fixed` and
   `_writablecopy`, in `src/fixed.jl`.
@@ -37,8 +31,6 @@ Procedures for particular tasks live in skills. Read the one that fits before yo
   `backports-release-1.x` into `release-1.x`, for the PRs labelled `backport 1.x`. Each
   PR is cherry-picked with `-x` and then loses its label. Unlike other PRs, the backport
   PR is merged with a merge commit, so each pick stays one commit on the release branch.
-- [`suitesparse-wrappers`](.agents/skills/suitesparse-wrappers/SKILL.md): regenerating
-  `src/solvers/wrappers.jl`, and upgrading SuiteSparse, Clang.jl or JuliaFormatter.
 
 ## Being a stdlib
 
@@ -54,22 +46,27 @@ Procedures for particular tasks live in skills. Read the one that fits before yo
   methods that Base or LinearAlgebra already provide generically.
 - Every source and test file starts with the Julia MIT license banner.
 
-## The GPL boundary
+## SuiteSparse
 
-Everything that depends on the GPL SuiteSparse libraries lives in `src/solvers/` and
-`test/solvers/`, and nowhere else. `Base.USE_GPL_LIBS` is checked once per tree, with
-`@static`: where `SparseArrays.jl` includes the solvers and where `test/runtests.jl` lists
-their suites. Other code reaches a solver only through the generic LinearAlgebra
-functions (`lu`, `qr`, `cholesky`, `\`), never by naming a solver module; the one import
-from `LibSuiteSparse` outside `src/solvers/` is that of the BSD-licensed orderings AMD and
-COLAMD, which every build ships, into `sparselu.jl`. A test that reaches the GPL libraries
-goes in `test/solvers/`, whatever feature it is about: a sparse `lu`, `qr`, `cholesky`,
-`ldlt` or `factorize` of an eltype they take, and a solve with such a matrix that is square
-and not triangular and a dense right-hand side, or that is rectangular. A sparse
-right-hand side takes the dense route for a rectangular matrix, one that stores an Inf or
-a NaN, and an abstract eltype. The other suites must pass on a build without GPL
-libraries. `.ci/check-gpl-usage.jl` enforces this, but cannot see a factorization of a
-sparse variable.
+SparseArrays neither calls nor wraps SuiteSparse; JuliaSparse/SuiteSparse.jl does. Its
+solvers give the sparse `lu`, `cholesky`, `ldlt` and `qr` of the eltypes they take through
+methods of the generic LinearAlgebra functions, and it hooks into internal functions here:
+it extends `_lu_eltype`, `_factorindtype`, and `_amd_order!` and `_colamd_order!`, the
+orderings of `sparselu`, and calls the helpers that the header of `solve.jl` lists. Change
+or remove one of those only with a paired PR there. SuiteSparse.jl uses SparseArrays, so
+SparseArrays cannot depend on it: `src/suitesparse.jl` loads it once SparseArrays is
+loaded, as Julia loads an extension, and binds `SparseArrays.UMFPACK`, `CHOLMOD`, `SPQR`,
+`LibSuiteSparse` and the zero-based index helpers to its names; `juliac` runs no `__init__`
+while it builds, so a trimmed app loads SuiteSparse.jl itself. If it cannot be loaded,
+`lu` and `\` of a square matrix take `sparselu`, whose blocks keep their natural order.
+
+The tests here must pass whether or not SuiteSparse.jl is loaded. A test of a sparse `lu`,
+`qr`, `cholesky`, `ldlt` or `factorize` of a floating-point, integer or rational eltype, of
+a solve with such a matrix that is square and not triangular and a dense right-hand side,
+or that is rectangular, or of the AMD and COLAMD orderings, goes in SuiteSparse.jl. A
+sparse right-hand side takes the dense route for a rectangular matrix, one that stores an
+Inf or a NaN, and an abstract eltype. `.ci/check-suitesparse-usage.jl` enforces this, but
+cannot see a factorization of a sparse variable.
 
 ## Layout
 
@@ -78,7 +75,7 @@ vectors except products (`matmul.jl`), solves (`solve.jl`) and concatenation
 (`concatenation.jl`); `matmul.jl` also holds the division by a number or a `Diagonal`,
 which scales like a product; `solve.jl` holds `\`, `/`, `ldiv!` with triangles,
 `factorize` and the choice of eltype and solver for sparse `lu`, and reaches the solvers
-only through the generic functions; `btfperm.jl` holds the block triangular form, and
+of SuiteSparse.jl only through the generic functions; `btfperm.jl` holds the block triangular form, and
 `sparselu.jl` the factorization and solves written in Julia: `sparselu`, the triangular
 solve and LU behind `\` with a sparse right-hand side, and `lu` of an eltype that no solver
 takes;
@@ -94,7 +91,7 @@ julia +nightly --project -e 'using Test, LinearAlgebra, SparseArrays; include("t
 julia +nightly --project -e 'using Pkg; Pkg.test(test_args=["ambiguous", "aqua"])'   # run only when named
 julia +nightly --project=docs -e 'using Pkg; Pkg.instantiate(); include("docs/make.jl")'
 julia .ci/check-whitespace.jl
-julia .ci/check-gpl-usage.jl
+julia .ci/check-suitesparse-usage.jl
 ```
 
 To run the serial fallback that Julia's CI uses, and to measure one suite (the first
@@ -186,8 +183,8 @@ How an operation dispatches:
 - **`@inbounds` only where the bounds are provably checked.**
 - **Comments say why**, for genuinely tricky code, and describe the current state.
 - **Internal helpers are not API.** Public surface changes are explicit and documented.
-  Still, Julia and its other stdlibs call some internals (the SuiteSparse stdlib binds
-  `decrement!`): search them before removing an internal name.
+  Still, Julia and its other stdlibs call some internals (SuiteSparse.jl extends and calls
+  those listed under SuiteSparse): search them before removing an internal name.
 
 ## Tests
 
@@ -199,22 +196,16 @@ How an operation dispatches:
   `@compiler_options optimize=0`. It holds the guard `COMPREHENSIVE`, the type sets,
   the fixtures, the comparison `mismatch`, the grid helpers, and every type a test
   defines.
-- `issues.jl` and `solvers/issues.jl` are the issue suites; the selector `issues` takes
-  both. `ambiguous.jl` and `aqua.jl` run only when named, and load Aqua through
+- `issues.jl` is the issue suite. `ambiguous.jl` and `aqua.jl` run only when named, and load Aqua through
   `with_aqua` so a failure leaves Base CI's worker usable.
 - Placement: triangular products and solves in `triangular.jl`; all concatenation in
   `concatenation.jl`; every other product in `matmul.jl`, except the vector `axpy!` and
   `dot` in `sparsevector.jl`; `transpose`, `adjoint` and `permute` in `sparsematrix.jl`;
   `btfperm` and `sprank` in `btfperm.jl`; `sparselu`, `lu` of an eltype that no solver
   takes, and `\` with a sparse matrix and a sparse right-hand side in `sparselu.jl`, except
-  the routes to the GPL libraries above, in `solvers/solvers.jl`. The files in
-  `test/solvers/` carry no GPL guards of their own.
-- `solvers/threads.jl` owns the tests that need a fresh process, through
-  `testprocess.jl`. Standard mode starts one child, `threads_child.jl`, with four
-  threads; the other cases, including `cholmod_lifetime.jl`, are guarded.
+  the routes to SuiteSparse above.
 - `test/trim/` is not a suite but an app the `trim` job builds with `juliac --trim=safe`.
-  It cannot use `show`, which does not trim, or BLAS, or the solvers unless given the
-  `solvers` argument.
+  It cannot use `show`, which does not trim, or BLAS.
 
 ## Changes
 
