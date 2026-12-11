@@ -6,8 +6,10 @@
 # `test/` names a SuiteSparse module, type or library, or factorizes a sparse literal,
 # which reaches SuiteSparse.jl's solvers when it is loaded. It cannot see a factorization
 # of a sparse variable, so it is a backstop for review, not a replacement.
+# `src/suitesparse.jl`, which loads SuiteSparse.jl and binds its modules, is exempt.
 
 const roots = ("src", "test")
+const exempt = ("src/suitesparse.jl",)
 const suitesparse_names = r"\b(CHOLMOD|UMFPACK|SPQR|LibSuiteSparse|SuiteSparse_jll|UmfpackLU|QRSparse|libcholmod|libumfpack|libspqr|libsuitesparseconfig|libamd|libcolamd)\b"
 const sparse_factorization = r"\b(lu|qr|cholesky|ldlt|factorize)!?\(\s*(sparse|sprand|sprandn|spdiagm|spzeros|SparseMatrixCSC|SparseVector)\b"
 
@@ -17,7 +19,8 @@ function files_to_check(repo)
     paths = String[]
     for root in roots, (dir, _, names) in walkdir(joinpath(repo, root))
         for name in names
-            endswith(name, ".jl") && push!(paths, relpath(joinpath(dir, name), repo))
+            path = relpath(joinpath(dir, name), repo)
+            endswith(name, ".jl") && !(path in exempt) && push!(paths, path)
         end
     end
     return sort!(paths)

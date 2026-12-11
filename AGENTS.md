@@ -53,8 +53,12 @@ solvers give the sparse `lu`, `cholesky`, `ldlt` and `qr` of the eltypes they ta
 methods of the generic LinearAlgebra functions, and it hooks into internal functions here:
 it extends `_lu_eltype`, `_factorindtype`, and `_amd_order!` and `_colamd_order!`, the
 orderings of `sparselu`, and calls the helpers that the header of `solve.jl` lists. Change
-or remove one of those only with a paired PR there. Without SuiteSparse.jl, `lu` and `\`
-of a square matrix take `sparselu`, whose blocks keep their natural order.
+or remove one of those only with a paired PR there. SuiteSparse.jl uses SparseArrays, so
+SparseArrays cannot depend on it: `src/suitesparse.jl` loads it once SparseArrays is
+loaded, as Julia loads an extension, and binds `SparseArrays.UMFPACK`, `CHOLMOD`, `SPQR`,
+`LibSuiteSparse` and the zero-based index helpers to its names; `juliac` runs no `__init__`
+while it builds, so a trimmed app loads SuiteSparse.jl itself. If it cannot be loaded,
+`lu` and `\` of a square matrix take `sparselu`, whose blocks keep their natural order.
 
 The tests here must pass whether or not SuiteSparse.jl is loaded. A test of a sparse `lu`,
 `qr`, `cholesky`, `ldlt` or `factorize` of a floating-point, integer or rational eltype, of

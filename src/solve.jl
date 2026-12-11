@@ -9,9 +9,8 @@
 # SuiteSparse.jl extends `_lu_eltype` and `_factorindtype`, and calls `_sparse_ldiv`,
 # `_hermitian_ldiv`, `_symherm_*`, `_factorization_ldiv`, `_factorization_rdiv`,
 # `_rdiv_factorization!`, `_convert_solution`, `_ldiv_eltype`, `_rhs_matrix`, `_rhs_shape`,
-# `_checkconvertible`, `_check_workspace_aliasing`, `_unsafe_unfix` and the dispatch aliases
-# its sources import: change or remove one only with a paired PR there. Sparse `lu`
-# picks here the eltype a matrix is factorized in and the solver that factorizes it, and the
+# `_checkconvertible`, `_unsafe_unfix` and the dispatch aliases its sources import: change
+# or remove one only with a paired PR there. Sparse `lu` picks here the eltype a matrix is factorized in and the solver that factorizes it, and the
 # determinant of a Hermitian matrix the factorization that it is taken from.
 #
 # Names: `_trimatdiv!` solves with a sparse triangle into a dense destination, and is what
@@ -333,7 +332,8 @@ _ldiv_eltype(A, B) = isconcretetype(eltype(A)) && isconcretetype(eltype(B)) ?
 # The sparse LU works in double precision and the QR and LQ in the precision of the matrix,
 # so their solution is converted to that eltype, and for the QR and LQ a matrix of a narrower
 # eltype than that is converted before it is factorized.
-_sparse_solversolve(op, F, A, B) = _convert_solution(_ldiv_eltype(A, B), _sparse_solve(op, F, B))
+_sparse_solversolve(op::O, F, A, B) where {O} =
+    _convert_solution(_ldiv_eltype(A, B), _sparse_solve(op, F, B))
 _convert_solution(T, X) = convert(AbstractArray{T}, X)
 _convert_solution(::Nothing, X) = X
 _qr_matrix(A, B) = _qr_matrix(A, _ldiv_eltype(A, B))
