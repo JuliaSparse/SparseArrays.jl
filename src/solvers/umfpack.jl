@@ -430,6 +430,12 @@ The relation between `F` and `A` is
 
 - [`\\`](@ref)
 - [`det`](@ref)
+- `ldiv!`
+
+`ldiv!(x, F, b)` allocates scratch space on each call. To solve repeatedly without
+allocating, create a [`UMFPACK.UmfpackWS`](@ref SparseArrays.UMFPACK.UmfpackWS) once and
+pass it as `ldiv!(x, F, b; workspace)`. A workspace can be reused, but not by two calls at
+once.
 
 See also [`lu!`](@ref)
 
