@@ -1,8 +1,8 @@
 # This file is a part of Julia. License is MIT: https://julialang.org/license
 
 # Fresh Julia processes for the tests that need one: a known thread count, a process
-# whose garbage collections the test controls, or a SuiteSparse library directory chosen
-# before the libraries load. Included by `threads.jl`.
+# whose garbage collections the test controls, or one in which no solver has run yet.
+# Included by `threads.jl`.
 
 function testprocess(script; threads=1, env=Pair{String,String}[])
     project = Base.active_project()

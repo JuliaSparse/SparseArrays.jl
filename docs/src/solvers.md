@@ -185,14 +185,6 @@ julia> rank(qr(B)), rank(qr(B; tol = 1e-8))
 (2, 1)
 ```
 
-## Using a different SuiteSparse build
-
-By default the solvers use the SuiteSparse libraries bundled with Julia. To use another
-build, such as one with GPU support, call
-[`SparseArrays.LibSuiteSparse.set_libdir!(dir)`](@ref SparseArrays.LibSuiteSparse.set_libdir!)
-before the first solver call, or set `JULIA_SUITESPARSE_LIBDIR` before starting Julia.
-Packages that call `SuiteSparse_jll` directly are not affected.
-
 ```@meta
 DocTestSetup = nothing
 ```
@@ -245,7 +237,5 @@ Base.copy(::SparseArrays.SPQR.QRSparse)
 ### SuiteSparse libraries
 
 ```@docs
-SparseArrays.LibSuiteSparse.set_libdir!
-SparseArrays.LibSuiteSparse.libdir
 SparseArrays.LibSuiteSparse.init_suitesparse
 ```
