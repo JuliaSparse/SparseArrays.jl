@@ -4,17 +4,13 @@ using Test, LinearAlgebra, SparseArrays
 
 # The suite inventory, shared by ParallelTestRunner and the serial fallback. A suite is
 # named by its path under `test/` without the extension. Command-line selectors match
-# those names by prefix, and a `!prefix` selector excludes instead. `issues` names
-# both issue suites; a broad prefix does not enable them in standard mode.
+# those names by prefix, and a `!prefix` selector excludes instead. A broad prefix does
+# not enable `issues` in standard mode.
 testfiles = ["allowscalar.jl", "fixed.jl", "higherorderfns.jl",
              "sparsematrix.jl", "constructors.jl", "indexing.jl", "reductions.jl",
              "sparsevector.jl", "issues.jl", "linalg.jl", "matmul.jl",
              "triangular.jl", "concatenation.jl", "btfperm.jl", "sparselu.jl",
              "ambiguous.jl", "aqua.jl"]
-
-@static if Base.USE_GPL_LIBS
-    append!(testfiles, "solvers/" .* ["cholmod.jl", "umfpack.jl", "spqr.jl", "solvers.jl", "threads.jl", "issues.jl"])
-end
 
 # Read the command line only when this file runs as the program (`Pkg.test` or
 # `julia test/runtests.jl`), which includes it into `Main`. Julia's own test driver
@@ -23,7 +19,7 @@ end
 test_args = @__MODULE__() === Main ? copy(ARGS) : String[]
 
 # `--comprehensive` selects comprehensive mode: the tests the suites guard with
-# `@static if COMPREHENSIVE` run as well, and so do `issues.jl` and `solvers/issues.jl`.
+# `@static if COMPREHENSIVE` run as well, and so does `issues.jl`.
 # It is passed on through the environment, which the test workers inherit.
 let i = findfirst(==("--comprehensive"), test_args)
     if i !== nothing
@@ -35,21 +31,15 @@ const comprehensive = get(ENV, "SPARSEARRAYS_TEST_COMPREHENSIVE", "false") == "t
 
 suitename(f) = splitext(f)[1]
 
-# Expand the group selector for both runners, including ParallelTestRunner's own
-# prefix filtering. The GPL guard still controls whether the solver suite exists.
-for selector in ("issues", "!issues")
-    selector in test_args && push!(test_args, selector == "issues" ? "solvers/issues" : "!solvers/issues")
-end
-
 # Suites that run only when a selector names them. The ambiguity check in `ambiguous.jl`
-# and the other Aqua checks in `aqua.jl` get their own CI job; `issues.jl` and
-# `solvers/issues.jl` hold regressions only, and run in comprehensive mode.
+# and the other Aqua checks in `aqua.jl` get their own CI job; `issues.jl` holds
+# regressions only, and runs in comprehensive mode.
 skipped_by_default(name) = name in ("ambiguous", "aqua") ||
-    (!comprehensive && name in ("issues", "solvers/issues"))
+    (!comprehensive && name == "issues")
 
 matches(name, selectors) = any(sel -> startswith(name, sel), selectors)
 enabled(name, includes) = !skipped_by_default(name) ||
-    (name in ("issues", "solvers/issues") ? name in includes : matches(name, includes))
+    (name == "issues" ? name in includes : matches(name, includes))
 
 # ParallelTestRunner comes from the Pkg.test target; Julia base CI runs this
 # file without it and falls back to the serial path.

@@ -713,10 +713,6 @@ end
 
 ## Fill-reducing ordering of the diagonal blocks
 
-# AMD and COLAMD are the BSD-licensed ordering libraries of SuiteSparse, which every
-# build of Julia ships, with or without the GPL solvers.
-using .LibSuiteSparse: amd_order, amd_l_order, colamd, colamd_l, colamd_recommended,
-    colamd_l_recommended, COLAMD_STATS, AMD_INFO, AMD_LNZ
 
 # a block smaller than this is factored in its natural order: it cannot fill in much
 const _ORDERING_MIN_BLOCK = 16
@@ -747,23 +743,15 @@ _diagtesttol(tolamd::Float64, tolother::Float64) = tolother
 _threshold(tol::Float64, amax::Real) = tol * amax
 _threshold(tol::Float64, amax) = amax
 
-# The entry points for the index type that matches `Int`. COLAMD takes the row indices
-# in a work array of the size it recommends and the column pointers, both zero-based, and
-# returns the column order in place of the pointers; a null pointer selects its default
-# knobs, and AMD's default control. AMD reports the fill it predicts in `info`.
-@static if Int === Int64
-    _colamd_recommended(nz::Int, n::Int) = colamd_l_recommended(nz, n, n)
-    _colamd!(n::Int, work::Vector{Int}, ptr::Vector{Int}, stats::Vector{Int}) =
-        colamd_l(n, n, length(work), work, ptr, C_NULL, stats)
-    _amd!(n::Int, ptr::Vector{Int}, ind::Vector{Int}, perm::Vector{Int}, info::Vector{Float64}) =
-        amd_l_order(n, ptr, ind, perm, C_NULL, info)
-else
-    _colamd_recommended(nz::Int, n::Int) = colamd_recommended(nz, n, n)
-    _colamd!(n::Int, work::Vector{Int}, ptr::Vector{Int}, stats::Vector{Int}) =
-        colamd(n, n, length(work), work, ptr, C_NULL, stats)
-    _amd!(n::Int, ptr::Vector{Int}, ind::Vector{Int}, perm::Vector{Int}, info::Vector{Float64}) =
-        amd_order(n, ptr, ind, perm, C_NULL, info)
-end
+# The fill-reducing orderings of a block of `n` columns, from its zero-based pattern `ptr`,
+# `ind`: COLAMD, and AMD, which orders the pattern plus its transpose. They are SuiteSparse's,
+# and SuiteSparse.jl adds the methods for these argument types that call them; without it a
+# block keeps its natural order. `_colamd_order!` writes the zero-based column order to
+# `perm`, and may overwrite `ptr` and `ind`, and returns whether it succeeded.
+# `_amd_order!` writes the order to `perm`, and returns the entries it predicts below the
+# diagonal of L, or `nothing` if it failed.
+_colamd_order!(perm::AbstractVector, n::Integer, ptr::AbstractVector, ind::AbstractVector) = false
+_amd_order!(perm::AbstractVector, n::Integer, ptr::AbstractVector, ind::AbstractVector) = nothing
 
 # Reorder the columns of every large diagonal block of A[p, q], whose blocks are
 # bp[b]:bp[b+1]-1, to reduce the fill of its factorization: with COLAMD, which orders
@@ -792,8 +780,6 @@ function _orderblocks!(limit::Vector{Int}, p::Vector{Int}, q::Vector{Int}, rowpo
     perm = Int[]
     tptr = Int[]
     tind = Int[]
-    stats = Vector{Int}(undef, COLAMD_STATS)
-    info = Vector{Float64}(undef, AMD_INFO)
     @inbounds for b in blocks
         lo = bp[b]
         hi = bp[b + 1] - 1
@@ -832,17 +818,13 @@ function _orderblocks!(limit::Vector{Int}, p::Vector{Int}, q::Vector{Int}, rowpo
             (strong >= _ORDERING_DIAGONAL * nblk ||
              _patternsymmetry(ptr, ind, nblk, tptr, tind, perm) >= _ORDERING_SYMMETRY))
         if !useamd
-            len = Int(_colamd_recommended(length(ind), nblk))
-            len == 0 && continue
-            resize!(ind, len)
-            _colamd!(nblk, ind, ptr, stats) == 1 || continue
-            copyto!(resize!(perm, nblk), 1, ptr, 1, nblk)
+            _colamd_order!(resize!(perm, nblk), nblk, ptr, ind) || continue
         else
-            resize!(perm, nblk)
-            0 <= _amd!(nblk, ptr, ind, perm, info) <= 1 || continue
+            below = _amd_order!(resize!(perm, nblk), nblk, ptr, ind)
+            below === nothing && continue
             btol[b] = tolamd
             # L and U each hold the predicted entries below the diagonal, and a diagonal
-            lnz = info[AMD_LNZ + 1] + nblk
+            lnz = below + nblk
             predicted += Int(min(lnz, typemax(Int) / 4))
             if ordering === :auto
                 limit[b] = ceil(Int, min(_AMD_FILL_LIMIT * 2lnz, typemax(Int) / 2))
@@ -1012,9 +994,11 @@ Keywords:
   candidate in its column; `tol = 1` is partial pivoting. By default it is 0.001 for a
   block ordered by AMD, whose ordering assumes pivots on the diagonal, and 0.1 otherwise.
 * `ordering`: the column ordering of each block: `:amd`, `:colamd`, `:natural`, or `:auto`,
-  the default, which chooses AMD or COLAMD for each block. It may also be a function, which
-  is called on each diagonal block with more than one column, as a sparse matrix `B`, and
-  returns a permutation of `1:size(B, 2)`, the order of its columns; the rows follow.
+  the default, which chooses AMD or COLAMD for each block. AMD and COLAMD are SuiteSparse's,
+  and come with SuiteSparse.jl; without it every block keeps its natural order. It may also
+  be a function, which is called on each diagonal block with more than one column, as a
+  sparse matrix `B`, and returns a permutation of `1:size(B, 2)`, the order of its columns;
+  the rows follow.
 * `prune`: `false` turns pruning off, which changes the work and the rounding, not the
   factorization.
 

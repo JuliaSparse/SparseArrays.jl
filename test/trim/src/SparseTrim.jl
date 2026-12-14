@@ -412,40 +412,10 @@ function equality()
     return bad
 end
 
-# A trimmed binary cannot yet load a `LazyLibrary`, which is how SuiteSparse is loaded, so
-# `main` runs these checks only when given `solvers`. CI does not pass it: the build still
-# verifies that the solvers trim, but they are not run.
-function solvers()
-    # tridiagonal(-1, 4, -1), with x = [1, 2, 3, 4]
-    T = spdiagm(-1 => [-1.0, -1.0, -1.0], 0 => [4.0, 4.0, 4.0, 4.0], 1 => [-1.0, -1.0, -1.0])
-    b = [2.0, 4.0, 6.0, 13.0]
-    x = [1.0, 2.0, 3.0, 4.0]
-    # not symmetric, with N * x == c for the same x
-    N = sparse([1, 2, 1, 3, 2, 4, 4], [1, 1, 2, 2, 3, 3, 4], [2.0, 1.0, 1.0, 3.0, 1.0, 1.0, 1.0], 4, 4)
-    c = [4.0, 4.0, 6.0, 7.0]
-    bad = 0
-    bad += check(near(T \ b, x))
-    bad += check(near(N \ c, x))
-    bad += check(near(lu(N) \ c, x))
-    bad += check(near(qr(N) \ c, x))
-    bad += check(near(cholesky(T) \ b, x))
-    bad += check(near(ldlt(T) \ b, x))
-    bad += check(abs(det(lu(T)) - 209.0) < 1e-10 && abs(logdet(cholesky(T)) - log(209.0)) < 1e-12)
-    F = lu(N)
-    lu!(F, 2N)
-    bad += check(near(F \ c, x ./ 2))
-    Z = sparse(ComplexF64[1.0im 1.0; 0.0 2.0])
-    bad += check(near(Z \ ComplexF64[1.0 + 1.0im, 2.0], ComplexF64[1.0, 1.0]))
-    return bad
-end
-
 function @main(args::Vector{String})::Cint
     bad = dense_cat() + sparse_cat() + construction() + indexing() + algebra() +
         structure() + transposing() + vectors() + eltypes() + wrappers() + triangular() + inplace() +
         kernels() + search() + reshaping() + broadcasting() + equality() + sparse_rhs()
-    if "solvers" in args
-        bad += solvers()
-    end
     println(Core.stdout, bad == 0 ? "ok" : "$bad checks failed")
     return bad == 0 ? 0 : 1
 end
