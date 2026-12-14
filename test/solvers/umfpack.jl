@@ -673,6 +673,35 @@ end
         @test_throws DimensionMismatch lu(SparseMatrixCSC{Float64,Ti}(A); q=[1, 2])
     end
 
+    @testset "lu! uses a given q even when it could reuse the symbolic factorization, $Ti" for
+            Ti in KERNEL_ITYPES
+        A = SparseMatrixCSC{Float64,Ti}(sparse([4.0 1 0; 1 4 1; 0 1 4]))
+        F = lu(A)
+        # UMFPACK starts from q, and may refine it, as `lu(A; q)` does
+        @test F.q != [1, 3, 2]
+        @test lu!(F, 2A; q=[1, 3, 2]).q == [1, 3, 2]
+        @test F \ [1.0, 2, 3] ≈ Matrix(2A) \ [1.0, 2, 3]
+        q = lu(A; q=[3, 2, 1]).q
+        @test q != [1, 3, 2]
+        @test lu!(F; q=[3, 2, 1]).q == q
+        # without q the symbolic factorization, and its ordering, is kept
+        @test lu!(F, A).q == q
+    end
+
+    @testset "det of a singular or extreme matrix is that of the dense matrix, $Tv" for
+            Tv in (Float64, ComplexF64)
+        S = sparse(Tv[1 2; 0 0])
+        F = lu(S; check=false)
+        @test !issuccess(F)
+        @test det(F) == det(Matrix(S)) == 0
+        @test logabsdet(F) == (-Inf, 0)
+        # the determinant overflows to infinity, in the real part of a complex one as in
+        # dense arithmetic, and underflows to zero
+        @test abs(det(lu(sparse(Tv(1e200) * I, 3, 3)))) == Inf
+        @test det(lu(sparse(Tv(1e-200) * I, 3, 3))) == 0
+        @test logabsdet(lu(sparse(Tv(1e200) * I, 3, 3)))[1] ≈ 600 * log(10)
+    end
+
     @testset "non-square det and \\ throw DimensionMismatch, $Tv, $m×$n" for
             Tv in (Float64, ComplexF64), (m, n) in FIXTURE_SHAPES[1:2]
         A = fixture(Tv, m, n)

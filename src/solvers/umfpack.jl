@@ -148,6 +148,15 @@ macro isok(A)
     :(umferror($(esc(A))))
 end
 
+# `umfpack_*_get_determinant` computes the determinant also when it warns: zero for a
+# singular matrix, and the zero or infinity it underflows or overflows to, as dense `det`
+function _det_status(status::Integer)
+    status == UMFPACK_WARNING_singular_matrix ||
+        status == UMFPACK_WARNING_determinant_underflow ||
+        status == UMFPACK_WARNING_determinant_overflow || umferror(status)
+    return nothing
+end
+
 if Sys.WORD_SIZE == 64
     const UmfpackIndexTypes = (:Int32, :Int64)
     const UMFITypes = Union{Int32, Int64}
@@ -163,15 +172,23 @@ const UMFVTypes = Union{Float64,ComplexF64}
 function show_umf_ctrl(control::Vector{Float64}, level::Real = 2.0)
     old_prt::Float64 = control[1]
     control[1] = Float64(level)
-    umfpack_dl_report_control(control)
-    control[1] = old_prt
+    try
+        umfpack_dl_report_control(control)
+    finally
+        control[1] = old_prt
+    end
+    return nothing
 end
 
 function show_umf_info(control::Vector{Float64}, info::Vector{Float64}, level::Real = 2.0)
     old_prt::Float64 = control[1]
     control[1] = Float64(level)
-    umfpack_dl_report_info(control, info)
-    control[1] = old_prt
+    try
+        umfpack_dl_report_info(control, info)
+    finally
+        control[1] = old_prt
+    end
+    return nothing
 end
 
 mutable struct Numeric{Tv,Ti}
@@ -499,7 +516,8 @@ validity (via [`issuccess`](@ref)) lies with the user.
 
 The column permutation `q` can either be a permutation vector or `nothing`. If no permutation vector
 is provided or `q` is `nothing`, UMFPACK's default is used. If the permutation is not zero based, a
-zero based copy is made.
+zero based copy is made. A given `q` computes the symbolic factorization anew, whatever
+`reuse_symbolic` is.
 
 See also [`lu`](@ref)
 
@@ -571,6 +589,8 @@ end
 function lu!(F::UmfpackLU{Tv, Ti}; check::Bool=true, reuse_symbolic::Bool=true,
   q=nothing) where {Tv, Ti}
     @lock F.lock begin
+        # the permutation is used only by the symbolic factorization
+        q === nothing || (reuse_symbolic = false)
         if !reuse_symbolic && _isnotnull(F.symbolic)
             umfpack_free_symbolic(F.symbolic, Tv, Ti)
             F.symbolic = Symbolic{Tv, Ti}(C_NULL)
@@ -825,7 +845,7 @@ for itype in UmfpackIndexTypes
             checksquare(lu)
             mx = Ref{Float64}(zero(Float64))
             _ensure_numeric!(lu)
-            @isok $det_r(mx, C_NULL, lu.numeric, C_NULL)
+            _det_status($det_r(mx, C_NULL, lu.numeric, C_NULL))
             mx[]
         end
 
@@ -834,7 +854,7 @@ for itype in UmfpackIndexTypes
             mz = Ref{Float64}(zero(Float64))
             checksquare(lu)
             _ensure_numeric!(lu)
-            @isok $det_z(mx, mz, C_NULL, lu.numeric, C_NULL)
+            _det_status($det_z(mx, mz, C_NULL, lu.numeric, C_NULL))
             complex(mx[], mz[])
         end
         function logabsdet(F::UmfpackLU{T, $itype}) where {T<:Union{Float64,ComplexF64}} # return log(abs(det)) and sign(det)
