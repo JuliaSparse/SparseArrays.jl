@@ -6,12 +6,20 @@
 # the SuiteSparse solvers, in JuliaSparse/SuiteSparse.jl, and are reached only through the
 # generic `lu`, `qr`, `lq`, `cholesky`, `factorize` and `\`, except the kernels written in
 # Julia for a sparse right-hand side, the triangular solve and `sparselu`, in `sparselu.jl`.
-# SuiteSparse.jl extends `_lu_eltype` and `_factorindtype`, and calls `_sparse_ldiv`,
-# `_hermitian_ldiv`, `_symherm_*`, `_factorization_ldiv`, `_factorization_rdiv`,
-# `_rdiv_factorization!`, `_convert_solution`, `_ldiv_eltype`, `_rhs_matrix`, `_rhs_shape`,
-# `_checkconvertible`, `_unsafe_unfix` and the dispatch aliases its sources import: change
-# or remove one only with a paired PR there. Sparse `lu` picks here the eltype a matrix is factorized in and the solver that factorizes it, and the
-# determinant of a Hermitian matrix the factorization that it is taken from.
+# Sparse `lu` picks here the eltype a matrix is factorized in and the solver that factorizes
+# it, and the determinant of a Hermitian matrix the factorization that it is taken from.
+#
+# The solver interface: SuiteSparse.jl adds methods of the generic functions above for its
+# solvers, and of four hooks, which are described where they are defined:
+# - `_lu_eltype`, below: the eltype that a solver takes a matrix in. Without a solver,
+#   sparse `lu` and `\` factorize in Julia.
+# - `_factorindtype`, below: the index type of a factorization, for a sparse solution.
+# - `_colamd_order!` and `_amd_order!`, in `sparselu.jl`: the fill-reducing orderings of
+#   `sparselu`. Without them a block keeps its natural order.
+# It also calls `_sparse_ldiv`, `_hermitian_ldiv`, `_factorization_ldiv`,
+# `_factorization_rdiv`, `_rdiv_factorization!`, `_symherm_det`, `_symherm_logdet`,
+# `_symherm_logabsdet`, `_checkconvertible` and `_unsafe_unfix`, and uses the dispatch
+# aliases that its sources import. Change or remove any of these only with a paired PR there.
 #
 # Names: `_trimatdiv!` solves with a sparse triangle into a dense destination, and is what
 # LinearAlgebra's `generic_trimatdiv!` calls; `_bystructure` picks the method of `\` and
@@ -499,8 +507,11 @@ end
 
 # `F \ B` and `B / F` for a factorization `F` that solves only a dense right-hand side, and a
 # sparse `B`: the dense solution, stored sparse as `A \ B` stores it, in the index type that
-# `F` and `B` promote to. A solver adds a method of `_factorindtype` and of `\` and `/` for its
-# factorizations.
+# `F` and `B` promote to. A solver adds methods of `\` and `/` for its factorizations that
+# call these.
+# `_factorindtype(F)` is the index type of the factorization `F`. A solver adds a method for
+# its own type of factorization only, as `F'` and `transpose(F)` take that of `F`. There is no
+# fallback: a factorization without a method throws a `MethodError` here.
 _factorindtype(F::Union{AdjointFactorization,TransposeFactorization}) = _factorindtype(parent(F))
 function _factorization_ldiv(F, B::SparseSolveRHS)
     _sparse_rhs_eltypes(F, B) || return F \ Array(B)
