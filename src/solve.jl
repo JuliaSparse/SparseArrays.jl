@@ -509,9 +509,16 @@ function _factorization_ldiv(F, B::SparseSolveRHS)
     Ti = promote_type(_factorindtype(F), _rhs_indtype(Bm))
     return _rhs_shape(_sparse_solution(F \ Matrix(Bm), T, Ti), B)
 end
-# `B / F` for a sparse `B` through `\` of the adjoints: X * F == B is F' * X' == B'
-_factorization_rdiv(B, F) = copy(adjoint(adjoint(F) \ _sparsecsc(adjoint(B))))
-const SparseRDivLHS = Union{SparseMatrixCSCOrView,AdjOrTrans{<:Any,<:SparseMatrixCSCOrView}}
+# `B / F` for a sparse `B` through `\` of the adjoints, X * F == B is F' * X' == B', or of the
+# transposes where that unwraps `F`, as no solver takes the adjoint of a transpose
+function _factorization_rdiv(B, F)
+    op = F isa TransposeFactorization ? transpose : adjoint
+    return copy(op(op(F) \ _sparsecsc(op(_rowmatrix(B)))))
+end
+const SparseRowVector = AdjOrTrans{<:Any,<:Union{SparseVectorOrView,SparseVectorPartialView}}
+const SparseRDivLHS = Union{SparseMatrixCSCOrView,AdjOrTrans{<:Any,<:SparseMatrixCSCOrView},SparseRowVector}
+_rowmatrix(B) = B
+_rowmatrix(B::SparseRowVector) = SparseMatrixCSC(B)
 
 # the `LU` with sparse factors that `lu` gives for an eltype that no solver takes
 const _LUSparseFactors = LU{<:Any,<:AbstractSparseMatrixCSC}

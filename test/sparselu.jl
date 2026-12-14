@@ -402,8 +402,10 @@ end
     # a sparse right-hand side has a sparse solution, as with the solvers
     Bs = sparse(T.([1 0; 0 0; 0 0; 0 2]))
     @test mismatch(F \ Bs, Matrix(A) \ Matrix(Bs); approx=true, Ti=Int) === nothing
+    for op in (identity, adjoint, transpose), B in (copy(Bs'), Bs[:, 1]')
+        @test mismatch(B / op(F), Matrix(B) / op(Matrix(A)); approx=true, Ti=Int) === nothing
+    end
     @static if COMPREHENSIVE
-        @test mismatch(copy(Bs') / F, Matrix(Bs)' / Matrix(A); approx=true, Ti=Int) === nothing
         @test mismatch(F.L * F.U, Matrix(A)[F.p, :]) === nothing
         @test A' \ (A' * x) == x
         @test transpose(A) \ (transpose(A) * x) == x
