@@ -10,7 +10,7 @@ export COMPREHENSIVE, STD_ELTYPES, itypes, core_itypes, eachvalue, pairwise,
     same_pattern, exact_equal, WrappedSparseVector, OpCount, mulcount, eqcount,
     opcount_sparse, CountedReads, hasunionlocal, quaternion_type, SimpleSMatrix,
     NonCSCSparse, LegacyCSC, ConcatArray, KeysVector, AllBut, MockTropical, Variable, Expression, Meters,
-    DualNumber,
+    DualNumber, MockSolver, MockFactorization,
     OneSided, Tagged, CustomType, UndefElt, Positive,
     check_trisolve, check_scalar_broadcast, allocated_bytes,
     show_plain, show_contents,
@@ -300,6 +300,22 @@ struct Meters <: Number
 end
 Base.zero(::Type{Meters}) = Meters(0)
 Base.one(::Type{Meters}) = 1
+
+# A solver whose factorization is a record of the call: the function, the matrix that
+# SparseArrays handed to the solver and the keywords. It takes real matrices, in `Float64`.
+struct MockSolver <: SparseArrays.SparseSolver end
+struct MockFactorization{T,F,M<:AbstractMatrix{T},K} <: LinearAlgebra.Factorization{T}
+    f::F
+    A::M
+    kws::K
+end
+SparseArrays.solver_matrixtype(::Union{typeof(LinearAlgebra.lu),typeof(LinearAlgebra.qr)}, ::MockSolver,
+    ::Type{<:SparseMatrixCSC{<:Real,Ti}}) where {Ti} = SparseMatrixCSC{Float64,Ti}
+SparseArrays.solver_matrixtype(::Union{typeof(LinearAlgebra.cholesky),typeof(LinearAlgebra.ldlt)}, ::MockSolver,
+    ::Type{<:LinearAlgebra.Hermitian{<:Real,<:SparseMatrixCSC{<:Any,Ti}}}) where {Ti} =
+    LinearAlgebra.Hermitian{Float64,SparseMatrixCSC{Float64,Ti}}
+SparseArrays.solver_factorize(f, ::MockSolver, A; kws...) =
+    MockFactorization{Float64,typeof(f),typeof(A),typeof(values(kws))}(f, A, values(kws))
 
 # A dual number of forward-mode automatic differentiation, the value `v` with its derivative
 # `d`: a `Real` that is not an `AbstractFloat` and whose `float` is itself, as

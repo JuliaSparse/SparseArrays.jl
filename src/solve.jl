@@ -9,8 +9,9 @@
 # Sparse `lu` picks here the eltype a matrix is factorized in and the solver that factorizes
 # it, and the determinant of a Hermitian matrix the factorization that it is taken from.
 #
-# The solver interface: SuiteSparse.jl adds methods of the generic functions above for its
-# solvers, and of four hooks, which are described where they are defined:
+# The interface that solvers plug into is in `solvers.jl`. SuiteSparse.jl does not use it yet:
+# it adds methods of the generic functions above for its solvers, and of four hooks, which are
+# described where they are defined:
 # - `_lu_eltype`, below: the eltype that a solver takes a matrix in. Without a solver,
 #   sparse `lu` and `\` factorize in Julia.
 # - `_factorindtype`, below: the index type of a factorization, for a sparse solution.
@@ -550,16 +551,19 @@ _factorindtype(F::_LUSparseFactors) = indtype(F.factors)
 _lu_eltype(::Type, ::Type) = nothing
 
 # whether `\` and `factorize` factorize the square `A` by `sparselu`: its eltype is concrete
-# and no solver takes it. A matrix of an abstract eltype goes to `lu`, which narrows it to
+# and it has no default solver. A matrix of an abstract eltype goes to `lu`, which narrows it to
 # the values stored.
 _julia_lu(A::AbstractSparseMatrixCSC) =
-    isconcretetype(eltype(A)) && _lu_eltype(eltype(A), indtype(A)) === nothing
+    isconcretetype(eltype(A)) && _lu_eltype(eltype(A), indtype(A)) === nothing &&
+    default_solver(lu, SparseMatrixCSC{eltype(A),indtype(A)}) === nothing
 _sparselu(A::AbstractSparseMatrixCSC) = _sparselu(A, nothing, :auto, true)
 
-function lu(A::AbstractSparseMatrixCSC; kws...)
+lu(A::AbstractSparseMatrixCSC; alg::Union{Nothing,SparseSolver} = nothing, kws...) =
+    _solverfactorize(lu, alg, A; kws...)
+# the factorization of a matrix that has no default solver, see `solvers.jl`
+function _unsolved(::typeof(lu), A::AbstractSparseMatrixCSC; kws...)
     Ti = indtype(A)
-    # an abstract eltype is narrowed to the values stored, as LinearAlgebra's `lu` does
-    V = _storedeltype(A)
+    V = _solvereltype(A)
     T = _lu_eltype(V, Ti)
     T === nothing || return lu(convert(SparseMatrixCSC{T,Ti}, A); kws...)
     return _lu_fallback(A, LinearAlgebra.lutype(V); kws...)
@@ -586,7 +590,7 @@ function _lu_fallback(A::AbstractSparseMatrixCSC, ::Type{T}; check::Bool = true,
                       allowsingular::Bool = false, kws...) where {T}
     isempty(kws) || throw(ArgumentError(string("`lu` of a ", typeof(A), " takes only the keywords ",
         "`check` and `allowsingular`, not `", join(keys(kws), "`, `"), "`: those are for the sparse ",
-        "solvers, ", _lu_eltype(Float64, Int) === nothing ? "which come with SuiteSparse.jl" :
+        "solvers, ", _julia_lu(spzeros(0, 0)) ? "which come with SuiteSparse.jl" :
         "which take real and complex matrices of floating-point, integer or rational elements with `Int32` or `Int64` indices")))
     return _generic_lu(A, T; check, allowsingular)
 end

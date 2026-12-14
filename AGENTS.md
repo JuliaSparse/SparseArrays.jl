@@ -77,7 +77,8 @@ vectors except products (`matmul.jl`), solves (`solve.jl`) and concatenation
 (`concatenation.jl`); `matmul.jl` also holds the division by a number or a `Diagonal`,
 which scales like a product; `solve.jl` holds `\`, `/`, `ldiv!` with triangles,
 `factorize` and the choice of eltype and solver for sparse `lu`, and reaches the solvers
-of SuiteSparse.jl only through the generic functions; `btfperm.jl` holds the block triangular form, and
+of SuiteSparse.jl only through the generic functions; `solvers.jl` holds the interface that
+solvers plug into and the methods of `cholesky`, `ldlt` and `qr`; `btfperm.jl` holds the block triangular form, and
 `sparselu.jl` the factorization and solves written in Julia: `sparselu`, the triangular
 solve and LU behind `\` with a sparse right-hand side, and `lu` of an eltype that no solver
 takes;
@@ -205,7 +206,8 @@ How an operation dispatches:
   `dot` in `sparsevector.jl`; `transpose`, `adjoint` and `permute` in `sparsematrix.jl`;
   `btfperm` and `sprank` in `btfperm.jl`; `sparselu`, `lu` of an eltype that no solver
   takes, and `\` with a sparse matrix and a sparse right-hand side in `sparselu.jl`, except
-  the routes to SuiteSparse above.
+  the routes to SuiteSparse above; the interface for solvers, with a mock solver, in
+  `solvers.jl`.
 - `test/trim/` is not a suite but an app the `trim` job builds with `juliac --trim=safe`.
   It cannot use `show`, which does not trim, or BLAS.
 
