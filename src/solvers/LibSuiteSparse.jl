@@ -2,137 +2,14 @@
 
 module LibSuiteSparse
 
-import SuiteSparse_jll
 import Libdl
-using Libdl: LazyLibrary
+# The handles of SuiteSparse_jll, which load a library, and its dependencies with BLAS
+# among them, when it is first called
+using SuiteSparse_jll: libsuitesparseconfig, libamd, libcamd, libcolamd, libccolamd,
+    libcholmod, libspqr, libumfpack
 
 const TRUE  = Int32(1)
 const FALSE = Int32(0)
-
-## Library loading
-#
-# SparseArrays owns the `LazyLibrary` handles for the SuiteSparse libraries it calls
-# rather than using SuiteSparse_jll's, so the whole set can be redirected to another
-# directory (#250). Without an override each library resolves to the same file
-# SuiteSparse_jll would open. Paths are resolved at first `dlopen`, so the override
-# only has to be in place before the first solver call.
-
-const LIBDIR_ENV = "JULIA_SUITESPARSE_LIBDIR"
-
-# nothing = not resolved yet, "" = no override
-const _libdir = Ref{Union{Nothing,String}}(nothing)
-const _libdir_lock = ReentrantLock()
-
-# Path SuiteSparse_jll would load for a library, without loading it.
-function _jll_path(lib::LazyLibrary)
-    path = lib.path
-    return path isa String ? path : string(path::Libdl.LazyLibraryPath)
-end
-_jll_path(name::Symbol) = _jll_path(getfield(SuiteSparse_jll, name)::LazyLibrary)
-
-function _override_dir()
-    # Nothing loaded while generating a pkgimage may be cached in it.
-    Base.generating_output() && return ""
-    @lock _libdir_lock begin
-        dir = _libdir[]
-        if dir === nothing
-            dir = get(ENV, LIBDIR_ENV, "")
-            isempty(dir) || (dir = abspath(expanduser(dir)))
-            _libdir[] = dir
-        end
-        return dir::String
-    end
-end
-
-@static if isdefined(Libdl, :LazyLibraryCallback)
-    struct SuiteSparseLibPath <: Libdl.LazyLibraryCallback
-        jll::LazyLibrary
-    end
-else
-    struct SuiteSparseLibPath
-        jll::LazyLibrary
-    end
-end
-function Base.string(p::SuiteSparseLibPath)
-    path = _jll_path(p.jll)
-    dir = _override_dir()
-    return isempty(dir) ? path : joinpath(dir, basename(path))
-end
-(p::SuiteSparseLibPath)() = string(p)
-Base.print(io::IO, p::SuiteSparseLibPath) = print(io, string(p))
-
-# The BLAS/LAPACK and compiler runtime libraries SuiteSparse_jll declares as dependencies.
-# Loading libblastrampoline through its LazyLibrary (rather than letting the OS loader pull
-# it in as a DT_NEEDED of libcholmod) is what runs LinearAlgebra's BLAS forwarding callback.
-const _system_deps = LazyLibrary[getfield(SuiteSparse_jll, n)
-    for n in (:libblastrampoline, :libstdcxx, :libgcc_s)
-    if isdefined(SuiteSparse_jll, n)]
-
-function _suitesparse_library(jll::LazyLibrary; dependencies = LazyLibrary[])
-    path = SuiteSparseLibPath(jll)
-    @static if isdefined(Libdl, :dlid)
-        return LazyLibrary(path; dependencies, id = Libdl.dlid(jll))
-    else
-        return LazyLibrary(path; dependencies)
-    end
-end
-
-const libsuitesparseconfig = _suitesparse_library(SuiteSparse_jll.libsuitesparseconfig)
-const libamd     = _suitesparse_library(SuiteSparse_jll.libamd;     dependencies = [libsuitesparseconfig])
-const libcamd    = _suitesparse_library(SuiteSparse_jll.libcamd;    dependencies = [libsuitesparseconfig])
-const libcolamd  = _suitesparse_library(SuiteSparse_jll.libcolamd;  dependencies = [libsuitesparseconfig])
-const libccolamd = _suitesparse_library(SuiteSparse_jll.libccolamd; dependencies = [libsuitesparseconfig])
-const libcholmod = _suitesparse_library(SuiteSparse_jll.libcholmod;
-    dependencies = [libsuitesparseconfig, libamd, libcamd, libccolamd, libcolamd, _system_deps...])
-const libspqr    = _suitesparse_library(SuiteSparse_jll.libspqr;
-    dependencies = [libsuitesparseconfig, libcholmod, _system_deps...])
-const libumfpack = _suitesparse_library(SuiteSparse_jll.libumfpack;
-    dependencies = [libsuitesparseconfig, libamd, libcholmod, _system_deps...])
-
-const SUITESPARSE_LIBRARIES = (; libsuitesparseconfig, libamd, libcamd, libcolamd, libccolamd,
-                                 libcholmod, libspqr, libumfpack)
-
-_isloaded(lib::LazyLibrary) = (@atomic :acquire lib.handle) != C_NULL
-
-"""
-    LibSuiteSparse.libdir()
-
-Return the directory the SuiteSparse libraries are loaded from, or will be loaded from
-if none has been loaded yet. See [`set_libdir!`](@ref LibSuiteSparse.set_libdir!).
-"""
-function libdir()
-    dir = _override_dir()
-    return isempty(dir) ? dirname(_jll_path(:libsuitesparseconfig)) : dir
-end
-
-"""
-    LibSuiteSparse.set_libdir!(dir)
-    LibSuiteSparse.set_libdir!(nothing)
-
-Load the SuiteSparse libraries from `dir` instead of the copies bundled with Julia, or
-restore the bundled copies with `nothing`. `dir` must contain the whole set of libraries
-(`libsuitesparseconfig`, `libamd`, `libcamd`, `libcolamd`, `libccolamd`, `libcholmod`,
-`libspqr` and `libumfpack`) under the same file names as the bundled ones, built from
-the same major SuiteSparse version.
-
-The libraries are loaded on first use, so this must be called before the first solver
-call. It throws once any of them has been loaded. The directory can also be set with the
-`$LIBDIR_ENV` environment variable; `set_libdir!` takes precedence.
-"""
-function set_libdir!(dir::Union{AbstractString,Nothing})
-    @lock _libdir_lock begin
-        loaded = [String(k) for (k, lib) in pairs(SUITESPARSE_LIBRARIES) if _isloaded(lib)]
-        isempty(loaded) || throw(ArgumentError(
-            "the SuiteSparse library directory cannot be changed after loading $(join(loaded, ", "))"))
-        if dir === nothing
-            _libdir[] = ""
-        else
-            isdir(dir) || throw(ArgumentError("not a directory: $dir"))
-            _libdir[] = abspath(String(dir))
-        end
-    end
-    return libdir()
-end
 
 include("wrappers.jl")
 
@@ -143,7 +20,7 @@ const BUILD_VERSION = VersionNumber(
     SUITESPARSE_SUBSUB_VERSION
 )
 
-public init_suitesparse, libdir, set_libdir!
+public init_suitesparse
 
 """
     LibSuiteSparse.init_suitesparse
