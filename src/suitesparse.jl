@@ -5,13 +5,12 @@
 # loaded, as Julia loads an extension, so that sparse `lu`, `cholesky`, `qr` and `\` use the
 # solvers wherever SparseArrays is loaded.
 
-# SuiteSparse.jl owns these modules and helpers, and assigns them here in its `__init__`,
-# for the code that reaches them through SparseArrays. They cannot be constants, which Julia
-# does not add to a module that is already compiled, so a call such as
+# SuiteSparse.jl owns these modules, and assigns them here in its `__init__`, for the code
+# that reaches them through SparseArrays. They cannot be constants, which Julia does not add
+# to a module that is already compiled, so a call such as
 # `SparseArrays.CHOLMOD.Sparse(A)` in a function is not inferred; one through
 # `SuiteSparse.CHOLMOD`, or a name from `using SparseArrays.CHOLMOD: Sparse`, is.
 global LibSuiteSparse::Module, UMFPACK::Module, CHOLMOD::Module, SPQR::Module
-global increment::Function, increment!::Function, decrement::Function, decrement!::Function
 
 const _SuiteSparse = Base.PkgId(Base.UUID("4607b0f0-06f3-5cda-b6b1-a6196a1729e9"), "SuiteSparse")
 
