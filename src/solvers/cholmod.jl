@@ -140,9 +140,11 @@ function error_handler(status::Cint, file::Cstring, line::Cint, message::Cstring
 end
 
 # Forget the error message of an earlier call. A task that has no storage has no message.
+# The storage is the `IdDict` that `task_local_storage` creates; asserting it keeps the call
+# static, which `--trim` needs.
 function clear_error_message()
     storage = current_task().storage
-    storage === nothing || delete!(storage, :cholmod_error_message)
+    storage === nothing || delete!(storage::IdDict{Any,Any}, :cholmod_error_message)
     return nothing
 end
 
