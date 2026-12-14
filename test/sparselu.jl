@@ -339,6 +339,13 @@ end
     Hi = sparse([1.0 2 0; 2 1 1; 0 1 1]); hb = sparsevec([1, 3], [1.0, 2.0], 3)
     @test mismatch(Hi \ hb, Matrix(Hi) \ Vector(hb); approx=true) === nothing
     @test mismatch(Hermitian(view(Hi, :, 1:3)) \ hb, Matrix(Hi) \ Vector(hb); approx=true) === nothing
+    # right division solves with the adjoints: that of a complex symmetric matrix, and that of a
+    # transpose, stay lazy
+    Y = sparse(ComplexF64[4 1im 0; 1im 4 1; 0 1 4])
+    R = sparse(ComplexF64[1 0 2im; 0 3 0])
+    @test mismatch(@inferred(R / Symmetric(Y)), Matrix(R) / Matrix(Y); approx=true) === nothing
+    @test mismatch(@inferred(transpose(copy(transpose(R))) / Y), Matrix(R) / Matrix(Y); approx=true) === nothing
+    @test mismatch(@inferred(R / transpose(Hermitian(Y))), Matrix(R) / transpose(Matrix(Hermitian(Y))); approx=true) === nothing
     # the factorization of a fixed-pattern matrix
     @test mismatch(SparseArrays.fixed(A) \ B, D \ Matrix(B); approx=true) === nothing
     # factors with more entries than the index type of the matrix counts throw, with `\`

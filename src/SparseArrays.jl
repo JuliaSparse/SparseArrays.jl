@@ -170,9 +170,12 @@ const SparseTriangular{Tv,Ti} = UpperOrLowerTriangular{Tv,<:SparseMatrixCSCOrVie
 const SparseOrTri{Tv,Ti} = Union{SparseMatrixCSCOrView{Tv,Ti}, SparseTriangular{Tv,Ti}}
 const SparseMatrixCSCSymmHerm{Tv,Ti} = HermOrSym{Tv,<:SparseMatrixCSCOrView{Tv,Ti}}
 
-# right-hand sides for which a solve with a sparse matrix returns a sparse solution
+# the lazy conjugate that the adjoint of a transpose, or the transpose of an adjoint, leaves
+const SparseMatrixCSCLazyConj = AdjOrTrans{<:Any,<:AdjOrTrans{<:Any,<:SparseMatrixCSCOrColumnSubset}}
+# right-hand sides for which a solve with a sparse matrix returns a sparse solution.
+# LinearAlgebra's `B / A` solves with `adjoint(B)`, a lazy conjugate for a complex `transpose(B)`.
 const SparseSolveRHS = Union{SparseMatrixCSCOrColumnSubset, AdjOrTrans{<:Any,<:SparseMatrixCSCOrColumnSubset},
-                             SparseVectorOrView, SparseVectorPartialView}
+                             SparseMatrixCSCLazyConj, SparseVectorOrView, SparseVectorPartialView}
 
 # dense operands of the sparse-dense kernels
 const DenseMatrixUnion = Union{StridedMatrix, BitMatrix}

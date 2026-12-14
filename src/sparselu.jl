@@ -1403,6 +1403,7 @@ _rhs_matrix(B::AbstractSparseMatrixCSC) = B
 _rhs_matrix(B::SparseMatrixCSCColumnSubset) = B isa SparseMatrixCSCView ? B : SparseMatrixCSC(B)
 _rhs_matrix(B::AdjOrTrans{<:Any,<:AbstractSparseMatrixCSC}) = copy(B)
 _rhs_matrix(B::AdjOrTrans{<:Any,<:SparseMatrixCSCColumnSubset}) = copy(wrapperop(B)(SparseMatrixCSC(parent(B))))
+_rhs_matrix(B::SparseMatrixCSCLazyConj) = copy(wrapperop(B)(_rhs_matrix(parent(B))))
 function _rhs_matrix(b::SparseVectorOrView{Tv,Ti}) where {Tv,Ti}
     inds = Vector{Ti}(nonzeroinds(b))
     return SparseMatrixCSC{Tv,Ti}(length(b), 1, Ti[1, _solutionptr(Ti, length(inds))], inds, Vector{Tv}(nonzeros(b)))
