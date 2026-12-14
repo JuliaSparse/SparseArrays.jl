@@ -20,8 +20,11 @@ Changes on `main` that no release branch has yet.
 * **Changed:** SuiteSparse moves to [SuiteSparse.jl](https://github.com/JuliaSparse/SuiteSparse.jl):
   the CHOLMOD, UMFPACK and SPQR solvers behind sparse `lu`, `cholesky`, `ldlt` and `qr`, the
   AMD and COLAMD orderings of `sparselu`, and the `LibSuiteSparse` bindings. SparseArrays
-  loads SuiteSparse.jl, so these and `SparseArrays.UMFPACK`, `CHOLMOD` and `SPQR` work as
-  before, and SparseArrays itself calls no GPL library ([#1268]).
+  loads SuiteSparse.jl, so these work as before, and SparseArrays itself calls no GPL
+  library. `SparseArrays.UMFPACK`, `CHOLMOD` and `SPQR` remain for compatibility but are no
+  longer constants: a call such as `SparseArrays.CHOLMOD.Sparse(A)` in a function is not
+  inferred, and `SuiteSparse.CHOLMOD.Sparse(A)` is. A custom system image has the solvers
+  only if it includes SuiteSparse.jl ([#1268]).
 * **Changed:** Every form of a sparse product follows one set of rules for zero
   coefficients and stored zeros, whatever wraps its operands ([#1150], [#1199], [#1209]).
 * **Changed:** `\`, `/`, `ldiv!` and `rdiv!` with a sparse factorization take any

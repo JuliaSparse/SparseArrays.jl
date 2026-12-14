@@ -3,40 +3,44 @@
 # SuiteSparse.jl holds the SuiteSparse solvers and the AMD and COLAMD orderings. It uses
 # SparseArrays, so SparseArrays cannot depend on it: SparseArrays loads it once it is itself
 # loaded, as Julia loads an extension, so that sparse `lu`, `cholesky`, `qr` and `\` use the
-# solvers wherever SparseArrays is loaded. The names below are those of its modules and
-# helpers that code reaches through SparseArrays; they are assigned when it loads. `juliac`
-# runs no `__init__` while it builds, so a trimmed app has the solvers only if it loads
-# SuiteSparse.jl itself.
+# solvers wherever SparseArrays is loaded.
 
+# SuiteSparse.jl owns these modules and helpers, and assigns them here in its `__init__`,
+# for the code that reaches them through SparseArrays. They cannot be constants, which Julia
+# does not add to a module that is already compiled, so a call such as
+# `SparseArrays.CHOLMOD.Sparse(A)` in a function is not inferred; one through
+# `SuiteSparse.CHOLMOD`, or a name from `using SparseArrays.CHOLMOD: Sparse`, is.
 global LibSuiteSparse::Module, UMFPACK::Module, CHOLMOD::Module, SPQR::Module
 global increment::Function, increment!::Function, decrement::Function, decrement!::Function
 
 const _SuiteSparse = Base.PkgId(Base.UUID("4607b0f0-06f3-5cda-b6b1-a6196a1729e9"), "SuiteSparse")
 
-# Called as each package is loaded. SuiteSparse.jl is loaded with SparseArrays, unless it is
-# itself loading, as it loads SparseArrays; its names are bound once it is loaded.
+# Called as each package is loaded. SuiteSparse.jl itself loads SparseArrays, and is then
+# already loading.
 function _load_suitesparse(pkg::Base.PkgId)
-    if pkg == _SuiteSparse
-        _bind_suitesparse(Base.root_module(pkg))
-    elseif pkg == Base.PkgId(SparseArrays)
-        @lock Base.require_lock haskey(Base.package_locks, _SuiteSparse) && return
-        # A package that is precompiled before SuiteSparse.jl is precompiled without it; its
-        # methods take precedence once SuiteSparse.jl is loaded.
-        Base.generating_output(true) && !Base.isprecompiled(_SuiteSparse) && return
-        if Base.locate_package(_SuiteSparse) !== nothing
-            _bind_suitesparse(Base.require(_SuiteSparse))
-        elseif !Base.generating_output(true)
-            # the environment does not reach Julia's stdlibs
-            _bind_suitesparse(Base.require_stdlib(_SuiteSparse))
-        end
+    pkg == Base.PkgId(SparseArrays) || return
+    @lock Base.require_lock haskey(Base.package_locks, _SuiteSparse) && return
+    if Base.locate_package(_SuiteSparse) !== nothing
+        Base.generating_output(true) && _precompile_suitesparse()
+        Base.require(_SuiteSparse)
+    elseif !Base.generating_output(true)
+        # the environment does not reach Julia's stdlibs
+        Base.require_stdlib(_SuiteSparse)
     end
     return
 end
 
-function _bind_suitesparse(SuiteSparse::Module)
-    for name in (:LibSuiteSparse, :UMFPACK, :CHOLMOD, :SPQR,
-                 :increment, :increment!, :decrement, :decrement!)
-        isdefined(SuiteSparse, name) && setglobal!(SparseArrays, name, getfield(SuiteSparse, name))
+# A process that precompiles a package does not compile the packages it loads: Pkg does so
+# beforehand, but no manifest says that a user of SparseArrays needs SuiteSparse.jl. The lock
+# is Pkg's, so that one process compiles it and every other one uses that cache.
+function _precompile_suitesparse()
+    path = Base.locate_package(_SuiteSparse)
+    while !Base.isprecompiled(_SuiteSparse)
+        # `nothing` after waiting for another process, which may have failed
+        result = Base.maybe_cachefile_lock(_SuiteSparse, path) do
+            Base.isprecompiled(_SuiteSparse) || Base.compilecache(_SuiteSparse, devnull, devnull)
+        end
+        result isa Exception && return
     end
     return
 end
