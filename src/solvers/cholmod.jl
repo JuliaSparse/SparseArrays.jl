@@ -129,12 +129,21 @@ end
 # stores them in `Common.status` and callers inspect them there. Only the first error
 # is kept: a failing routine may report follow-up errors while cleaning up (e.g.
 # `cholmod_read_sparse` reports "argument missing" after "indices out of range").
+# `@checked` clears the message before its call, so that the message of an error in an
+# unchecked call, such as a free in a finalizer, is not reported for a later one.
 function error_handler(status::Cint, file::Cstring, line::Cint, message::Cstring)::Cvoid
     if status < 0
         tls = task_local_storage()
         haskey(tls, :cholmod_error_message) || (tls[:cholmod_error_message] = unsafe_string(message))
     end
     nothing
+end
+
+# Forget the error message of an earlier call. A task that has no storage has no message.
+function clear_error_message()
+    storage = current_task().storage
+    storage === nothing || delete!(storage, :cholmod_error_message)
+    return nothing
 end
 
 # Throw `CHOLMODException` if the last CHOLMOD/SPQR call through `common` failed.
@@ -161,6 +170,7 @@ macro checked(ex)
     call.args[i] = common
     return esc(quote
         local $common = $(ex.args[i])
+        $(GlobalRef(@__MODULE__, :clear_error_message))()
         local $result = $call
         $(GlobalRef(@__MODULE__, :check_status))($common)
         $result
@@ -1051,13 +1061,16 @@ function Dense(ptr::Ptr{cholmod_dense})
     return Dense{Tv}(ptr)
 end
 
+# The columns of `A` are `Ap.d` apart, which may be more than its rows; those of the
+# result are contiguous.
 function Base.convert(::Type{Dense{Tnew}}, A::Dense{T}) where {Tnew, T}
-    GC.@preserve A begin
+    nrow, ncol = size(A)
+    d = allocate_dense(nrow, ncol, nrow, Tnew)
+    GC.@preserve A d begin
         Ap = unsafe_load(structpointer(A))
-        d = allocate_dense(size(A)..., Ap.d, Tnew)
-        Ax = unsafe_wrap(Array, Ptr{eltype(A)}(Ap.x), size(A), own = false)
-        D = unsafe_wrap(Array, Ptr{eltype(d)}(unsafe_load(structpointer(d)).x), size(A), own = false)
-        copyto!(D, Ax)
+        Ax = unsafe_wrap(Array, Ptr{T}(Ap.x), (Int(Ap.d), ncol), own = false)
+        D = unsafe_wrap(Array, Ptr{Tnew}(unsafe_load(structpointer(d)).x), (nrow, ncol), own = false)
+        copyto!(D, view(Ax, 1:nrow, :))
     end
     return d
 end
@@ -1317,15 +1330,33 @@ Vector(D::Dense{T}) where {T} = Vector{T}(D)
 # Copies the CHOLMOD buffers of `A` into Julia-owned arrays. `A` is kept rooted
 # for the duration of the copies: the wrapper is otherwise dead after
 # `unsafe_load`, so if it is a temporary its finalizer could free the buffers
-# while they are still being read.
+# while they are still being read. The columns of an unpacked matrix stop after
+# `nz[j]` entries rather than at `p[j + 1]`, so only those entries are copied, and
+# the result is packed.
 function _extract_args(A::Sparse, ::Type{T}) where {T<:VTypes}
     GC.@preserve A begin
         s = unsafe_load(typedpointer(A))
-        args = (s.nrow, s.ncol, increment(unsafe_wrap(Array, s.p, (s.ncol + 1,), own = false)),
-            increment(unsafe_wrap(Array, s.i, (s.nzmax,), own = false)),
-            copy(unsafe_wrap(Array, Ptr{T}(s.x), (s.nzmax,), own = false)))
+        ncol = Int(s.ncol)
+        p = unsafe_wrap(Array, s.p, (ncol + 1,), own = false)
+        i = unsafe_wrap(Array, s.i, (s.nzmax,), own = false)
+        x = unsafe_wrap(Array, Ptr{T}(s.x), (s.nzmax,), own = false)
+        if s.packed != 0
+            return (s.nrow, s.ncol, increment(p), increment(i), copy(x))
+        end
+        nz = unsafe_wrap(Array, s.nz, (ncol,), own = false)
+        colptr = Vector{eltype(p)}(undef, ncol + 1)
+        colptr[1] = 1
+        for j in 1:ncol
+            colptr[j + 1] = colptr[j] + nz[j]
+        end
+        rowval = Vector{eltype(p)}(undef, colptr[end] - 1)
+        nzval = Vector{T}(undef, colptr[end] - 1)
+        for j in 1:ncol, k in 0:Int(nz[j]) - 1
+            rowval[colptr[j] + k] = i[p[j] + 1 + k] + 1
+            nzval[colptr[j] + k] = x[p[j] + 1 + k]
+        end
+        return (s.nrow, s.ncol, colptr, rowval, nzval)
     end
-    return args
 end
 
 # Trim extra elements in rowval and nzval left around sometimes by CHOLMOD rutines

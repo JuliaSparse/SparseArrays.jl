@@ -1420,6 +1420,21 @@ end
     rowval[2], nzval[2] = 0, 20 # U[1, 1]
     rowval[4], nzval[4] = 1, 30 # U[2, 2]
     @test Array(U) == Tv[20 0 0; 0 30 0; 10 0 0]
+    # the slots after each column's entries are not stored entries of the matrix
+    for k in (3, 5, 6, 7, 8, 9)
+        rowval[k], nzval[k] = 0, 99
+    end
+    @test Array(U) == Tv[20 0 0; 0 30 0; 10 0 0]
+    M = SparseMatrixCSC(U)
+    @test M == sparse(Tv[20 0 0; 0 30 0; 10 0 0]) && nnz(M) == 3
+    @test sparse(U) == M
+    V = CHOLMOD.allocate_sparse(3, 1, 3, true, false, 0, Tv, Ti)
+    s = unsafe_load(CHOLMOD.typedpointer(V))
+    unsafe_wrap(Array, s.p, 2) .= Ti[0, 3]
+    unsafe_store!(s.nz, 1)
+    unsafe_wrap(Array, s.i, 3) .= Ti[1, 0, 2]
+    unsafe_wrap(Array, Ptr{Tv}(s.x), 3) .= Tv[5, 99, 99]
+    @test sparsevec(V) == sparsevec([2], Tv[5], 3) && nnz(sparsevec(V)) == 1
     @static if COMPREHENSIVE
     # a conversion to another element type keeps the column counts of an unpacked matrix
     @test Array(convert(CHOLMOD.Sparse{Float32,Ti}, U)) == Float32[20 0 0; 0 30 0; 10 0 0]
@@ -1432,6 +1447,28 @@ end
     @test mismatch(sparse(V), reshape(Tv[20:-1:1;], 20, 1); Ti=Ti) === nothing
     end
 end
+end
+
+@testset "an error is reported with its own message, not that of an earlier one" begin
+    # as if an unchecked call, such as a free in a finalizer, had reported an error
+    task_local_storage(:cholmod_error_message, "an earlier error")
+    S = CHOLMOD.Sparse(Symmetric(sparse(Tv[2 1; 1 2])))
+    @test_throws CHOLMOD.CHOLMODException("input matrix must be unsymmetric") CHOLMOD.aat(S, Ti[], 1)
+    # and a call that succeeds leaves no message behind
+    task_local_storage(:cholmod_error_message, "an earlier error")
+    CHOLMOD.Sparse(sparse(Tv[2 1; 1 2]))
+    @test !haskey(task_local_storage(), :cholmod_error_message)
+end
+
+@testset "converting a Dense whose columns are padded copies its entries" begin
+    # two rows, but columns three slots apart
+    D = CHOLMOD.allocate_dense(2, 2, 3, Float32)
+    buf = unsafe_wrap(Array, Ptr{Float32}(unsafe_load(CHOLMOD.structpointer(D)).x), (3, 2))
+    buf .= Float32[1 4; 2 5; 99 99]
+    @test Matrix(D) == Float32[1 4; 2 5]
+    E = convert(CHOLMOD.Dense{Float64}, D)
+    @test Matrix(E) == [1.0 4; 2 5]
+    @test unsafe_load(CHOLMOD.structpointer(E)).d == 2
 end
 
 @testset "rcond (#118)" begin
