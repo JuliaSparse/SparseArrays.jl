@@ -1210,4 +1210,13 @@ end
 end
 end
 
+@testset "det and logabsdet are in the eltype of the matrix, $T" for T in (Float32, (@static COMPREHENSIVE ? (Float16, ComplexF32) : ())...)
+    A = sparse(T[4 1 0; 2 3 1; 0 1 5])
+    for M in (A, tril(A), A', view(A, :, 1:3))
+        @test @inferred(det(M)) ≈ det(Matrix(M))
+        @test @inferred(logdet(M)) ≈ logdet(Matrix(M))
+        @test all(@inferred(logabsdet(M)) .≈ logabsdet(Matrix(M)))
+    end
+end
+
 end # module

@@ -34,6 +34,7 @@
 # - Sparse \ sparse and sparse / sparse triangle: a sparse solution
 # - Sparse `lu`: the solver by eltype
 # - `factorize`
+# - `det` and `logabsdet` of a matrix of a narrow eltype
 # - `det`, `logdet` and `logabsdet` of a Hermitian matrix
 # - `rdiv!` with a factorization
 
@@ -457,12 +458,17 @@ for xformtype in (:Adjoint, :Transpose)
         return _rhs_shape(_sparse_rhs_solve(copy(A), _rhs_matrix(B)), B)
     end
 end
-# a view of columns, its adjoint or transpose, and a `Symmetric` or `Hermitian` wrapper are
-# copied once, in O(nnz), into the matrix they stand for
+# a view of columns, a `Symmetric` or `Hermitian` wrapper, and the adjoint or transpose of
+# one are copied once, in O(nnz), into the matrix they stand for
 \(A::SparseMatrixCSCColumnSubset, B::SparseSolveRHS) = SparseMatrixCSC(A) \ B
 \(A::AdjOrTrans{<:Any,<:SparseMatrixCSCColumnSubset}, B::SparseSolveRHS) =
     wrapperop(A)(SparseMatrixCSC(parent(A))) \ B
 \(A::HermOrSym{<:Any,<:SparseMatrixCSCOrColumnSubset}, B::SparseSolveRHS) = sparse(A) \ B
+# LinearAlgebra's `B / A` solves with `adjoint(A)`, which wraps a complex `transpose(A)` twice
+const _SparseNestedWrapper = Union{SparseMatrixCSCLazyConj,
+    AdjOrTrans{<:Any,<:HermOrSym{<:Any,<:SparseMatrixCSCOrColumnSubset}},
+    AdjOrTrans{<:Any,<:AdjOrTrans{<:Any,<:HermOrSym{<:Any,<:SparseMatrixCSCOrColumnSubset}}}}
+\(A::_SparseNestedWrapper, B::SparseSolveRHS) = wrapperop(A)(sparse(parent(A))) \ B
 
 _tri_eltype(A::UnitUpperOrUnitLowerTriangular, B) =
     LinearAlgebra._inner_type_promotion(\, eltype(A), eltype(B))
@@ -485,6 +491,7 @@ end
 # transpose(T) * transpose(X) == transpose(B)
 _sparsecsc(B::AbstractSparseMatrixCSC) = B
 _sparsecsc(B::Union{SparseMatrixCSCColumnSubset,AdjOrTrans{<:Any,<:SparseMatrixCSCOrColumnSubset}}) = SparseMatrixCSC(B)
+_sparsecsc(B::SparseMatrixCSCLazyConj) = _rhs_matrix(B)
 function /(B::Union{SparseMatrixCSCOrColumnSubset,AdjOrTrans{<:Any,<:SparseMatrixCSCOrColumnSubset}},
            T::Union{SparseTriangular,SparseAdjOrTransTriangular})
     return copy(transpose(transpose(T) \ transpose(_sparsecsc(B))))
@@ -587,6 +594,27 @@ function factorize(A::RealHermSymComplexHerm{<:Union{Float32,Float64},<:Abstract
     LinearAlgebra.issuccess(F) && return F
     # an indefinite matrix may need pivoting, which only the LU does, as in `\`
     return lu(A)
+end
+
+
+# ---- `det` and `logabsdet` of a matrix of a narrow eltype ----
+
+# LinearAlgebra takes the determinant of a triangular matrix from its diagonal, in the eltype
+# of the matrix, and of any other from its `lu`, which the solvers compute in double
+# precision. Both are returned in the eltype of the matrix, as for a dense one, so that the
+# result is inferred and its type does not depend on the stored values. `logdet` follows
+# `logabsdet`.
+const _NarrowFloat = Union{Float16, Float32, ComplexF16, ComplexF32}
+const _NarrowSparseMatrix = Union{SparseMatrixCSCOrSubArray{<:_NarrowFloat},
+                                  AdjOrTrans{<:_NarrowFloat,<:SparseMatrixCSCOrSubArray}}
+function LinearAlgebra.det(A::_NarrowSparseMatrix)
+    (istriu(A) || istril(A)) && return det(UpperTriangular(A))
+    return convert(eltype(A), det(lu(A; check = false)))
+end
+function LinearAlgebra.logabsdet(A::_NarrowSparseMatrix)
+    (istriu(A) || istril(A)) && return logabsdet(UpperTriangular(A))
+    d, s = logabsdet(lu(A; check = false))
+    return convert(real(eltype(A)), d), convert(eltype(A), s)
 end
 
 
