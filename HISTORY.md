@@ -55,6 +55,9 @@ Changes on `main` that no release branch has yet.
 * **Changed:** `\` and `/` with a sparse matrix, or a factorization of one from `lu` or
   `cholesky`, and a sparse right-hand side return a sparse solution instead of a dense one,
   and a `Symmetric` or `Hermitian` sparse matrix no longer throws there ([#999], [#1263]).
+* **Changed:** `det`, `logdet` and `logabsdet` of a sparse matrix of `Float16`, `Float32` or
+  their complex types return the eltype of the matrix, as for a dense one. They returned
+  double precision unless the matrix was triangular ([#1271]).
 
 ### Upgrading from v1.14
 
@@ -75,6 +78,8 @@ A \ Array(B)  # Matrix{Float64}, as in v1.14
   are factorized in Julia in their own arithmetic; convert the matrix to `Float64` to use
   UMFPACK. On builds without the GPL libraries, `factorize` of a square sparse matrix
   returns a `SparseArrays.SparseLU` instead of a `LinearAlgebra.LU` ([#999]).
+* `det` of a `Float32` sparse matrix is a `Float32`, and is `Inf` beyond its range. Use
+  `logabsdet(A)` or `det(Float64.(A))` there ([#1271]).
 
 ## Julia v1.14
 
@@ -1013,6 +1018,7 @@ Released with Julia v1.0.0 on 2018-08-08. SuiteSparse 4.4.5.
 [#1263]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1263
 [#1266]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1266
 [#1268]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1268
+[#1271]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1271
 [JuliaLang/julia#24980]: https://github.com/JuliaLang/julia/pull/24980
 [JuliaLang/julia#28242]: https://github.com/JuliaLang/julia/pull/28242
 [JuliaLang/julia#28469]: https://github.com/JuliaLang/julia/pull/28469
