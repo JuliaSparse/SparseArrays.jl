@@ -6,12 +6,13 @@
 # the SuiteSparse solvers, in JuliaSparse/SuiteSparse.jl, and are reached only through the
 # generic `lu`, `qr`, `lq`, `cholesky`, `factorize` and `\`, except the kernels written in
 # Julia for a sparse right-hand side, the triangular solve and `sparselu`, in `sparselu.jl`.
-# SuiteSparse.jl extends `_lu_eltype` and `_factorindtype`, and calls `_sparse_ldiv`,
-# `_hermitian_ldiv`, `_symherm_*`, `_factorization_ldiv`, `_factorization_rdiv`,
-# `_rdiv_factorization!`, `_convert_solution`, `_ldiv_eltype`, `_rhs_matrix`, `_rhs_shape`,
-# `_checkconvertible`, `_unsafe_unfix` and the dispatch aliases its sources import: change
-# or remove one only with a paired PR there. Sparse `lu` picks here the eltype a matrix is factorized in and the solver that factorizes it, and the
-# determinant of a Hermitian matrix the factorization that it is taken from.
+# Sparse `lu` picks here the eltype a matrix is factorized in and the solver that factorizes
+# it, and the determinant of a Hermitian matrix the factorization that it is taken from.
+#
+# The solvers, those of SuiteSparse.jl among them, plug into the interface in `solvers.jl`.
+# SuiteSparse.jl also extends two internal hooks, `_colamd_order!` and `_amd_order!` in
+# `sparselu.jl`, the fill-reducing orderings of `sparselu`; without them a block keeps its
+# natural order. Change or remove those only with a paired PR there.
 #
 # Names: `_trimatdiv!` solves with a sparse triangle into a dense destination, and is what
 # LinearAlgebra's `generic_trimatdiv!` calls; `_bystructure` picks the method of `\` and
@@ -19,11 +20,10 @@
 # with a dense right-hand side and `_sparse_rhs_solve` for a sparse one, and the other
 # `_sparse_*` helpers convert its factor and solution; `_factorization_ldiv` and
 # `_factorization_rdiv` are `\` and `/` of a factorization and a sparse right-hand side;
-# `_hermitian_ldiv` is the method of `\` for a Hermitian matrix that a solver factorizes by
-# `cholesky`; `_lu_eltype` is the eltype a solver takes a sparse matrix in for `lu`, and
-# `_lu_fallback` is `lu` for a matrix that no solver takes; `_symherm_det`, `_symherm_logdet`
+# `_symherm_ldiv` is `\` for a `Symmetric` or `Hermitian` matrix, and `_hermitian_ldiv` its
+# method for one that the default solver of `cholesky` takes; `_lu_fallback` is `lu` for a matrix that no solver takes; `_symherm_det`, `_symherm_logdet`
 # and `_symherm_logabsdet` are `det`, `logdet` and `logabsdet` of a `Symmetric` or `Hermitian`
-# matrix that the solvers take;
+# matrix that the default solvers take, and `_symherm_bysolver` chooses them;
 # `_rdiv_factorization!` is `rdiv!` with a factorization of a solver, or its adjoint or transpose.
 #
 # Sections, in order:
@@ -378,9 +378,52 @@ function _hermitian_ldiv(A::HermOrSym{<:Any,<:SparseMatrixCSC}, B)
     T = typeof(one(eltype(A)) \ one(eltype(B)))
     F = cholesky(A; check = false)
     LinearAlgebra.issuccess(F) && return convert(AbstractArray{T}, \(F, B))
-    full = SparseMatrixCSC{eltype(A), indtype(A)}(A)
-    return convert(AbstractArray{T}, \(lu(full), B))
+    return convert(AbstractArray{T}, \(lu(_symherm_full(A)), B))
 end
+
+# `\` for a `Symmetric` or `Hermitian` sparse matrix: a Hermitian matrix of floating-point
+# numbers whose `cholesky` has a default solver, which takes its index type, takes
+# `_hermitian_ldiv`, and any other is solved as the full sparse matrix by its structure, with
+# the LU where it is not triangular, as `\` of a sparse matrix that is not Hermitian.
+# The right-hand sides are the strided ones, with a method for vectors and one for matrices,
+# as in LinearAlgebra; any other, such as a range, keeps LinearAlgebra's method.
+\(A::HermOrSym{<:Any,<:SparseMatrixCSCOrSubArray}, B::StridedVector) =
+    _symherm_ldiv(_symherm_csc(A, eltype(A)), B)
+\(A::HermOrSym{<:Any,<:SparseMatrixCSCOrSubArray}, B::Union{StridedMatrix,AdjOrTrans{<:Any,<:StridedVecOrMat}}) =
+    _symherm_ldiv(_symherm_csc(A, eltype(A)), B)
+function _symherm_ldiv(A, B)
+    _cholesky_solves(A) && return _hermitian_ldiv(A, B)
+    S = _symherm_full(A)
+    return _convert_solution(_ldiv_eltype(S, B), _sparse_ldiv(identity, S, B, Val(false)))
+end
+# the full matrix of `A`, with its indices widened to `Int` where the default solver of `lu`
+# takes those and not the index type of `A`
+function _symherm_full(A::HermOrSym)
+    S = SparseMatrixCSC(A)
+    T, Ti = eltype(S), indtype(S)
+    return !_lu_solves(T, Ti) && _lu_solves(T, Int) ? convert(SparseMatrixCSC{T,Int}, S) : S
+end
+# A matrix whose index type the default solver of `cholesky` would widen takes the LU, as it
+# always has.
+function _cholesky_solves(A::HermOrSym)
+    (A isa RealHermSymComplexHerm && eltype(A) <: Union{AbstractFloat,Complex{<:AbstractFloat}}) || return false
+    Ti = _solverindtype(A)
+    MT = _solvertype(cholesky, A, eltype(A), Ti)
+    alg = default_solver(cholesky, MT)
+    alg === nothing && return false
+    return _keepsindtype(solver_matrixtype(cholesky, alg, MT), Ti)
+end
+_keepsindtype(::Type{<:HermOrSym{<:Any,<:AbstractSparseMatrixCSC{<:Any,Ti}}}, ::Type{Ti}) where {Ti} = true
+_keepsindtype(::Any, ::Type) = false
+
+# `A` as the same wrapper of a `SparseMatrixCSC{T}`, which shares the buffers of a
+# `SparseMatrixCSC` or a fixed pattern of one, and is a copy of any other parent
+_symherm_csc(A::HermOrSym, ::Type{T}, ::Type{Ti} = _solverindtype(A)) where {T,Ti} =
+    _symherm_wrap(A, convert(SparseMatrixCSC{T,Ti}, _cscparent(parent(A))))
+_cscparent(P::AbstractSparseMatrixCSC) = _unsafe_unfix(P)
+_cscparent(P) = SparseMatrixCSC(P)
+_symherm_wrap(A::Symmetric, P) = Symmetric(P, sym_uplo(A.uplo))
+_symherm_wrap(A::Hermitian, P) = Hermitian(P, sym_uplo(A.uplo))
 
 
 # ---- Sparse \ sparse and sparse / sparse triangle: a sparse solution ----
@@ -499,8 +542,9 @@ end
 
 # `F \ B` and `B / F` for a factorization `F` that solves only a dense right-hand side, and a
 # sparse `B`: the dense solution, stored sparse as `A \ B` stores it, in the index type that
-# `F` and `B` promote to. A solver adds a method of `_factorindtype` and of `\` and `/` for its
-# factorizations.
+# `F` and `B` promote to. A `SparseFactorization` takes these through `solvers.jl`.
+# `_factorindtype(F)` is the index type of the factorization `F`, which `F'` and `transpose(F)`
+# share. There is no fallback: a factorization without a method throws a `MethodError` here.
 _factorindtype(F::Union{AdjointFactorization,TransposeFactorization}) = _factorindtype(parent(F))
 function _factorization_ldiv(F, B::SparseSolveRHS)
     _sparse_rhs_eltypes(F, B) || return F \ Array(B)
@@ -515,8 +559,6 @@ function _factorization_rdiv(B, F)
     op = F isa TransposeFactorization ? transpose : adjoint
     return copy(op(op(F) \ _sparsecsc(op(_rowmatrix(B)))))
 end
-const SparseRowVector = AdjOrTrans{<:Any,<:Union{SparseVectorOrView,SparseVectorPartialView}}
-const SparseRDivLHS = Union{SparseMatrixCSCOrView,AdjOrTrans{<:Any,<:SparseMatrixCSCOrView},SparseRowVector}
 _rowmatrix(B) = B
 _rowmatrix(B::SparseRowVector) = SparseMatrixCSC(B)
 
@@ -531,28 +573,18 @@ _factorindtype(F::_LUSparseFactors) = indtype(F.factors)
 
 # ---- Sparse `lu`: the solver by eltype ----
 
-# A solver in SuiteSparse.jl adds a method of `lu` for the eltypes and index types it takes, and a
-# method of `_lu_eltype` that gives the eltype it takes a matrix of eltype `Tv` and index type
-# `Ti` in: that eltype itself, or the floating-point one that the matrix is converted to, as
-# for integers and rationals. `nothing` means that no solver takes it, and the matrix is
-# factorized in Julia, in its own arithmetic.
-_lu_eltype(::Type, ::Type) = nothing
-
 # whether `\` and `factorize` factorize the square `A` by `sparselu`: its eltype is concrete
-# and no solver takes it. A matrix of an abstract eltype goes to `lu`, which narrows it to
+# and it has no default solver. A matrix of an abstract eltype goes to `lu`, which narrows it to
 # the values stored.
 _julia_lu(A::AbstractSparseMatrixCSC) =
-    isconcretetype(eltype(A)) && _lu_eltype(eltype(A), indtype(A)) === nothing
+    isconcretetype(eltype(A)) && default_solver(lu, SparseMatrixCSC{eltype(A),indtype(A)}) === nothing
 _sparselu(A::AbstractSparseMatrixCSC) = _sparselu(A, nothing, :auto, true)
 
-function lu(A::AbstractSparseMatrixCSC; kws...)
-    Ti = indtype(A)
-    # an abstract eltype is narrowed to the values stored, as LinearAlgebra's `lu` does
-    V = _storedeltype(A)
-    T = _lu_eltype(V, Ti)
-    T === nothing || return lu(convert(SparseMatrixCSC{T,Ti}, A); kws...)
-    return _lu_fallback(A, LinearAlgebra.lutype(V); kws...)
-end
+lu(A::AbstractSparseMatrixCSC; alg::Union{Nothing,SparseSolver} = nothing, kws...) =
+    _solverfactorize(lu, alg, A; kws...)
+# the factorization of a matrix that has no default solver, see `solvers.jl`
+_unsolved(::typeof(lu), A::AbstractSparseMatrixCSC; kws...) =
+    _lu_fallback(A, LinearAlgebra.lutype(_solvereltype(A)); kws...)
 
 # the eltype of a sparse matrix, or for an abstract one the type its stored values promote
 # to, as LinearAlgebra's `_valeltype` gives it for a dense matrix, in O(nnz)
@@ -575,7 +607,7 @@ function _lu_fallback(A::AbstractSparseMatrixCSC, ::Type{T}; check::Bool = true,
                       allowsingular::Bool = false, kws...) where {T}
     isempty(kws) || throw(ArgumentError(string("`lu` of a ", typeof(A), " takes only the keywords ",
         "`check` and `allowsingular`, not `", join(keys(kws), "`, `"), "`: those are for the sparse ",
-        "solvers, ", _lu_eltype(Float64, Int) === nothing ? "which come with SuiteSparse.jl" :
+        "solvers, ", _julia_lu(spzeros(0, 0)) ? "which come with SuiteSparse.jl" :
         "which take real and complex matrices of floating-point, integer or rational elements with `Int32` or `Int64` indices")))
     return _generic_lu(A, T; check, allowsingular)
 end
@@ -628,21 +660,37 @@ end
 # ---- `det`, `logdet` and `logabsdet` of a Hermitian matrix ----
 
 # LinearAlgebra takes these of a `Symmetric` or `Hermitian` matrix from its Bunch-Kaufman
-# factorization, which reads every element of a sparse matrix. A solver that factorizes `A` by
-# `cholesky` defines them to call these instead, which take the factorization that `\` takes:
-# the Cholesky factorization when `A` is positive definite, and otherwise the LU factorization
-# of the full matrix. A complex symmetric matrix, which is not Hermitian, takes the LU
+# factorization, which reads every element of a sparse matrix. Where the floating-point type of
+# `A` has a default solver for `lu`, with the index type of `A` or with `Int`, they take the
+# factorization that `\` takes instead: the Cholesky factorization when `A` is positive
+# definite and `cholesky` has a default solver, and otherwise the LU factorization of the full
+# matrix. A complex symmetric matrix, which is
+# not Hermitian, takes the LU factorization. Any other matrix keeps LinearAlgebra's
 # factorization.
+for (f, g) in ((:det, :_symherm_det), (:logdet, :_symherm_logdet), (:logabsdet, :_symherm_logabsdet))
+    @eval begin
+        LinearAlgebra.$f(A::RealHermSymComplexHerm{<:Real,<:SparseMatrixCSCOrSubArray}) = _symherm_bysolver($g, $f, A)
+        LinearAlgebra.$f(A::Symmetric{<:Complex,<:SparseMatrixCSCOrSubArray}) = _symherm_bysolver($g, $f, A)
+    end
+end
+function _symherm_bysolver(g::G, f::F, A) where {G,F}
+    _lu_solves(eltype(A), _solverindtype(A)) && return g(_symherm_csc(A, float(eltype(A))))
+    # an index type that the default solver does not take is widened to `Int`
+    _lu_solves(eltype(A), Int) && return g(_symherm_csc(A, float(eltype(A)), Int))
+    # LinearAlgebra's methods, which take the real part for a Hermitian matrix
+    return _symherm_real(A, f(LinearAlgebra._factorize(A; check = false)))
+end
+_lu_solves(::Type{T}, ::Type{Ti}) where {T<:Number,Ti} =
+    isconcretetype(T) && default_solver(lu, SparseMatrixCSC{float(T),Ti}) !== nothing
+_lu_solves(::Type, ::Type) = false
+
 function _symherm_detfactor(A::RealHermSymComplexHerm{<:Any,<:SparseMatrixCSC})
     F = cholesky(A; check = false)
     LinearAlgebra.issuccess(F) && return F
     return _symherm_lu(A)
 end
 _symherm_detfactor(A::Symmetric{<:Complex,<:SparseMatrixCSC}) = _symherm_lu(A)
-function _symherm_lu(A)
-    full = SparseMatrixCSC(A)
-    return lu(full; check = false)
-end
+_symherm_lu(A) = lu(_symherm_full(A); check = false)
 
 # The results have the types and the semantics of LinearAlgebra's, which takes `logabsdet`,
 # `logdet` and `det` of its factorization in the floating-point type of `A`, and the real part
@@ -658,6 +706,8 @@ _symherm_sign(::Symmetric{<:Complex}, s) = s
 _symherm_sign(::HermOrSym, s) = sign(real(s))
 _symherm_real(::Symmetric{<:Complex}, x) = x
 _symherm_real(::HermOrSym, x) = real(x)
+_symherm_real(::HermOrSym, x::Tuple) = real.(x)
+_symherm_real(::Symmetric{<:Complex}, x::Tuple) = x
 
 function _symherm_logabsdet(A)
     d, s = _symherm_logabsdet_float(A)

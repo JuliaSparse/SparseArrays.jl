@@ -678,6 +678,60 @@ true
 The factorizations accept a fixed matrix, which is what makes reusing a symbolic
 factorization safe: see "Reusing a factorization" on the Sparse Linear Solvers page.
 
+### [Adding a solver](@id man-sparse-solvers)
+
+!!! warning "Experimental"
+    The interface for solvers is new in Julia 1.15 and may still change.
+
+`lu`, `cholesky`, `ldlt` and `qr` of a sparse matrix take the solver that computes the
+factorization as the keyword `alg`. Without it, they use the default solver for the element
+and index type of the matrix.
+
+A package provides a solver with a type and two methods. The type is a subtype of
+[`SparseArrays.SparseSolver`](@ref). [`SparseArrays.solver_matrixtype`](@ref) says which
+matrices the solver takes, and in which element and index types, and
+[`SparseArrays.solver_factorize`](@ref) factorizes one. SparseArrays does the rest: it turns
+a view, an adjoint, a `Symmetric` or `Hermitian` wrapper or a matrix of another element type
+into the matrix that the solver asked for, and throws when the solver takes none. This
+solver computes the LU factorization of a small sparse matrix as a dense one:
+
+```jldoctest solver
+julia> struct DenseSolver <: SparseArrays.SparseSolver end
+
+julia> SparseArrays.solver_matrixtype(::typeof(lu), ::DenseSolver,
+               ::Type{<:SparseMatrixCSC{<:Real,Ti}}) where {Ti} = SparseMatrixCSC{Float64,Ti}
+
+julia> SparseArrays.solver_factorize(::typeof(lu), ::DenseSolver, A; kws...) =
+               lu(Matrix(A); kws...)
+
+julia> A = sparse([2 1 0; 0 3 1; 1 0 4]);
+
+julia> F = lu(A; alg = DenseSolver()); typeof(F)
+LU{Float64, Matrix{Float64}, Vector{Int64}}
+
+julia> F \ [3, 4, 5]
+3-element Vector{Float64}:
+ 1.0
+ 1.0
+ 1.0
+```
+
+The factorization can be of any type. For the functions that use one, give it methods of
+`\`, `ldiv!`, `size` and `issuccess`. The factorization of a square matrix can instead subtype
+[`SparseArrays.SparseFactorization`](@ref) and define one method,
+[`SparseArrays.solver_solve!`](@ref), which solves with a dense right-hand side of its own
+element type. SparseArrays gives it `ldiv!`, `rdiv!`, `\` and `/`, also for its adjoint and
+transpose and for a sparse right-hand side, which has a sparse solution. To refactorize a
+matrix with the same pattern, it defines [`SparseArrays.solver_refactorize!`](@ref), which
+`lu!(F, A)`, `cholesky!(F, A)` and `ldlt!(F, A)` call for any form of sparse matrix `A`.
+
+`\`, `factorize`, `det`, `logdet` and `logabsdet` of a sparse matrix choose the factorization
+from its structure, and compute it with the default solver: a Hermitian matrix of
+floating-point numbers takes `cholesky`, and the LU factorization if it is not positive
+definite, and a square matrix that is not triangular takes `lu`. Loading a package must not
+change these results, nor that of `lu(A)`, so it adds no method to
+[`SparseArrays.default_solver`](@ref), nor to these functions for a sparse matrix.
+
 ```@meta
 DocTestSetup = nothing
 ```
@@ -770,6 +824,19 @@ SparseArrays.sparse_hvcat
 SparseArrays.fixed
 SparseArrays.FixedSparseCSC
 SparseArrays.FixedSparseVector
+```
+
+### Solvers (experimental)
+
+```@docs
+SparseArrays.SparseSolver
+SparseArrays.solver_matrixtype
+SparseArrays.solver_factorize
+SparseArrays.default_solver
+SparseArrays.SparseFactorization
+SparseArrays.solver_solve!
+SparseArrays.solver_refactorize!
+SparseArrays.GilbertPeierls
 ```
 
 ### [Linear algebra](@id stdlib-sparse-linalg-api)

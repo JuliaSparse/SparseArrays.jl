@@ -745,11 +745,15 @@ _threshold(tol::Float64, amax) = amax
 
 # The fill-reducing orderings of a block of `n` columns, from its zero-based pattern `ptr`,
 # `ind`: COLAMD, and AMD, which orders the pattern plus its transpose. They are SuiteSparse's,
-# and SuiteSparse.jl adds the methods for these argument types that call them; without it a
-# block keeps its natural order. `_colamd_order!` writes the zero-based column order to
-# `perm`, and may overwrite `ptr` and `ind`, and returns whether it succeeded.
-# `_amd_order!` writes the order to `perm`, and returns the entries it predicts below the
-# diagonal of L, or `nothing` if it failed.
+# and SuiteSparse.jl adds the methods that call them, for an `Int` and three `Vector{Int}`,
+# which is what `_orderblocks!` passes. These fallbacks report a failure, after which a block
+# keeps its natural order.
+# `perm` has length `n`, and `ptr` length `n + 1` and starts at 0. The rows of column `j` are
+# `ind[ptr[j]+1:ptr[j+1]]`, zero-based, without duplicates and in any order. A method writes
+# the zero-based column order to `perm`; it may overwrite `ptr` and `ind` and resize `ind`,
+# which are not read again, and what it leaves in `perm` when it fails is ignored.
+# `_colamd_order!` returns whether it succeeded. `_amd_order!` returns the number of entries
+# it predicts below the diagonal of L, or `nothing` if it failed.
 _colamd_order!(perm::AbstractVector, n::Integer, ptr::AbstractVector, ind::AbstractVector) = false
 _amd_order!(perm::AbstractVector, n::Integer, ptr::AbstractVector, ind::AbstractVector) = nothing
 
@@ -1038,6 +1042,36 @@ end
 sparselu(A::SparseMatrixCSCView; tol::Union{Real,Nothing} = nothing,
          ordering::Union{Symbol,Function} = :auto, prune::Bool = true) =
     sparselu(SparseMatrixCSC(A); tol, ordering, prune)
+
+"""
+    SparseArrays.GilbertPeierls()
+
+The solver behind [`SparseArrays.sparselu`](@ref), for the keyword `alg` of `lu`:
+`lu(A; alg = SparseArrays.GilbertPeierls())` returns the [`SparseArrays.SparseLU`](@ref) that
+`sparselu(A)` does, and takes its keywords. It factorizes a square matrix of any concrete
+element type with division. It cannot return a failed factorization, so it does not take
+`check = false`.
+
+!!! warning "Experimental"
+    The interface for solvers is new in Julia 1.15 and may still change.
+
+# Examples
+```jldoctest
+julia> A = sparse([2//1 0 1; 4 1 0; 0 0 5]);
+
+julia> F = lu(A; alg = SparseArrays.GilbertPeierls());
+
+julia> F.L * F.U == A[F.p, F.q]
+true
+```
+"""
+struct GilbertPeierls <: SparseSolver end
+solver_matrixtype(::typeof(lu), ::GilbertPeierls, ::Type{MT}) where {MT<:SparseMatrixCSC} =
+    isconcretetype(eltype(MT)) ? MT : nothing
+function solver_factorize(::typeof(lu), ::GilbertPeierls, A::SparseMatrixCSC; check::Bool = true, kws...)
+    check || throw(ArgumentError("`GilbertPeierls` cannot return a failed factorization, so it does not take `check = false`"))
+    return sparselu(A; kws...)
+end
 
 function _sparselu(A::AbstractSparseMatrixCSC{TvA,Ti}, tol::Union{Float64,Nothing}, ordering::O,
                    prune::Bool) where {TvA,Ti,O}

@@ -1,0 +1,142 @@
+# This file is a part of Julia. License is MIT: https://julialang.org/license
+
+module SolverTests
+
+using Test
+using SparseArrays
+using SparseArrays: GilbertPeierls, SparseLU, default_solver, fixed, solver_matrixtype, sparselu
+using LinearAlgebra
+include("testhelpers.jl")
+
+# SuiteSparse.jl has methods of its own for a `SparseMatrixCSC` and for some wrappers of one,
+# which do not take `alg`. Every matrix here is one that they leave to SparseArrays.
+
+@testset "a solver gets the matrix it asked for" begin
+    D = [4 1 0; 1 3 1; 0 1 5]
+    A = sparse(D)
+    S = SparseMatrixCSC{Float64,Int}
+    F = @inferred lu(A; alg=MockSolver(), check=false)
+    @test F.f === lu && F.A isa S && F.A == D && F.kws === (; check=false)
+    for f in (cholesky, ldlt)
+        F = @inferred f(view(A, :, 1:3); alg=MockSolver())
+        @test F.f === f && F.A isa Hermitian{Float64,S} && F.A == D && F.kws === (;)
+    end
+    F = @inferred qr(view(A, 1:2, :); alg=MockSolver())
+    @test F.f === qr && F.A isa S && F.A == D[1:2, :]
+    # `cholesky` takes a complex `Symmetric` matrix as the `Hermitian` one it equals
+    H = Hermitian{ComplexF64,SparseMatrixCSC{ComplexF64,Int}}
+    @test SparseArrays._solvermatrix(H, Symmetric(complex(A))) == D
+    @test_throws "is not symmetric or Hermitian" SparseArrays._solvermatrix(H, Symmetric(A * im))
+    @static if COMPREHENSIVE
+        # a triangle that is not referenced is not read
+        N = sparse([4 1 0; 7 3 1; 0 7 5])
+        for (w, R) in ((adjoint, N'), (transpose, N'), (fixed, N), (N -> view(N, :, [1, 2, 3]), N),
+                       (N -> view(N, 1:3, :)', N'), (Hermitian, D), (Symmetric, D),
+                       (N -> Symmetric(view(N, :, 1:3)), D), (N -> Symmetric(copy(N'), :L), D))
+            F = @inferred lu(w(N); alg=MockSolver())
+            @test F.A isa S && F.A == R
+        end
+        F = cholesky(Symmetric(view(N, :, 1:3)); alg=MockSolver())
+        @test F.A isa Hermitian{Float64,S} && F.A == D && F.A.uplo == 'U'
+        F = cholesky(Hermitian(view(copy(N'), :, 1:3), :L); alg=MockSolver())
+        @test F.A == D && F.A.uplo == 'L'
+        A32 = SparseMatrixCSC{Int,Int32}(A)
+        @test lu(A32; alg=MockSolver()).A isa SparseMatrixCSC{Float64,Int32}
+        # an abstract eltype is narrowed to the values stored
+        Aany = SparseMatrixCSC{Any,Int}(A)
+        @test lu(Aany; alg=MockSolver()).A isa S
+        # the solver reads the matrix of the caller where that has the type it takes
+        B = SparseMatrixCSC{BigFloat,Int}(A)
+        @test SparseArrays._solvermatrix(typeof(B), B) === B
+    end
+end
+
+@testset "a matrix that the solver does not take" begin
+    A = sparse([1 2; 3 4])
+    @test solver_matrixtype(lu, MockSolver(), SparseMatrixCSC{ComplexF64,Int}) === nothing
+    @test_throws "MockSolver does not compute the `lu` factorization" lu(A * im; alg=MockSolver())
+    @test_throws "is not symmetric or Hermitian" cholesky(view(A, :, 1:2); alg=MockSolver())
+    @test_throws DimensionMismatch cholesky(view(A, :, 1:1); alg=MockSolver())
+    @test_throws TypeError lu(A; alg=lu)
+    # an eltype that no solver takes
+    @test_throws "no solver computes the `ldlt` factorization" ldlt(Meters.(A))
+    # loading a solver does not make it the default
+    @test !(default_solver(lu, typeof(A)) isa MockSolver)
+end
+
+@testset "a factorization that solves through solver_solve!" begin
+    D = [4.0 1 0; 2 3 1; 0 1 5]
+    F = MockLU(sparse(D))
+    B = [1.0 2; 3 4; 5 6]
+    for (G, M) in ((F, D), (F', D'), (transpose(F), transpose(D)))
+        b = [1, 0, 2]
+        @test @inferred(G \ b) ≈ M \ b
+        @test G \ (b * im) ≈ M \ (b * im)
+        X = zeros(6, 2)
+        @test ldiv!(view(X, 1:2:5, :), G, B) ≈ M \ B
+        @test B' / G ≈ B' / M
+        @test rdiv!(copy(B'), G) ≈ B' / M
+        x = G \ sparse(b)
+        @test x isa SparseVector{Float64,Int} && x ≈ M \ b
+        @test sparse(B') / G isa SparseMatrixCSC && sparse(B') / G ≈ B' / M
+    end
+    # a call that throws leaves its arguments as they were
+    X = ones(2)
+    @test_throws DimensionMismatch ldiv!(X, F, [1.0, 2.0])
+    @test X == ones(2)
+    @test_throws DimensionMismatch ldiv!(ones(3), F, ones(3, 1))
+    factors = copy(F.lu.factors)
+    @test_throws ArgumentError ldiv!(F, transpose(view(F.lu.factors, 1:1, :)))
+    @test F.lu.factors == factors
+    b = [1, 0, 2]
+    @test_throws InexactError ldiv!(F, b)
+    @test b == [1, 0, 2]
+    # columns that overlap or run backwards are solved in a copy
+    X = zeros(3, 2)
+    @test ldiv!(view(X, :, 2:-1:1), F, B) ≈ D \ B && X ≈ (D \ B)[:, [2, 1]]
+    @static if COMPREHENSIVE
+        Dc = D + [0 im 0; 0 0 0; 2im 0 0]
+        Fc = MockLU(sparse(Dc))
+        @test Fc' \ B ≈ Dc' \ B
+        @test transpose(Fc) \ B ≈ transpose(Dc) \ B
+    end
+end
+
+@testset "refactorizing" begin
+    D = [4.0 1 0; 2 3 1; 0 1 5]
+    F = MockLU(sparse(D))
+    b = [1.0, 2, 3]
+    for A in (sparse(2D), fixed(sparse(2D)), view(sparse(2D), :, 1:3), sparse(2D')')
+        @test lu!(F, A) === F
+        @test F \ b ≈ 2D \ b
+    end
+    @test_throws "cannot be refactorized by `cholesky!`" cholesky!(F, sparse(D + D'))
+    @test_throws "cannot be refactorized by `ldlt!`" ldlt!(F, Hermitian(fixed(sparse(D + D'))))
+end
+
+@testset "Symmetric and Hermitian matrices without a default solver" begin
+    D = big.([4.0 1 0; 1 3 1; 0 1 5])
+    b = [1.0, 2, 3]
+    for A in (Hermitian(sparse(D)), Symmetric(view(sparse(D), :, 1:3), :L), Hermitian(fixed(sparse(D))))
+        @test @inferred(A \ b) ≈ D \ b
+        @test A \ [b b] ≈ D \ [b b]
+        @test @inferred(det(A)) ≈ det(D)
+        @test logabsdet(A)[1] ≈ logabsdet(D)[1]
+    end
+    Dc = D + [0 2im 0; 2im 0 0; 0 0 0]
+    @test Symmetric(sparse(Dc)) \ b ≈ Dc \ b
+    @test det(Symmetric(sparse(Dc))) ≈ det(Dc)
+end
+
+@testset "GilbertPeierls" begin
+    A = sparse([2//1 0 1; 4 1 0; 0 0 5])
+    F = @inferred lu(A; alg=GilbertPeierls(), tol=1)
+    @test F isa SparseLU{Rational{Int},Int} && F.p == sparselu(A; tol=1).p
+    @test F.L * F.U == A[F.p, F.q]
+    singular = sparse([1 1; 1 1])
+    @test_throws SingularException lu(singular; alg=GilbertPeierls())
+    @test_throws ArgumentError lu(A; alg=GilbertPeierls(), check=false)
+    @test_throws ArgumentError cholesky(view(A, :, 1:3); alg=GilbertPeierls())
+end
+
+end # module

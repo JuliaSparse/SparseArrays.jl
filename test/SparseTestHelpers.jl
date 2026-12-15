@@ -10,7 +10,7 @@ export COMPREHENSIVE, STD_ELTYPES, itypes, core_itypes, eachvalue, pairwise,
     same_pattern, exact_equal, WrappedSparseVector, OpCount, mulcount, eqcount,
     opcount_sparse, CountedReads, hasunionlocal, quaternion_type, SimpleSMatrix,
     NonCSCSparse, LegacyCSC, ConcatArray, KeysVector, AllBut, MockTropical, Variable, Expression, Meters,
-    DualNumber,
+    DualNumber, MockSolver, MockFactorization, MockLU,
     OneSided, Tagged, CustomType, UndefElt, Positive,
     check_trisolve, check_scalar_broadcast, allocated_bytes,
     show_plain, show_contents,
@@ -300,6 +300,44 @@ struct Meters <: Number
 end
 Base.zero(::Type{Meters}) = Meters(0)
 Base.one(::Type{Meters}) = 1
+
+# A solver whose factorization is a record of the call: the function, the matrix that
+# SparseArrays handed to the solver and the keywords. It takes real matrices, in `Float64`.
+struct MockSolver <: SparseArrays.SparseSolver end
+struct MockFactorization{T,F,M<:AbstractMatrix{T},K} <: LinearAlgebra.Factorization{T}
+    f::F
+    A::M
+    kws::K
+end
+SparseArrays.solver_matrixtype(::Union{typeof(LinearAlgebra.lu),typeof(LinearAlgebra.qr)}, ::MockSolver,
+    ::Type{<:SparseMatrixCSC{<:Real,Ti}}) where {Ti} = SparseMatrixCSC{Float64,Ti}
+SparseArrays.solver_matrixtype(::Union{typeof(LinearAlgebra.cholesky),typeof(LinearAlgebra.ldlt)}, ::MockSolver,
+    ::Type{<:LinearAlgebra.Hermitian{<:Real,<:SparseMatrixCSC{<:Any,Ti}}}) where {Ti} =
+    LinearAlgebra.Hermitian{Float64,SparseMatrixCSC{Float64,Ti}}
+SparseArrays.solver_factorize(f, ::MockSolver, A; kws...) =
+    MockFactorization{Float64,typeof(f),typeof(A),typeof(values(kws))}(f, A, values(kws))
+
+# A factorization that solves through `SparseArrays.solver_solve!` with a dense `lu`, and
+# checks that it is handed the arrays that the interface promises.
+mutable struct MockLU{T,Ti,F} <: SparseArrays.SparseFactorization{T,Ti}
+    lu::F
+end
+MockLU(A::SparseMatrixCSC{T,Ti}) where {T,Ti} =
+    (F = LinearAlgebra.lu(Matrix(A)); MockLU{T,Ti,typeof(F)}(F))
+Base.size(F::MockLU) = size(F.lu)
+LinearAlgebra.aliasparts(F::MockLU) = (F.lu.factors,)
+function SparseArrays.solver_solve!(X::StridedVecOrMat{T}, F::MockLU{T}, B::StridedVecOrMat{T}, op) where {T}
+    size(X) == size(B) && (X === B || !Base.mightalias(X, B)) &&
+        all(Y -> (size(Y, 1) <= 1 || stride(Y, 1) == 1) &&
+            (size(Y, 2) <= 1 || stride(Y, 2) >= size(Y, 1)), (X, B)) || error("not the arrays promised")
+    X === B || copyto!(X, B)
+    return LinearAlgebra.ldiv!(op(F.lu), X)
+end
+function SparseArrays.solver_refactorize!(::typeof(LinearAlgebra.lu), F::MockLU{T},
+                                          A::SparseMatrixCSC) where {T}
+    F.lu = LinearAlgebra.lu(Matrix{T}(A))
+    return F
+end
 
 # A dual number of forward-mode automatic differentiation, the value `v` with its derivative
 # `d`: a `Real` that is not an `AbstractFloat` and whose `float` is itself, as

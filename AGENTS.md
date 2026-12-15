@@ -50,10 +50,10 @@ Procedures for particular tasks live in skills. Read the one that fits before yo
 
 SparseArrays neither calls nor wraps SuiteSparse; JuliaSparse/SuiteSparse.jl does. Its
 solvers give the sparse `lu`, `cholesky`, `ldlt` and `qr` of the eltypes they take through
-methods of the generic LinearAlgebra functions, and it hooks into internal functions here:
-it extends `_lu_eltype`, `_factorindtype`, and `_amd_order!` and `_colamd_order!`, the
-orderings of `sparselu`, and calls the helpers that the header of `solve.jl` lists. Change
-or remove one of those only with a paired PR there. SuiteSparse.jl uses SparseArrays, so
+the solver interface of `solvers.jl`, like any other package's, and it uses only public
+names of SparseArrays except two internal hooks: it extends `_amd_order!` and
+`_colamd_order!`, the orderings of `sparselu`. Change or remove those, or the interface,
+only with a paired PR there. SuiteSparse.jl uses SparseArrays, so
 SparseArrays cannot depend on it: `src/suitesparse.jl` loads it once SparseArrays is
 loaded, as Julia loads an extension. SuiteSparse.jl owns `UMFPACK`, `CHOLMOD`, `SPQR` and
 `LibSuiteSparse`, and its `__init__` assigns them to the globals SparseArrays declares for
@@ -77,7 +77,8 @@ vectors except products (`matmul.jl`), solves (`solve.jl`) and concatenation
 (`concatenation.jl`); `matmul.jl` also holds the division by a number or a `Diagonal`,
 which scales like a product; `solve.jl` holds `\`, `/`, `ldiv!` with triangles,
 `factorize` and the choice of eltype and solver for sparse `lu`, and reaches the solvers
-of SuiteSparse.jl only through the generic functions; `btfperm.jl` holds the block triangular form, and
+of SuiteSparse.jl only through the generic functions; `solvers.jl` holds the interface that
+solvers plug into and the methods of `cholesky`, `ldlt` and `qr`; `btfperm.jl` holds the block triangular form, and
 `sparselu.jl` the factorization and solves written in Julia: `sparselu`, the triangular
 solve and LU behind `\` with a sparse right-hand side, and `lu` of an eltype that no solver
 takes;
@@ -205,7 +206,8 @@ How an operation dispatches:
   `dot` in `sparsevector.jl`; `transpose`, `adjoint` and `permute` in `sparsematrix.jl`;
   `btfperm` and `sprank` in `btfperm.jl`; `sparselu`, `lu` of an eltype that no solver
   takes, and `\` with a sparse matrix and a sparse right-hand side in `sparselu.jl`, except
-  the routes to SuiteSparse above.
+  the routes to SuiteSparse above; the interface for solvers, with a mock solver, in
+  `solvers.jl`.
 - `test/trim/` is not a suite but an app the `trim` job builds with `juliac --trim=safe`.
   It cannot use `show`, which does not trim, or BLAS.
 
