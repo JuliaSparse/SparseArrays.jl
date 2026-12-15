@@ -6,10 +6,8 @@
 # that the solver asks for, so that a solver defines `solver_matrixtype` and
 # `solver_factorize` and no method of a LinearAlgebra function for a sparse matrix.
 #
-# SuiteSparse.jl still defines its own methods of these functions, which are more specific and
-# do not take `alg`. Where neither it nor a default solver takes a matrix, `lu` factorizes it
-# in Julia (see `solve.jl`), and `cholesky` and `qr` go to LinearAlgebra's generic methods, as
-# the methods of `_unsolved` do.
+# Where no default solver takes a matrix, `lu` factorizes it in Julia (see `solve.jl`), and
+# `cholesky` and `qr` go to LinearAlgebra's generic methods, as the methods of `_unsolved` do.
 #
 # Sections, in order:
 # - The interface

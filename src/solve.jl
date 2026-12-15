@@ -9,16 +9,10 @@
 # Sparse `lu` picks here the eltype a matrix is factorized in and the solver that factorizes
 # it, and the determinant of a Hermitian matrix the factorization that it is taken from.
 #
-# The interface that solvers plug into is in `solvers.jl`. SuiteSparse.jl does not use it yet:
-# it adds methods of the generic functions above for its solvers, and of four hooks:
-# - `_colamd_order!` and `_amd_order!`, in `sparselu.jl`: the fill-reducing orderings of
-#   `sparselu`. Without them a block keeps its natural order.
-# - `_lu_eltype` and `_factorindtype`, below, which the interface replaces. They stay only
-#   until SuiteSparse.jl uses it.
-# It also calls `_sparse_ldiv`, `_hermitian_ldiv`, `_factorization_ldiv`,
-# `_factorization_rdiv`, `_rdiv_factorization!`, `_symherm_det`, `_symherm_logdet`,
-# `_symherm_logabsdet`, `_checkconvertible` and `_unsafe_unfix`, and uses the dispatch
-# aliases that its sources import. Change or remove any of these only with a paired PR there.
+# The solvers, those of SuiteSparse.jl among them, plug into the interface in `solvers.jl`.
+# SuiteSparse.jl also extends two internal hooks, `_colamd_order!` and `_amd_order!` in
+# `sparselu.jl`, the fill-reducing orderings of `sparselu`; without them a block keeps its
+# natural order. Change or remove those only with a paired PR there.
 #
 # Names: `_trimatdiv!` solves with a sparse triangle into a dense destination, and is what
 # LinearAlgebra's `generic_trimatdiv!` calls; `_bystructure` picks the method of `\` and
@@ -27,8 +21,7 @@
 # `_sparse_*` helpers convert its factor and solution; `_factorization_ldiv` and
 # `_factorization_rdiv` are `\` and `/` of a factorization and a sparse right-hand side;
 # `_symherm_ldiv` is `\` for a `Symmetric` or `Hermitian` matrix, and `_hermitian_ldiv` its
-# method for one that the default solver of `cholesky` takes; `_lu_eltype` is the eltype a solver takes a sparse matrix in for `lu`, and
-# `_lu_fallback` is `lu` for a matrix that no solver takes; `_symherm_det`, `_symherm_logdet`
+# method for one that the default solver of `cholesky` takes; `_lu_fallback` is `lu` for a matrix that no solver takes; `_symherm_det`, `_symherm_logdet`
 # and `_symherm_logabsdet` are `det`, `logdet` and `logabsdet` of a `Symmetric` or `Hermitian`
 # matrix that the default solvers take, and `_symherm_bysolver` chooses them;
 # `_rdiv_factorization!` is `rdiv!` with a factorization of a solver, or its adjoint or transpose.
@@ -410,8 +403,8 @@ function _symherm_full(A::HermOrSym)
     T, Ti = eltype(S), indtype(S)
     return !_lu_solves(T, Ti) && _lu_solves(T, Int) ? convert(SparseMatrixCSC{T,Int}, S) : S
 end
-# A solver that would widen the index type of `A` leaves it to the LU, as SuiteSparse.jl's
-# own methods of `\` did, which keeps their results.
+# A matrix whose index type the default solver of `cholesky` would widen takes the LU, as it
+# always has.
 function _cholesky_solves(A::HermOrSym)
     (A isa RealHermSymComplexHerm && eltype(A) <: Union{AbstractFloat,Complex{<:AbstractFloat}}) || return false
     Ti = _solverindtype(A)
@@ -580,29 +573,18 @@ _factorindtype(F::_LUSparseFactors) = indtype(F.factors)
 
 # ---- Sparse `lu`: the solver by eltype ----
 
-# The eltype that SuiteSparse.jl takes a matrix of eltype `Tv` and index type `Ti` in, for its own
-# methods of `lu`, or `nothing`, and the matrix is factorized in Julia, in its own arithmetic.
-# `solver_matrixtype` replaces it, and it stays only until SuiteSparse.jl uses the interface.
-_lu_eltype(::Type, ::Type) = nothing
-
 # whether `\` and `factorize` factorize the square `A` by `sparselu`: its eltype is concrete
 # and it has no default solver. A matrix of an abstract eltype goes to `lu`, which narrows it to
 # the values stored.
 _julia_lu(A::AbstractSparseMatrixCSC) =
-    isconcretetype(eltype(A)) && _lu_eltype(eltype(A), indtype(A)) === nothing &&
-    default_solver(lu, SparseMatrixCSC{eltype(A),indtype(A)}) === nothing
+    isconcretetype(eltype(A)) && default_solver(lu, SparseMatrixCSC{eltype(A),indtype(A)}) === nothing
 _sparselu(A::AbstractSparseMatrixCSC) = _sparselu(A, nothing, :auto, true)
 
 lu(A::AbstractSparseMatrixCSC; alg::Union{Nothing,SparseSolver} = nothing, kws...) =
     _solverfactorize(lu, alg, A; kws...)
 # the factorization of a matrix that has no default solver, see `solvers.jl`
-function _unsolved(::typeof(lu), A::AbstractSparseMatrixCSC; kws...)
-    Ti = indtype(A)
-    V = _solvereltype(A)
-    T = _lu_eltype(V, Ti)
-    T === nothing || return lu(convert(SparseMatrixCSC{T,Ti}, A); kws...)
-    return _lu_fallback(A, LinearAlgebra.lutype(V); kws...)
-end
+_unsolved(::typeof(lu), A::AbstractSparseMatrixCSC; kws...) =
+    _lu_fallback(A, LinearAlgebra.lutype(_solvereltype(A)); kws...)
 
 # the eltype of a sparse matrix, or for an abstract one the type its stored values promote
 # to, as LinearAlgebra's `_valeltype` gives it for a dense matrix, in O(nnz)
