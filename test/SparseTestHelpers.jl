@@ -10,7 +10,7 @@ export COMPREHENSIVE, STD_ELTYPES, itypes, core_itypes, eachvalue, pairwise,
     same_pattern, exact_equal, WrappedSparseVector, OpCount, mulcount, eqcount,
     opcount_sparse, CountedReads, hasunionlocal, quaternion_type, SimpleSMatrix,
     NonCSCSparse, LegacyCSC, ConcatArray, KeysVector, AllBut, MockTropical, Variable, Expression, Meters,
-    DualNumber, MockSolver, MockFactorization, MockLU, MockSymmetricOrdering, MockColumnOrdering,
+    DualNumber, MockSolver, MockFactorization, MockLU, MockQR, MockSymmetricOrdering, MockColumnOrdering,
     OneSided, Tagged, CustomType, UndefElt, Positive,
     check_trisolve, check_scalar_broadcast, allocated_bytes,
     show_plain, show_contents,
@@ -337,6 +337,24 @@ function SparseArrays.solver_refactorize!(::typeof(LinearAlgebra.lu), F::MockLU{
                                           A::SparseMatrixCSC) where {T}
     F.lu = LinearAlgebra.lu(Matrix{T}(A))
     return F
+end
+
+# A factorization of any shape that solves through `SparseArrays.solver_solve!` with dense
+# `\`, least squares for a tall matrix, and checks that it is handed the arrays promised.
+# It converts to a wider eltype as a dense factorization does.
+struct MockQR{T,Ti} <: SparseArrays.SparseFactorization{T,Ti}
+    A::Matrix{T}
+end
+MockQR(A::SparseMatrixCSC{T,Ti}) where {T,Ti} = MockQR{T,Ti}(Matrix(A))
+LinearAlgebra.Factorization{S}(F::MockQR{<:Any,Ti}) where {S,Ti} = MockQR{S,Ti}(F.A)
+LinearAlgebra.Factorization{T}(F::MockQR{T}) where {T} = F
+Base.size(F::MockQR) = size(F.A)
+LinearAlgebra.aliasparts(F::MockQR) = (F.A,)
+function SparseArrays.solver_solve!(X::StridedVecOrMat{T}, F::MockQR{T}, B::StridedVecOrMat{T}, op) where {T}
+    m, n = size(op(F.A))
+    size(B, 1) == m && size(X, 1) == n && size(X, 2) == size(B, 2) &&
+        (m == n && X === B || !Base.mightalias(X, B)) || error("not the arrays promised")
+    return copyto!(X, op(F.A) \ B)
 end
 
 # Orderings that reverse the columns of a block, and check that they are handed the

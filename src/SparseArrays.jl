@@ -16,7 +16,7 @@ using LinearAlgebra: AdjOrTrans, AdjointFactorization, TransposeFactorization, m
     AbstractQ, AdjointQ, HessenbergQ, QRCompactWYQ, QRPackedQ, LQPackedQ,
     UpperOrLowerTriangular, UnitUpperOrUnitLowerTriangular, UpperOrUnitUpperTriangular,
     LowerOrUnitLowerTriangular, HermOrSym, BiTriSym, BandedMatrix, isbanded,
-    StridedMaybeAdjOrTransMat
+    StridedMaybeAdjOrTransMat, BlasFloat, BlasReal
 
 
 import Base: +, -, *, \, /, ==, zero
