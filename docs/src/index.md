@@ -732,6 +732,41 @@ definite, and a square matrix that is not triangular takes `lu`. Loading a packa
 change these results, nor that of `lu(A)`, so it adds no method to
 [`SparseArrays.default_solver`](@ref), nor to these functions for a sparse matrix.
 
+#### [Adding an ordering](@id man-sparse-orderings)
+
+!!! warning "Experimental"
+    The interface for orderings is new in Julia 1.15 and may still change.
+
+[`SparseArrays.sparselu`](@ref) orders the columns of each diagonal block to reduce the fill
+of its factors. A package provides an ordering with a type, a subtype of
+[`SparseArrays.SymmetricOrdering`](@ref) for an ordering of the pattern plus its transpose,
+for pivots on the diagonal, or of [`SparseArrays.ColumnOrdering`](@ref) for any row
+pivoting, and a method of [`SparseArrays.ordering_permute!`](@ref), which orders the pattern
+of a block. The ordering is passed as the keyword `ordering` of `sparselu`, or of `lu` with
+`alg = SparseArrays.GilbertPeierls()`. This ordering takes the columns with the fewest entries
+first:
+
+```jldoctest solver
+julia> struct FewestFirst <: SparseArrays.ColumnOrdering end
+
+julia> function SparseArrays.ordering_permute!(perm::Vector{Int}, ::FewestFirst,
+                                               colptr::Vector{Int}, rowval::Vector{Int})
+           sortperm!(perm, diff(colptr))
+           return missing
+       end
+
+julia> n = 20; A = sparse([1:n; fill(1, n - 1); 2:n], [1:n; 2:n; fill(1, n - 1)], 4.0);
+
+julia> nnz(lu(A; alg = SparseArrays.GilbertPeierls(), ordering = :natural).L)
+210
+
+julia> nnz(lu(A; alg = SparseArrays.GilbertPeierls(), ordering = FewestFirst()).L)
+39
+```
+
+The keyword's default `:auto` and the values `:amd` and `:colamd` take the orderings that
+[`SparseArrays.default_ordering`](@ref) gives, AMD and COLAMD once SuiteSparse.jl is loaded.
+
 ```@meta
 DocTestSetup = nothing
 ```
@@ -837,6 +872,11 @@ SparseArrays.SparseFactorization
 SparseArrays.solver_solve!
 SparseArrays.solver_refactorize!
 SparseArrays.GilbertPeierls
+SparseArrays.SparseOrdering
+SparseArrays.SymmetricOrdering
+SparseArrays.ColumnOrdering
+SparseArrays.ordering_permute!
+SparseArrays.default_ordering
 ```
 
 ### [Linear algebra](@id stdlib-sparse-linalg-api)

@@ -42,7 +42,8 @@ export AbstractSparseArray, AbstractSparseMatrix, AbstractSparseVector, Abstract
 
 public sparse!, spzeros!, sparselu, SparseLU, BTFPermutation,
     SparseSolver, GilbertPeierls, solver_matrixtype, solver_factorize, default_solver,
-    SparseFactorization, solver_solve!, solver_refactorize!
+    SparseFactorization, solver_solve!, solver_refactorize!,
+    SparseOrdering, SymmetricOrdering, ColumnOrdering, ordering_permute!, default_ordering
 
 # helper function needed in sparsematrix, sparsevector and higherorderfns
 # `iszero` and `!iszero` don't guarantee to return a boolean but we need one that does
