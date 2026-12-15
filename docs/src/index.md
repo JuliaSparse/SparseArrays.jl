@@ -338,6 +338,12 @@ them, call [SuiteSparse](https://github.com/DrTimothyAldenDavis/SuiteSparse) thr
 [SuiteSparse.jl](https://github.com/JuliaSparse/SuiteSparse.jl), whose documentation
 describes them.
 
+SparseArrays loads SuiteSparse.jl when it is itself loaded, so that the factorizations work
+without `using SuiteSparse`. An app compiled with `juliac` bundles the libraries of the
+packages in its manifest only: one that factorizes a sparse matrix, or solves with one that
+is not triangular for a dense right-hand side, adds SuiteSparse.jl to its project, or the
+first such call throws.
+
 The result of [`*`](@ref Base.:*(::SparseArrays.SparseMatrixCSCOrView, ::SparseArrays.SparseMatrixCSCOrView))
 follows the other factor:
 

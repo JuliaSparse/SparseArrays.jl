@@ -24,7 +24,8 @@ Changes on `main` that no release branch has yet.
   library. `SparseArrays.UMFPACK`, `CHOLMOD` and `SPQR` remain for compatibility but are no
   longer constants: a call such as `SparseArrays.CHOLMOD.Sparse(A)` in a function is not
   inferred, and `SuiteSparse.CHOLMOD.Sparse(A)` is. A custom system image has the solvers
-  only if it includes SuiteSparse.jl ([#1268]).
+  only if it includes SuiteSparse.jl, and an app compiled with `juliac` only if its project
+  lists SuiteSparse.jl ([#1268], [#1284]).
 * **Changed:** Every form of a sparse product follows one set of rules for zero
   coefficients and stored zeros, whatever wraps its operands ([#1150], [#1199], [#1209]).
 * **Changed:** `\`, `/`, `ldiv!` and `rdiv!` with a sparse factorization take any
@@ -1019,6 +1020,7 @@ Released with Julia v1.0.0 on 2018-08-08. SuiteSparse 4.4.5.
 [#1266]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1266
 [#1268]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1268
 [#1271]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1271
+[#1284]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1284
 [JuliaLang/julia#24980]: https://github.com/JuliaLang/julia/pull/24980
 [JuliaLang/julia#28242]: https://github.com/JuliaLang/julia/pull/28242
 [JuliaLang/julia#28469]: https://github.com/JuliaLang/julia/pull/28469

@@ -57,8 +57,9 @@ SparseArrays cannot depend on it: `src/suitesparse.jl` loads it once SparseArray
 loaded, as Julia loads an extension. SuiteSparse.jl owns `UMFPACK`, `CHOLMOD`, `SPQR` and
 `LibSuiteSparse`, and its `__init__` assigns them to the globals SparseArrays declares for
 compatibility; those are not constants, so new code uses
-`SuiteSparse.CHOLMOD`. No `__init__` runs while a system image or a `juliac` app is built,
-so one that needs the solvers loads SuiteSparse.jl itself. If it cannot be loaded,
+`SuiteSparse.CHOLMOD`. SparseArrays loads it also while a `juliac` app is compiled, which
+bundles the libraries of the packages in its manifest only, so an app that calls the solvers
+adds SuiteSparse.jl to its project. If it cannot be loaded,
 `lu` and `\` of a square matrix take `sparselu`, whose blocks keep their natural order.
 
 The tests here must pass whether or not SuiteSparse.jl is loaded. A test of a sparse `lu`,
