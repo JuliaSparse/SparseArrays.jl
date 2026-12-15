@@ -111,6 +111,7 @@ end
         @test F \ b ≈ 2D \ b
     end
     @test_throws "cannot be refactorized by `cholesky!`" cholesky!(F, sparse(D + D'))
+    @test_throws "cannot be refactorized by `ldlt!`" ldlt!(F, Hermitian(fixed(sparse(D + D'))))
 end
 
 @testset "Symmetric and Hermitian matrices without a default solver" begin

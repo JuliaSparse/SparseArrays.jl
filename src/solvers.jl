@@ -326,3 +326,15 @@ lu!(F::SparseFactorization, A::SparseMaybeWrappedOrView; kws...) = _solverrefact
 cholesky!(F::SparseFactorization, A::SparseMaybeWrappedOrView; kws...) =
     _solverrefactorize!(cholesky, F, A; kws...)
 ldlt!(F::SparseFactorization, A::SparseMaybeWrappedOrView; kws...) = _solverrefactorize!(ldlt, F, A; kws...)
+
+# A factorization that is not a `SparseFactorization` has its own methods of `cholesky!` and
+# `ldlt!`, for a `SparseMatrixCSC`. A fixed-pattern matrix reaches them as the plain matrix
+# that shares its buffers, which a refactorization only reads; the methods for a
+# `SparseFactorization` above take it otherwise.
+const _FixedOrHermSym = Union{FixedSparseCSC,HermOrSym{<:Any,<:FixedSparseCSC}}
+_unfixed(A::FixedSparseCSC) = _unsafe_unfix(A)
+_unfixed(A::HermOrSym) = _symherm_wrap(A, _unsafe_unfix(parent(A)))
+cholesky!(F::Factorization, A::_FixedOrHermSym; kws...) = cholesky!(F, _unfixed(A); kws...)
+ldlt!(F::Factorization, A::_FixedOrHermSym; kws...) = ldlt!(F, _unfixed(A); kws...)
+cholesky!(F::SparseFactorization, A::_FixedOrHermSym; kws...) = _solverrefactorize!(cholesky, F, A; kws...)
+ldlt!(F::SparseFactorization, A::_FixedOrHermSym; kws...) = _solverrefactorize!(ldlt, F, A; kws...)

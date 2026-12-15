@@ -389,13 +389,14 @@ function _hermitian_ldiv(A::HermOrSym{<:Any,<:SparseMatrixCSC}, B)
 end
 
 # `\` for a `Symmetric` or `Hermitian` sparse matrix: a Hermitian matrix of floating-point
-# numbers whose `cholesky` has a default solver takes `_hermitian_ldiv`, and any other is
-# solved as the full sparse matrix by its structure, with the LU where it is not triangular,
-# as `\` of a sparse matrix that is not Hermitian.
-# A vector and a matrix right-hand side have a method each, as in LinearAlgebra.
-\(A::HermOrSym{<:Any,<:SparseMatrixCSCOrSubArray}, B::AbstractVector) =
+# numbers whose `cholesky` has a default solver, which takes its index type, takes
+# `_hermitian_ldiv`, and any other is solved as the full sparse matrix by its structure, with
+# the LU where it is not triangular, as `\` of a sparse matrix that is not Hermitian.
+# The right-hand sides are the strided ones, with a method for vectors and one for matrices,
+# as in LinearAlgebra; any other, such as a range, keeps LinearAlgebra's method.
+\(A::HermOrSym{<:Any,<:SparseMatrixCSCOrSubArray}, B::StridedVector) =
     _symherm_ldiv(_symherm_csc(A, eltype(A)), B)
-\(A::HermOrSym{<:Any,<:SparseMatrixCSCOrSubArray}, B::AbstractMatrix) =
+\(A::HermOrSym{<:Any,<:SparseMatrixCSCOrSubArray}, B::Union{StridedMatrix,AdjOrTrans{<:Any,<:StridedVecOrMat}}) =
     _symherm_ldiv(_symherm_csc(A, eltype(A)), B)
 function _symherm_ldiv(A, B)
     _cholesky_solves(A) && return _hermitian_ldiv(A, B)
@@ -409,9 +410,18 @@ function _symherm_full(A::HermOrSym)
     T, Ti = eltype(S), indtype(S)
     return !_lu_solves(T, Ti) && _lu_solves(T, Int) ? convert(SparseMatrixCSC{T,Int}, S) : S
 end
-_cholesky_solves(A::HermOrSym) = A isa RealHermSymComplexHerm &&
-    eltype(A) <: Union{AbstractFloat,Complex{<:AbstractFloat}} &&
-    default_solver(cholesky, _solvertype(cholesky, A, eltype(A), _solverindtype(A))) !== nothing
+# A solver that would widen the index type of `A` leaves it to the LU, as SuiteSparse.jl's
+# own methods of `\` did, which keeps their results.
+function _cholesky_solves(A::HermOrSym)
+    (A isa RealHermSymComplexHerm && eltype(A) <: Union{AbstractFloat,Complex{<:AbstractFloat}}) || return false
+    Ti = _solverindtype(A)
+    MT = _solvertype(cholesky, A, eltype(A), Ti)
+    alg = default_solver(cholesky, MT)
+    alg === nothing && return false
+    return _keepsindtype(solver_matrixtype(cholesky, alg, MT), Ti)
+end
+_keepsindtype(::Type{<:HermOrSym{<:Any,<:AbstractSparseMatrixCSC{<:Any,Ti}}}, ::Type{Ti}) where {Ti} = true
+_keepsindtype(::Any, ::Type) = false
 
 # `A` as the same wrapper of a `SparseMatrixCSC{T}`, which shares the buffers of a
 # `SparseMatrixCSC` or a fixed pattern of one, and is a copy of any other parent
