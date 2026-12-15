@@ -91,14 +91,19 @@ default_solver(f, ::Type) = nothing
 # ---- From any form of sparse matrix to the one a solver takes ----
 
 # the type that `solver_matrixtype` and `default_solver` are asked about, for `A`
-_solvertype(f, A) = _solvertype(f, A, _solvereltype(A), _solverindtype(A))
+_solvertype(f, A) = _solvertype(f, A, eltype(A), _solverindtype(A))
+_solvertype(f::typeof(lu), A) = _solvertype(f, A, _solvereltype(A), _solverindtype(A))
 _solvertype(::Union{typeof(lu),typeof(qr)}, A, ::Type{Tv}, ::Type{Ti}) where {Tv,Ti} =
     SparseMatrixCSC{Tv,Ti}
-_solvertype(::Union{typeof(cholesky),typeof(ldlt)}, A, ::Type{Tv}, ::Type{Ti}) where {Tv,Ti} =
+# a complex `Symmetric` matrix has an `ldlt` of its own; its `cholesky` is that of the
+# `Hermitian` matrix it equals, if it is one
+_solvertype(::typeof(cholesky), A, ::Type{Tv}, ::Type{Ti}) where {Tv,Ti} = Hermitian{Tv,SparseMatrixCSC{Tv,Ti}}
+_solvertype(::typeof(ldlt), A, ::Type{Tv}, ::Type{Ti}) where {Tv,Ti} =
     A isa Symmetric && !(Tv <: Real) ? Symmetric{Tv,SparseMatrixCSC{Tv,Ti}} :
                                        Hermitian{Tv,SparseMatrixCSC{Tv,Ti}}
 
-# an abstract eltype is narrowed to the values stored, as LinearAlgebra's `lu` does
+# for `lu`, an abstract eltype is narrowed to the values stored, as LinearAlgebra's `lu`
+# does; the other factorizations go by the eltype, as LinearAlgebra's do
 _solvereltype(A::AbstractSparseMatrixCSC) = _storedeltype(A)
 _solvereltype(A) = isconcretetype(eltype(A)) ? eltype(A) : _storedeltype(SparseMatrixCSC(A))
 
@@ -112,7 +117,8 @@ _solvermatrix(::Type{MT}, A::AbstractSparseMatrixCSC) where {MT<:SparseMatrixCSC
 _solvermatrix(::Type{MT}, A) where {MT<:SparseMatrixCSC} = convert(MT, SparseMatrixCSC(A))
 _solvermatrix(::Type{<:Symmetric{<:Any,MT}}, A::Symmetric) where {MT} =
     Symmetric(_solvermatrix(MT, parent(A)), Symbol(A.uplo))
-_solvermatrix(::Type{<:Hermitian{<:Any,MT}}, A::HermOrSym) where {MT} =
+# a `Symmetric` matrix of another eltype is checked to be Hermitian, below
+_solvermatrix(::Type{<:Hermitian{<:Any,MT}}, A::RealHermSymComplexHerm) where {MT} =
     Hermitian(_solvermatrix(MT, parent(A)), Symbol(A.uplo))
 function _solvermatrix(::Type{<:Hermitian{<:Any,MT}}, A) where {MT}
     checksquare(A)
@@ -151,20 +157,42 @@ ldlt(A::SparseMaybeWrappedOrView; alg::Union{Nothing,SparseSolver} = nothing, kw
 qr(A::SparseMaybeWrappedOrView; alg::Union{Nothing,SparseSolver} = nothing, kws...) =
     _solverfactorize(qr, alg, A; kws...)
 
-# The factorization of a matrix that has no default solver. These are LinearAlgebra's methods
-# for any matrix, which hand a copy of it to the hooks `_cholesky` and `_qr`.
-function _unsolved(::typeof(cholesky), A; kws...)
-    F = LinearAlgebra._cholesky(LinearAlgebra.cholcopy(A); kws...)
-    return eltype(A) === Float16 && F isa Cholesky ? Cholesky{Float16}(F) : F
+# A positional pivoting strategy. The solvers choose their own pivoting, so `NoPivot` for
+# `cholesky` is the same as none, and another strategy is an error where a default solver takes
+# the matrix; otherwise LinearAlgebra's methods for any matrix take it, as `_unsolved` does.
+cholesky(A::SparseMaybeWrappedOrView, ::NoPivot; kws...) = cholesky(A; kws...)
+cholesky(A::SparseMaybeWrappedOrView{Float16}, ::NoPivot; kws...) = cholesky(A; kws...)
+cholesky(A::SparseMaybeWrappedOrView, p::RowMaximum; kws...) = _pivoted(cholesky, A, p; kws...)
+cholesky(A::SparseMaybeWrappedOrView{Float16}, p::RowMaximum; kws...) = _pivoted(cholesky, A, p; kws...)
+# LinearAlgebra's `lu` factorizes a copy of a `Symmetric` or `Hermitian` matrix
+lu(A::Union{AbstractSparseMatrixCSC,SparseMatrixCSCSubArray,AdjOrTrans{<:Any,<:SparseMatrixCSCOrSubArray}},
+   p::LinearAlgebra.PivotingStrategy; kws...) = _pivoted(lu, A, p; kws...)
+qr(A::SparseMaybeWrappedOrView, p::LinearAlgebra.PivotingStrategy; kws...) = _pivoted(qr, A, p; kws...)
+function _pivoted(f::F, A, p; kws...) where {F}
+    default_solver(f, _solvertype(f, A)) === nothing || _throwpivoting(f)
+    return _unsolved(f, A, p; kws...)
 end
-_unsolved(::typeof(qr), A; kws...) =
-    LinearAlgebra._qr(LinearAlgebra.copy_similar(A, LinearAlgebra._qreltype(A)); kws...)
+@noinline _throwpivoting(f) = error(lazy"Pivoting strategies are not supported by the sparse `$f`. Call `$f` without one, or with the solver's keywords.")
+
+# The factorization of a matrix that has no default solver. These are LinearAlgebra's methods
+# for any matrix, which hand a copy of it to the hooks `_cholesky`, `_lu` and `_qr`.
+function _unsolved(::typeof(cholesky), A, p::Vararg{Any,N}; kws...) where {N}
+    F = LinearAlgebra._cholesky(LinearAlgebra.cholcopy(A), p...; kws...)
+    eltype(A) === Float16 || return F
+    return F isa Cholesky ? Cholesky{Float16}(F) : F isa CholeskyPivoted ? CholeskyPivoted{Float16}(F) : F
+end
+_unsolved(::typeof(qr), A, p::Vararg{Any,N}; kws...) where {N} =
+    LinearAlgebra._qr(LinearAlgebra.copy_similar(A, LinearAlgebra._qreltype(A)), p...; kws...)
+_unsolved(::typeof(lu), A, p::LinearAlgebra.PivotingStrategy; kws...) =
+    LinearAlgebra._lu(LinearAlgebra._lucopy(A, LinearAlgebra.lutype(LinearAlgebra._valeltype(A))), p; kws...)
 function _unsolved(::typeof(ldlt), A::Union{SparseMatrixCSCSubArray,AdjOrTrans}; kws...)
     S = SparseMatrixCSC(A)
     return ldlt(S; kws...)
 end
 _unsolved(::typeof(ldlt), A; kws...) =
     throw(ArgumentError(lazy"no solver computes the `ldlt` factorization of a $(typeof(A)). SuiteSparse.jl has one for real and complex matrices of floating-point numbers."))
+_unsolved(::typeof(ldlt), A::Symmetric{<:Complex}; kws...) =
+    throw(ArgumentError(lazy"no solver computes the `ldlt` factorization of a $(typeof(A)), which is complex symmetric. Wrap the matrix in `Hermitian` if it is Hermitian, or use `lu`."))
 
 
 # ---- Solving with a factorization ----
@@ -226,7 +254,7 @@ function _solverldiv!(X::AbstractVecOrMat, F::SparseFactorizationOrWrapped, B::A
     require_one_based_indexing(X, B)
     n = checksquare(G)
     size(B, 1) == n ||
-        throw(DimensionMismatch(lazy"the factorization has $n rows, but the right-hand side has $(size(B, 1))"))
+        throw(DimensionMismatch(lazy"$(nameof(typeof(G))) is $n×$n, but the right-hand side has $(size(B, 1)) rows"))
     size(X) == size(B) ||
         throw(DimensionMismatch(lazy"the output has size $(size(X)), but the right-hand side has size $(size(B))"))
     # the solve writes X while it reads F and the keywords, such as a workspace, through every path

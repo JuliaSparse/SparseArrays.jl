@@ -385,8 +385,7 @@ function _hermitian_ldiv(A::HermOrSym{<:Any,<:SparseMatrixCSC}, B)
     T = typeof(one(eltype(A)) \ one(eltype(B)))
     F = cholesky(A; check = false)
     LinearAlgebra.issuccess(F) && return convert(AbstractArray{T}, \(F, B))
-    full = SparseMatrixCSC{eltype(A), indtype(A)}(A)
-    return convert(AbstractArray{T}, \(lu(full), B))
+    return convert(AbstractArray{T}, \(lu(_symherm_full(A)), B))
 end
 
 # `\` for a `Symmetric` or `Hermitian` sparse matrix: a Hermitian matrix of floating-point
@@ -400,8 +399,15 @@ end
     _symherm_ldiv(_symherm_csc(A, eltype(A)), B)
 function _symherm_ldiv(A, B)
     _cholesky_solves(A) && return _hermitian_ldiv(A, B)
-    S = SparseMatrixCSC(A)
+    S = _symherm_full(A)
     return _convert_solution(_ldiv_eltype(S, B), _sparse_ldiv(identity, S, B, Val(false)))
+end
+# the full matrix of `A`, with its indices widened to `Int` where the default solver of `lu`
+# takes those and not the index type of `A`
+function _symherm_full(A::HermOrSym)
+    S = SparseMatrixCSC(A)
+    T, Ti = eltype(S), indtype(S)
+    return !_lu_solves(T, Ti) && _lu_solves(T, Int) ? convert(SparseMatrixCSC{T,Int}, S) : S
 end
 _cholesky_solves(A::HermOrSym) = A isa RealHermSymComplexHerm &&
     eltype(A) <: Union{AbstractFloat,Complex{<:AbstractFloat}} &&
@@ -409,8 +415,8 @@ _cholesky_solves(A::HermOrSym) = A isa RealHermSymComplexHerm &&
 
 # `A` as the same wrapper of a `SparseMatrixCSC{T}`, which shares the buffers of a
 # `SparseMatrixCSC` or a fixed pattern of one, and is a copy of any other parent
-_symherm_csc(A::HermOrSym, ::Type{T}) where {T} =
-    _symherm_wrap(A, convert(SparseMatrixCSC{T,_solverindtype(A)}, _cscparent(parent(A))))
+_symherm_csc(A::HermOrSym, ::Type{T}, ::Type{Ti} = _solverindtype(A)) where {T,Ti} =
+    _symherm_wrap(A, convert(SparseMatrixCSC{T,Ti}, _cscparent(parent(A))))
 _cscparent(P::AbstractSparseMatrixCSC) = _unsafe_unfix(P)
 _cscparent(P) = SparseMatrixCSC(P)
 _symherm_wrap(A::Symmetric, P) = Symmetric(P, sym_uplo(A.uplo))
@@ -663,9 +669,10 @@ end
 
 # LinearAlgebra takes these of a `Symmetric` or `Hermitian` matrix from its Bunch-Kaufman
 # factorization, which reads every element of a sparse matrix. Where the floating-point type of
-# `A` has a default solver for `lu`, they take the factorization that `\` takes instead: the
-# Cholesky factorization when `A` is positive definite and `cholesky` has a default solver,
-# and otherwise the LU factorization of the full matrix. A complex symmetric matrix, which is
+# `A` has a default solver for `lu`, with the index type of `A` or with `Int`, they take the
+# factorization that `\` takes instead: the Cholesky factorization when `A` is positive
+# definite and `cholesky` has a default solver, and otherwise the LU factorization of the full
+# matrix. A complex symmetric matrix, which is
 # not Hermitian, takes the LU factorization. Any other matrix keeps LinearAlgebra's
 # factorization.
 for (f, g) in ((:det, :_symherm_det), (:logdet, :_symherm_logdet), (:logabsdet, :_symherm_logabsdet))
@@ -676,6 +683,8 @@ for (f, g) in ((:det, :_symherm_det), (:logdet, :_symherm_logdet), (:logabsdet, 
 end
 function _symherm_bysolver(g::G, f::F, A) where {G,F}
     _lu_solves(eltype(A), _solverindtype(A)) && return g(_symherm_csc(A, float(eltype(A))))
+    # an index type that the default solver does not take is widened to `Int`
+    _lu_solves(eltype(A), Int) && return g(_symherm_csc(A, float(eltype(A)), Int))
     # LinearAlgebra's methods, which take the real part for a Hermitian matrix
     return _symherm_real(A, f(LinearAlgebra._factorize(A; check = false)))
 end
@@ -689,10 +698,7 @@ function _symherm_detfactor(A::RealHermSymComplexHerm{<:Any,<:SparseMatrixCSC})
     return _symherm_lu(A)
 end
 _symherm_detfactor(A::Symmetric{<:Complex,<:SparseMatrixCSC}) = _symherm_lu(A)
-function _symherm_lu(A)
-    full = SparseMatrixCSC(A)
-    return lu(full; check = false)
-end
+_symherm_lu(A) = lu(_symherm_full(A); check = false)
 
 # The results have the types and the semantics of LinearAlgebra's, which takes `logabsdet`,
 # `logdet` and `det` of its factorization in the floating-point type of `A`, and the real part

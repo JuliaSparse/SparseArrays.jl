@@ -23,6 +23,10 @@ include("testhelpers.jl")
     end
     F = @inferred qr(view(A, 1:2, :); alg=MockSolver())
     @test F.f === qr && F.A isa S && F.A == D[1:2, :]
+    # `cholesky` takes a complex `Symmetric` matrix as the `Hermitian` one it equals
+    H = Hermitian{ComplexF64,SparseMatrixCSC{ComplexF64,Int}}
+    @test SparseArrays._solvermatrix(H, Symmetric(complex(A))) == D
+    @test_throws "is not symmetric or Hermitian" SparseArrays._solvermatrix(H, Symmetric(A * im))
     @static if COMPREHENSIVE
         # a triangle that is not referenced is not read
         N = sparse([4 1 0; 7 3 1; 0 7 5])
