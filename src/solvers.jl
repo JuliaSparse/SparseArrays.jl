@@ -248,11 +248,17 @@ _unsolvedlq(A; kws...) = LinearAlgebra.lq!(LinearAlgebra.copy_similar(A, LinearA
 """
     SparseArrays.SparseFactorization{T,Ti} <: LinearAlgebra.Factorization{T}
 
-Optional supertype of the factorization of a square sparse matrix, with element type `T` and
-index type `Ti`, that a solver returns. A subtype defines `size` and
-[`SparseArrays.solver_solve!`](@ref), and gets from it `ldiv!`, `rdiv!`, `\\` and `/` for the
+Optional supertype of the factorization of a sparse matrix, square or rectangular, with
+element type `T` and index type `Ti`, that a solver returns. A subtype defines `size` and
+[`SparseArrays.solver_solve!`](@ref), and gets from it `ldiv!`, `\\` and `/` for the
 factorization, its adjoint and its transpose, with a dense or a sparse right-hand side of any
-element type. One that can be refactorized defines [`SparseArrays.solver_refactorize!`](@ref).
+element type, and for a square matrix `ldiv!(F, B)` and `rdiv!(B, F)`, which solve in place.
+One that can be refactorized defines [`SparseArrays.solver_refactorize!`](@ref).
+
+`F \\ B` and `B / F`, for a dense `B` whose solution has a wider floating-point eltype `S`
+than `F`, such as a `B` of `Float64` and a factorization in `Float32`, first convert `F` with
+`LinearAlgebra.Factorization{S}(F)`, as for a dense factorization. A subtype in a narrower
+eltype than `Float64` or `ComplexF64` defines that conversion.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
@@ -263,10 +269,13 @@ abstract type SparseFactorization{T,Ti<:Integer} <: Factorization{T} end
     SparseArrays.solver_solve!(X, F::SparseArrays.SparseFactorization{T}, B, op; kws...) -> X
 
 Solve `op(A) * X = B` for the matrix `A` that `F` factorizes, where `op` is `identity`,
-`adjoint` or `transpose`. `X` and `B` are vectors or matrices of element type `T`, of the
-same size, with `size(F, 1)` rows, in the layout of LAPACK: their columns have unit stride,
-and each starts at least `size(F, 1)` elements after the one before. They are either the
-same array, to solve in place, or do not overlap. The keywords are those of the call of
+`adjoint` or `transpose`. For a rectangular `A`, `X` is the solution that the solver defines,
+such as the least-squares solution of an overdetermined system. `X` and `B` are vectors or
+matrices of element type `T` with as many columns as each other: `B` has `size(op(A), 1)`
+rows and `X` has `size(op(A), 2)`. Both are in the layout of LAPACK: their columns have unit
+stride, and each starts at least as many elements after the one before as the array has
+rows. For a square `A` they are either the same array, to solve in place, or do not overlap;
+for a rectangular one they do not overlap. The keywords are those of the call of
 `ldiv!`, such as a workspace. The output of `ldiv!` shares no memory with `F` or with them,
 as `LinearAlgebra.deepmightalias` tells, so `F` and a workspace define
 `LinearAlgebra.aliasparts` for the arrays they hold.
@@ -303,11 +312,12 @@ function _solverldiv!(X::AbstractVecOrMat, F::SparseFactorizationOrWrapped, B::A
     G, op = _solveop(F)
     T = eltype(G)
     require_one_based_indexing(X, B)
-    n = checksquare(G)
-    size(B, 1) == n ||
-        throw(DimensionMismatch(lazy"$(nameof(typeof(G))) is $n×$n, but the right-hand side has $(size(B, 1)) rows"))
-    size(X) == size(B) ||
-        throw(DimensionMismatch(lazy"the output has size $(size(X)), but the right-hand side has size $(size(B))"))
+    m, n = size(F)
+    size(B, 1) == m ||
+        throw(DimensionMismatch(lazy"$(nameof(typeof(G))) is $m×$n, but the right-hand side has $(size(B, 1)) rows"))
+    sizeX = B isa AbstractVector ? (n,) : (n, size(B, 2))
+    size(X) == sizeX ||
+        throw(DimensionMismatch(lazy"the output has size $(size(X)), but the solution has size $sizeX"))
     # the solve writes X while it reads F and the keywords, such as a workspace, through every path
     LinearAlgebra.checkaliasing(X, G)
     foreach(v -> LinearAlgebra.checkaliasing(X, v), values(kws))
@@ -317,26 +327,68 @@ function _solverldiv!(X::AbstractVecOrMat, F::SparseFactorizationOrWrapped, B::A
         solver_solve!(X, G, B, op; kws...)
     elseif T <: Real && eltype(X) <: Complex
         k = size(B, 2)
-        Y = Matrix{T}(undef, n, 2k)
-        for j in 1:k, i in 1:n
+        Y = Matrix{T}(undef, m, 2k)
+        for j in 1:k, i in 1:m
             Y[i, j] = real(B[i, j])
             Y[i, k + j] = imag(B[i, j])
         end
-        solver_solve!(Y, G, Y, op; kws...)
-        Z = complex.(view(Y, :, 1:k), view(Y, :, k+1:2k))
-        _checkconvertible(eltype(X), Z)
-        copyto!(X, Z)
+        # a square system is solved in place
+        Z = m == n ? Y : Matrix{T}(undef, n, 2k)
+        solver_solve!(Z, G, Y, op; kws...)
+        W = complex.(view(Z, :, 1:k), view(Z, :, k+1:2k))
+        _checkconvertible(eltype(X), W)
+        copyto!(X, W)
     else
         # B is converted, and the solution checked to convert, before X is written
         Y = copyto!(Array{T}(undef, size(B)), B)
-        solver_solve!(Y, G, Y, op; kws...)
-        _checkconvertible(eltype(X), Y)
-        copyto!(X, Y)
+        Z = m == n ? Y : Array{T}(undef, sizeX)
+        solver_solve!(Z, G, Y, op; kws...)
+        _checkconvertible(eltype(X), Z)
+        copyto!(X, Z)
     end
     return X
 end
 
-ldiv!(F::SparseFactorizationOrWrapped, B::AbstractVecOrMat; kws...) = _solverldiv!(B, F, B; kws...)
+# The factorization with which `\` and `/` solve for a solution of eltype `S`: converted to a
+# wider floating-point eltype than its own, as dense `\` converts it, rather than rounding the
+# right-hand side to its eltype. A real factorization stays real for a complex solution.
+function _promotedfactor(F, ::Type{S}) where {S}
+    T = eltype(F)
+    R = T <: Real && S <: Complex ? real(S) : S
+    return R === T || !(R <: BlasFloat) ? F : Factorization{R}(F)
+end
+
+# `F \ B` and `B / F` for a dense `B`, of any shape. For a square `F` these give what
+# LinearAlgebra's `ldiv!` and `rdiv!` of a copy of `B` give.
+function _solverdiv(F::SparseFactorizationOrWrapped, B::AbstractVecOrMat)
+    require_one_based_indexing(B)
+    S = promote_op(\, eltype(F), eltype(B))
+    G = _promotedfactor(F, S)
+    X = similar(B, S, B isa AbstractVector ? (size(G, 2),) : (size(G, 2), size(B, 2)))
+    return ldiv!(X, G, B)
+end
+function _solverrdiv(B::AbstractMatrix, F::SparseFactorizationOrWrapped)
+    require_one_based_indexing(B)
+    S = promote_op(/, eltype(B), eltype(F))
+    G = _promotedfactor(F, S)
+    m, n = size(G)
+    size(B, 2) == n ||
+        throw(DimensionMismatch(lazy"the right-hand side has $(size(B, 2)) columns, but the factorization is $m×$n"))
+    X = similar(B, S, (size(B, 1), m))
+    # X * G == B is G' * X' == B', or with transposes where that unwraps `G`, as `rdiv!` solves it
+    if G isa AdjointFactorization
+        ldiv!(adjoint(X), parent(G), _columns(adjoint(B)))
+    else
+        ldiv!(transpose(X), transpose(G), _columns(transpose(B)))
+    end
+    return X
+end
+# the adjoint or transpose of a row vector unwraps to a vector, which is one column here
+_columns(B::AbstractVector) = reshape(B, :, 1)
+_columns(B::AbstractMatrix) = B
+
+ldiv!(F::SparseFactorizationOrWrapped, B::AbstractVecOrMat; kws...) =
+    (checksquare(F); _solverldiv!(B, F, B; kws...))
 # for a vector and for a matrix, as specific as LinearAlgebra's methods for any factorization
 ldiv!(X::AbstractVector, F::SparseFactorizationOrWrapped, B::AbstractVector; kws...) =
     _solverldiv!(X, F, B; kws...)
@@ -345,8 +397,26 @@ ldiv!(X::AbstractMatrix, F::SparseFactorizationOrWrapped, B::AbstractMatrix; kws
 ldiv!(X::AbstractVecOrMat, F::SparseFactorizationOrWrapped, B::AbstractVecOrMat; kws...) =
     _solverldiv!(X, F, B; kws...)
 rdiv!(B::AbstractMatrix, F::SparseFactorizationOrWrapped) = _rdiv_factorization!(B, F)
-\(F::SparseFactorizationOrWrapped, B::SparseSolveRHS) = _factorization_ldiv(F, B)
-/(B::SparseRDivLHS, F::SparseFactorizationOrWrapped) = _factorization_rdiv(B, F)
+# `\` and `/` for each form of factorization, as specific as LinearAlgebra's methods for it,
+# for a complex right-hand side of a real factorization among them
+for W in (:(SparseFactorization{T}), :(AdjointFactorization{T,<:SparseFactorization}),
+          :(TransposeFactorization{T,<:SparseFactorization}))
+    @eval begin
+        \(F::$W, B::AbstractVecOrMat) where {T} = _solverdiv(F, B)
+        \(F::$W, B::VecOrMat{Complex{T}}) where {T<:BlasReal} = _solverdiv(F, B)
+        \(F::$W, B::SparseSolveRHS) where {T} = _factorization_ldiv(F, B)
+        /(B::AbstractMatrix, F::$W) where {T} = _solverrdiv(B, F)
+        /(B::Union{Matrix{Complex{T}},AdjOrTrans{Complex{T},Vector{Complex{T}}}}, F::$W) where {T<:BlasReal} =
+            _solverrdiv(B, F)
+        /(B::SparseRDivLHS, F::$W) where {T} = _factorization_rdiv(B, F)
+    end
+end
+/(B::Matrix{Complex{T}}, F::AdjointFactorization{T,<:SparseFactorization}) where {T<:BlasReal} =
+    _solverrdiv(B, F)
+/(B::Adjoint{Complex{T},Vector{Complex{T}}}, F::AdjointFactorization{T,<:SparseFactorization}) where {T<:BlasReal} =
+    _solverrdiv(B, F)
+/(B::Transpose{Complex{T},Vector{Complex{T}}}, F::TransposeFactorization{T,<:SparseFactorization}) where {T<:BlasReal} =
+    _solverrdiv(B, F)
 
 
 # ---- Refactorizing ----

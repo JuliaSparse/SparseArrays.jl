@@ -110,6 +110,29 @@ end
     end
 end
 
+@testset "a rectangular factorization that solves through solver_solve!" begin
+    D = [1.0 2 0; 0 3 1; 4 0 5; 1 1 1]
+    F = MockQR(sparse(D))
+    for (G, M) in ((F, D), (F', D'), (transpose(F), transpose(D)))
+        b = collect(1.0:size(M, 1))
+        @test @inferred(G \ b) ≈ M \ b
+        @test G \ (b * 1.0im) ≈ M \ (b * 1.0im)
+        @test ldiv!(zeros(size(M, 2), 2), G, [b 2b]) ≈ M \ [b 2b]
+        x = G \ sparse(b)
+        @test x isa SparseVector{Float64,Int} && x ≈ M \ b
+        R = reshape(1.0:2size(M, 2), 2, :)
+        @test R / G ≈ R / M
+        @test sparse(R) / G isa SparseMatrixCSC && sparse(R) / G ≈ R / M
+        @test_throws DimensionMismatch ldiv!(G, zeros(size(M, 1)))
+        @test_throws DimensionMismatch G \ zeros(size(M, 2))
+    end
+    @test_throws "the solution has size (3,)" ldiv!(zeros(4), F, ones(4))
+    # a factorization in `Float32` solves for a `Float64` right-hand side in `Float64`
+    F32 = MockQR(sparse(Float32.(D)))
+    b = [1.0, 2, 3, 4]
+    @test F32 \ b == MockQR{Float64,Int}(Float32.(D)) \ b
+end
+
 @testset "refactorizing" begin
     D = [4.0 1 0; 2 3 1; 0 1 5]
     F = MockLU(sparse(D))
