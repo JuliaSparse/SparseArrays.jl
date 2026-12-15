@@ -50,10 +50,9 @@ Procedures for particular tasks live in skills. Read the one that fits before yo
 
 SparseArrays neither calls nor wraps SuiteSparse; JuliaSparse/SuiteSparse.jl does. Its
 solvers give the sparse `lu`, `cholesky`, `ldlt` and `qr` of the eltypes they take through
-the solver interface of `solvers.jl`, like any other package's, and it uses only public
-names of SparseArrays except two internal hooks: it extends `_amd_order!` and
-`_colamd_order!`, the orderings of `sparselu`. Change or remove those, or the interface,
-only with a paired PR there. SuiteSparse.jl uses SparseArrays, so
+the solver interface of `solvers.jl`, like any other package's, and the AMD and COLAMD
+orderings of `sparselu` through the ordering interface of `sparselu.jl`; it uses only public
+names of SparseArrays. Change either interface only with a paired PR there. SuiteSparse.jl uses SparseArrays, so
 SparseArrays cannot depend on it: `src/suitesparse.jl` loads it once SparseArrays is
 loaded, as Julia loads an extension. SuiteSparse.jl owns `UMFPACK`, `CHOLMOD`, `SPQR` and
 `LibSuiteSparse`, and its `__init__` assigns them to the globals SparseArrays declares for

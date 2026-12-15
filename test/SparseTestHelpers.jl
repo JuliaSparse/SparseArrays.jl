@@ -10,7 +10,7 @@ export COMPREHENSIVE, STD_ELTYPES, itypes, core_itypes, eachvalue, pairwise,
     same_pattern, exact_equal, WrappedSparseVector, OpCount, mulcount, eqcount,
     opcount_sparse, CountedReads, hasunionlocal, quaternion_type, SimpleSMatrix,
     NonCSCSparse, LegacyCSC, ConcatArray, KeysVector, AllBut, MockTropical, Variable, Expression, Meters,
-    DualNumber, MockSolver, MockFactorization, MockLU,
+    DualNumber, MockSolver, MockFactorization, MockLU, MockSymmetricOrdering, MockColumnOrdering,
     OneSided, Tagged, CustomType, UndefElt, Positive,
     check_trisolve, check_scalar_broadcast, allocated_bytes,
     show_plain, show_contents,
@@ -338,6 +338,30 @@ function SparseArrays.solver_refactorize!(::typeof(LinearAlgebra.lu), F::MockLU{
     F.lu = LinearAlgebra.lu(Matrix{T}(A))
     return F
 end
+
+# Orderings that reverse the columns of a block, and check that they are handed the
+# one-based pattern that the interface promises. The symmetric one returns `result`, and
+# writes a permutation only if `valid`.
+struct MockSymmetricOrdering{R} <: SparseArrays.SymmetricOrdering
+    result::R
+    valid::Bool
+end
+struct MockColumnOrdering <: SparseArrays.ColumnOrdering end
+function mockorder!(perm::Vector{Int}, colptr::Vector{Int}, rowval::Vector{Int})
+    n = length(perm)
+    length(colptr) == n + 1 && colptr[1] == 1 && issorted(colptr) &&
+        all(i -> 1 <= i <= n, view(rowval, 1:(colptr[n + 1] - 1))) || error("not the pattern promised")
+    perm .= n:-1:1
+    return perm
+end
+function SparseArrays.ordering_permute!(perm::Vector{Int}, ord::MockSymmetricOrdering,
+                                        colptr::Vector{Int}, rowval::Vector{Int})
+    mockorder!(perm, colptr, rowval)
+    ord.valid || (perm[1] = perm[2])
+    return ord.result
+end
+SparseArrays.ordering_permute!(perm::Vector{Int}, ::MockColumnOrdering, colptr::Vector{Int}, rowval::Vector{Int}) =
+    (mockorder!(perm, colptr, rowval); missing)
 
 # A dual number of forward-mode automatic differentiation, the value `v` with its derivative
 # `d`: a `Real` that is not an `AbstractFloat` and whose `float` is itself, as

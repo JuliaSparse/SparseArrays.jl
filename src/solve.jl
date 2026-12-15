@@ -9,10 +9,9 @@
 # Sparse `lu` picks here the eltype a matrix is factorized in and the solver that factorizes
 # it, and the determinant of a Hermitian matrix the factorization that it is taken from.
 #
-# The solvers, those of SuiteSparse.jl among them, plug into the interface in `solvers.jl`.
-# SuiteSparse.jl also extends two internal hooks, `_colamd_order!` and `_amd_order!` in
-# `sparselu.jl`, the fill-reducing orderings of `sparselu`; without them a block keeps its
-# natural order. Change or remove those only with a paired PR there.
+# The solvers, those of SuiteSparse.jl among them, plug into the interface in `solvers.jl`,
+# and the fill-reducing orderings of `sparselu`, SuiteSparse.jl's AMD and COLAMD among them,
+# into the one in `sparselu.jl`. Change either only with a paired PR there.
 #
 # Names: `_trimatdiv!` solves with a sparse triangle into a dense destination, and is what
 # LinearAlgebra's `generic_trimatdiv!` calls; `_bystructure` picks the method of `\` and

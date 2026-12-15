@@ -85,6 +85,20 @@ end
     @test_throws ArgumentError sparselu(A; ordering = B -> [1, 1])
 end
 
+@testset "sparselu: orderings through the interface" begin
+    n = 40
+    A = sparse([1:n; fill(1, n - 1); 2:n], [1:n; 2:n; fill(1, n - 1)], [fill(4.0, n); fill(1.0, 2n - 2)])
+    b = collect(1.0:n)
+    for ord in (MockSymmetricOrdering(3n, true), MockSymmetricOrdering(missing, true), MockColumnOrdering())
+        F = lu(A; alg = SparseArrays.GilbertPeierls(), ordering = ord)
+        @test F.q == n:-1:1 && nnz(F.L) == 2n - 1 && F \ b ≈ Matrix(A) \ b
+    end
+    # a failed ordering keeps the natural order
+    @test sparselu(A; ordering = MockSymmetricOrdering(nothing, true)).q == 1:n
+    @test_throws "must write a permutation" sparselu(A; ordering = MockSymmetricOrdering(3n, false))
+    @test_throws "must return an integer" sparselu(A; ordering = MockSymmetricOrdering(1.5, true))
+end
+
 @testset "sparse solves cost their reach" begin
     # a unit lower bidiagonal matrix and a right-hand side near the end: two columns apply
     for n in (20, 200)

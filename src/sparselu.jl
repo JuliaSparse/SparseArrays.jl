@@ -743,19 +743,83 @@ _diagtesttol(tolamd::Float64, tolother::Float64) = tolother
 _threshold(tol::Float64, amax::Real) = tol * amax
 _threshold(tol::Float64, amax) = amax
 
-# The fill-reducing orderings of a block of `n` columns, from its zero-based pattern `ptr`,
-# `ind`: COLAMD, and AMD, which orders the pattern plus its transpose. They are SuiteSparse's,
-# and SuiteSparse.jl adds the methods that call them, for an `Int` and three `Vector{Int}`,
-# which is what `_orderblocks!` passes. These fallbacks report a failure, after which a block
-# keeps its natural order.
-# `perm` has length `n`, and `ptr` length `n + 1` and starts at 0. The rows of column `j` are
-# `ind[ptr[j]+1:ptr[j+1]]`, zero-based, without duplicates and in any order. A method writes
-# the zero-based column order to `perm`; it may overwrite `ptr` and `ind` and resize `ind`,
-# which are not read again, and what it leaves in `perm` when it fails is ignored.
-# `_colamd_order!` returns whether it succeeded. `_amd_order!` returns the number of entries
-# it predicts below the diagonal of L, or `nothing` if it failed.
-_colamd_order!(perm::AbstractVector, n::Integer, ptr::AbstractVector, ind::AbstractVector) = false
-_amd_order!(perm::AbstractVector, n::Integer, ptr::AbstractVector, ind::AbstractVector) = nothing
+# The interface for orderings, through which SuiteSparse.jl gives AMD and COLAMD
+
+"""
+    SparseArrays.SparseOrdering
+
+Supertype of the fill-reducing orderings of the diagonal blocks of
+[`SparseArrays.sparselu`](@ref), passed as its keyword `ordering`, or as that of
+`lu(A; alg = SparseArrays.GilbertPeierls())`. An ordering subtypes
+[`SparseArrays.SymmetricOrdering`](@ref) or [`SparseArrays.ColumnOrdering`](@ref), and defines
+[`SparseArrays.ordering_permute!`](@ref); its fields can hold options.
+
+!!! warning "Experimental"
+    The interface for orderings is new in Julia 1.15 and may still change.
+
+See [Adding an ordering](@ref man-sparse-orderings).
+"""
+abstract type SparseOrdering end
+
+"""
+    SparseArrays.SymmetricOrdering <: SparseArrays.SparseOrdering
+
+Supertype of the orderings of the pattern of a block plus its transpose, such as AMD, for
+pivots that stay on the diagonal. `sparselu` gives a block it orders the pivot tolerance
+0.001 by default, and `ordering = :amd` takes the default one.
+
+!!! warning "Experimental"
+    The interface for orderings is new in Julia 1.15 and may still change.
+"""
+abstract type SymmetricOrdering <: SparseOrdering end
+
+"""
+    SparseArrays.ColumnOrdering <: SparseArrays.SparseOrdering
+
+Supertype of the orderings of the columns of a block for any row pivoting, such as COLAMD.
+`sparselu` gives a block it orders the pivot tolerance 0.1 by default, and
+`ordering = :colamd` takes the default one.
+
+!!! warning "Experimental"
+    The interface for orderings is new in Julia 1.15 and may still change.
+"""
+abstract type ColumnOrdering <: SparseOrdering end
+
+"""
+    SparseArrays.ordering_permute!(perm::Vector{Int}, ord::SparseArrays.SparseOrdering,
+                                   colptr::Vector{Int}, rowval::Vector{Int})
+
+Write to `perm` the order in which `ord` takes the columns of a square block of `n =
+length(perm)` columns: column `perm[k]` comes `k`-th, and its row with it. `colptr`, of length
+`n + 1`, and `rowval` hold the pattern of the block as a `SparseMatrixCSC` does, with the rows
+of each column in any order and without duplicates. A method may overwrite and resize
+`colptr` and `rowval`, which are not read again.
+
+Return `nothing` if the ordering failed, and the block keeps its natural order. Otherwise
+return, for a [`SparseArrays.SymmetricOrdering`](@ref), the number of entries that it predicts
+below the diagonal of the Cholesky factor of the ordered pattern plus its transpose, or
+`missing` if it predicts none. For `ordering = :auto`, a block whose factors outgrow that
+prediction is ordered again with the default column ordering. A column ordering returns
+`missing`.
+
+!!! warning "Experimental"
+    The interface for orderings is new in Julia 1.15 and may still change.
+"""
+ordering_permute!(perm::Vector{Int}, ::SparseOrdering, colptr::Vector{Int}, rowval::Vector{Int}) = nothing
+
+"""
+    SparseArrays.default_ordering(::Type{SparseArrays.SymmetricOrdering})
+    SparseArrays.default_ordering(::Type{SparseArrays.ColumnOrdering})
+
+The ordering of each kind that `sparselu` takes for `ordering = :auto`, and for `:amd` and
+`:colamd`, or `nothing` if there is none, and the blocks keep their natural order. SuiteSparse.jl
+gives AMD and COLAMD. Only SparseArrays and SuiteSparse.jl add methods to this function, so
+that loading another package does not change the result of `sparselu(A)`.
+
+!!! warning "Experimental"
+    The interface for orderings is new in Julia 1.15 and may still change.
+"""
+default_ordering(::Type{<:SparseOrdering}) = nothing
 
 # Reorder the columns of every large diagonal block of A[p, q], whose blocks are
 # bp[b]:bp[b+1]-1, to reduce the fill of its factorization: with COLAMD, which orders
@@ -766,7 +830,8 @@ _amd_order!(perm::AbstractVector, n::Integer, ptr::AbstractVector, ind::Abstract
 # which keeps the matched diagonal.
 # A block whose ordering fails keeps its natural order. Only `blocks` are reordered. A
 # function `ordering` is called on each block of more than one column, as a sparse matrix,
-# and returns the order of its columns.
+# and returns the order of its columns. `:amd` and `:colamd` are the default symmetric and
+# column orderings, and an ordering object is applied as they are.
 #
 # AMD predicts the fill of a factorization whose pivots stay on the diagonal. For a block
 # that `:auto` gives to AMD, `limit` receives the number of entries of its factors past
@@ -776,6 +841,7 @@ function _orderblocks!(limit::Vector{Int}, p::Vector{Int}, q::Vector{Int}, rowpo
                        ordering::O, tolamd::Float64, tolother::Float64,
                        blocks::AbstractUnitRange{Int} = 1:(length(bp) - 1)) where {O}
     testtol = _diagtesttol(tolamd, tolother)
+    sym, col = _blockorderings(ordering)
     predicted = 0
     rv = rowvals(A)
     nz = nonzeros(A)
@@ -790,48 +856,53 @@ function _orderblocks!(limit::Vector{Int}, p::Vector{Int}, q::Vector{Int}, rowpo
         nblk = hi - lo + 1
         limit[b] = 0
         btol[b] = tolother
-        if !(ordering isa Symbol)
+        if ordering isa Function
             nblk > 1 || continue
             _userorder!(perm, ordering, A, p, q, lo, hi)
             _permuteblock!(p, q, rowpos, perm, ptr, lo, hi)
             continue
         end
         nblk >= _ORDERING_MIN_BLOCK || continue
-        # the pattern of the block, zero-based, and its columns with a strong diagonal
+        # the pattern of the block, and its columns with a strong diagonal
         resize!(ptr, nblk + 1)
         empty!(ind)
         sizehint!(ind, sum(c -> length(nzrange(A, q[c])), lo:hi))
         strong = 0
         for c in lo:hi
-            ptr[c - lo + 1] = length(ind)
+            ptr[c - lo + 1] = length(ind) + 1
             r = nzrange(A, q[c])
             isempty(r) && continue
             amax = adiag = abs(zero(eltype(nz)))
             for k in r
                 t = rowpos[rv[k]]
                 t >= lo || continue
-                push!(ind, t - lo)
+                push!(ind, t - lo + 1)
                 a = abs(nz[k])
                 a > amax && (amax = a)
                 t == c && (adiag = a)
             end
             strong += _acceptable(adiag, amax, testtol)
         end
-        ptr[nblk + 1] = length(ind)
-        useamd = ordering === :amd || (ordering === :auto &&
+        ptr[nblk + 1] = length(ind) + 1
+        usesym = ordering === :amd || ordering isa SymmetricOrdering || (ordering === :auto &&
             (strong >= _ORDERING_DIAGONAL * nblk ||
              _patternsymmetry(ptr, ind, nblk, tptr, tind, perm) >= _ORDERING_SYMMETRY))
-        if !useamd
-            _colamd_order!(resize!(perm, nblk), nblk, ptr, ind) || continue
+        if !usesym
+            col === nothing && continue
+            _blockorder!(perm, col, ptr, ind, nblk, tptr) === nothing && continue
         else
-            below = _amd_order!(resize!(perm, nblk), nblk, ptr, ind)
+            sym === nothing && continue
+            below = _blockorder!(perm, sym, ptr, ind, nblk, tptr)
             below === nothing && continue
             btol[b] = tolamd
-            # L and U each hold the predicted entries below the diagonal, and a diagonal
-            lnz = below + nblk
-            predicted += Int(min(lnz, typemax(Int) / 4))
-            if ordering === :auto
-                limit[b] = ceil(Int, min(_AMD_FILL_LIMIT * 2lnz, typemax(Int) / 2))
+            if below !== missing
+                # L and U each hold the predicted entries below the diagonal, and a diagonal,
+                # counted in floating point so that a large prediction cannot overflow
+                lnz = Float64(below) + nblk
+                predicted += Int(min(lnz, typemax(Int) / 4))
+                if ordering === :auto
+                    limit[b] = ceil(Int, min(_AMD_FILL_LIMIT * 2lnz, typemax(Int) / 2))
+                end
             end
         end
         _permuteblock!(p, q, rowpos, perm, ptr, lo, hi)
@@ -840,38 +911,70 @@ function _orderblocks!(limit::Vector{Int}, p::Vector{Int}, q::Vector{Int}, rowpo
     return predicted
 end
 
+# the symmetric and column orderings that `ordering` takes, `nothing` for none
+_blockorderings(::Symbol) = (default_ordering(SymmetricOrdering), default_ordering(ColumnOrdering))
+_blockorderings(ord::SymmetricOrdering) = (ord, nothing)
+_blockorderings(ord::ColumnOrdering) = (nothing, ord)
+_blockorderings(::Any) = (nothing, nothing)
+
+# Order a block of `nblk` columns with `ord`, from its pattern `ptr`, `ind`, into `perm`, and
+# return what `ordering_permute!` does. `mark` is work space.
+function _blockorder!(perm::Vector{Int}, ord::SparseOrdering, ptr::Vector{Int}, ind::Vector{Int},
+                      nblk::Int, mark::Vector{Int})
+    result = ordering_permute!(resize!(perm, nblk), ord, ptr, ind)
+    result === nothing && return nothing
+    result isa Union{Integer,Missing} ||
+        throw(ArgumentError(lazy"`ordering_permute!` with a $(nameof(typeof(ord))) must return an integer, `missing` or `nothing`"))
+    _isperm!(mark, perm, nblk) ||
+        throw(ArgumentError(lazy"`ordering_permute!` with a $(nameof(typeof(ord))) must write a permutation of 1:$nblk for a block of $nblk columns"))
+    return result
+end
+
+# whether `perm` is a permutation of 1:n; `mark` is work space
+function _isperm!(mark::Vector{Int}, perm::Vector{Int}, n::Int)
+    length(perm) == n || return false
+    fill!(resize!(mark, n), 0)
+    @inbounds for k in 1:n
+        i = perm[k]
+        1 <= i <= n && mark[i] == 0 || return false
+        mark[i] = 1
+    end
+    return true
+end
+
 # The fraction of the entries off the diagonal of a block whose transpose is also an entry,
-# from its zero-based pattern `ptr`, `ind`, in O(nnz). `tptr`, `tind` and `mark` are work space.
+# from its pattern `ptr`, `ind`, in O(nnz). `tptr`, `tind` and `mark` are work space.
 function _patternsymmetry(ptr::Vector{Int}, ind::Vector{Int}, n::Int, tptr::Vector{Int},
                           tind::Vector{Int}, mark::Vector{Int})
-    nz = ptr[n + 1]
-    # the pattern by rows: tind[tptr[i]+1:tptr[i+1]] holds the columns of row i, zero-based
+    nz = ptr[n + 1] - 1
+    # the pattern by rows: tptr[i] is the start of row i in `tind`, which holds its columns
     fill!(resize!(tptr, n + 1), 0)
     @inbounds for k in 1:nz
-        tptr[ind[k] + 2] += 1
+        tptr[ind[k] + 1] += 1
     end
+    tptr[1] = 1
     @inbounds for i in 1:n
         tptr[i + 1] += tptr[i]
     end
     resize!(tind, nz)
-    @inbounds for j in 0:(n - 1), k in (ptr[j + 1] + 1):ptr[j + 2]
+    @inbounds for j in 1:n, k in ptr[j]:(ptr[j + 1] - 1)
         i = ind[k]
-        tptr[i + 1] += 1
-        tind[tptr[i + 1]] = j
+        tind[tptr[i]] = j
+        tptr[i] += 1
     end
-    # tptr[i+1] is now the end of row i; row i starts where row i-1 ends
-    fill!(resize!(mark, n), -1)
+    # tptr[i] is now the end of row i plus one; row i starts where row i-1 ends
+    fill!(resize!(mark, n), 0)
     off = 0
     matched = 0
-    @inbounds for j in 0:(n - 1)
-        for k in (ptr[j + 1] + 1):ptr[j + 2]
-            mark[ind[k] + 1] = j
+    @inbounds for j in 1:n
+        for k in ptr[j]:(ptr[j + 1] - 1)
+            mark[ind[k]] = j
             off += ind[k] != j
         end
         # an entry (j, c) of row j, off the diagonal, has its transpose (c, j) in column j
-        for k in (j == 0 ? 1 : tptr[j] + 1):tptr[j + 1]
+        for k in (j == 1 ? 1 : tptr[j - 1]):(tptr[j] - 1)
             c = tind[k]
-            matched += c != j && mark[c + 1] == j
+            matched += c != j && mark[c] == j
         end
     end
     return off == 0 ? 1.0 : matched / off
@@ -887,15 +990,15 @@ function _aboveblocks(A::AbstractSparseMatrixCSC, q::Vector{Int}, rowpos::Vector
     return above
 end
 
-# Reorder the columns lo:hi of A[p, q] by the zero-based `perm`, moving each row with its
+# Reorder the columns lo:hi of A[p, q] by `perm`, moving each row with its
 # column. `ptr` is work space.
 function _permuteblock!(p::Vector{Int}, q::Vector{Int}, rowpos::Vector{Int}, perm::Vector{Int},
                         ptr::Vector{Int}, lo::Int, hi::Int)
     nblk = hi - lo + 1
     resize!(ptr, max(length(ptr), nblk))
     @inbounds for t in 1:nblk
-        ptr[t] = q[lo + perm[t]]
-        perm[t] = p[lo + perm[t]]
+        ptr[t] = q[lo + perm[t] - 1]
+        perm[t] = p[lo + perm[t] - 1]
     end
     copyto!(q, lo, ptr, 1, nblk)
     copyto!(p, lo, perm, 1, nblk)
@@ -906,7 +1009,7 @@ function _permuteblock!(p::Vector{Int}, q::Vector{Int}, rowpos::Vector{Int}, per
 end
 
 # the order that a function `ordering` gives the columns of the block lo:hi of A[p, q], into
-# `perm`, zero-based
+# `perm`
 function _userorder!(perm::Vector{Int}, ordering::F, A::AbstractSparseMatrixCSC, p::Vector{Int},
                      q::Vector{Int}, lo::Int, hi::Int) where {F}
     nblk = hi - lo + 1
@@ -915,7 +1018,7 @@ function _userorder!(perm::Vector{Int}, ordering::F, A::AbstractSparseMatrixCSC,
         throw(ArgumentError(lazy"the ordering function must return a permutation of 1:$nblk for a block of $nblk columns"))
     resize!(perm, nblk)
     @inbounds for t in 1:nblk
-        perm[t] = Int(order[t]) - 1
+        perm[t] = Int(order[t])
     end
     return nothing
 end
@@ -1000,9 +1103,10 @@ Keywords:
 * `ordering`: the column ordering of each block: `:amd`, `:colamd`, `:natural`, or `:auto`,
   the default, which chooses AMD or COLAMD for each block. AMD and COLAMD are SuiteSparse's,
   and come with SuiteSparse.jl; without it every block keeps its natural order. It may also
-  be a function, which is called on each diagonal block with more than one column, as a
-  sparse matrix `B`, and returns a permutation of `1:size(B, 2)`, the order of its columns;
-  the rows follow.
+  be a [`SparseArrays.SparseOrdering`](@ref), applied to each block of at least 16 columns as
+  AMD or COLAMD is, or a function, which is called on each diagonal block with more than one
+  column, as a sparse matrix `B`, and returns a permutation of `1:size(B, 2)`, the order of
+  its columns; the rows follow.
 * `prune`: `false` turns pruning off, which changes the work and the rounding, not the
   factorization.
 
@@ -1030,17 +1134,17 @@ julia> F \\ sparsevec([3], [10.0], 3)
 ```
 """
 function sparselu(A::AbstractSparseMatrixCSC; tol::Union{Real,Nothing} = nothing,
-                  ordering::Union{Symbol,Function} = :auto, prune::Bool = true)
+                  ordering::Union{Symbol,Function,SparseOrdering} = :auto, prune::Bool = true)
     require_one_based_indexing(A)
     checksquare(A)
     tol === nothing || 0 <= tol <= 1 ||
         throw(ArgumentError(lazy"the pivot tolerance must be in [0, 1], got $tol"))
-    ordering isa Function || ordering in (:auto, :colamd, :amd, :natural) ||
-        throw(ArgumentError(lazy"the ordering must be :auto, :colamd, :amd, :natural or a function, got :$ordering"))
+    ordering isa Symbol && !(ordering in (:auto, :colamd, :amd, :natural)) &&
+        throw(ArgumentError(lazy"the ordering must be :auto, :colamd, :amd, :natural, a `SparseArrays.SparseOrdering` or a function, got :$ordering"))
     return _sparselu(A, tol === nothing ? nothing : Float64(tol), ordering, prune)
 end
 sparselu(A::SparseMatrixCSCView; tol::Union{Real,Nothing} = nothing,
-         ordering::Union{Symbol,Function} = :auto, prune::Bool = true) =
+         ordering::Union{Symbol,Function,SparseOrdering} = :auto, prune::Bool = true) =
     sparselu(SparseMatrixCSC(A); tol, ordering, prune)
 
 """
