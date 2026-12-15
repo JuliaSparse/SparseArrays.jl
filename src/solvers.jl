@@ -283,6 +283,9 @@ const SparseFactorizationOrWrapped{T} = Union{SparseFactorization{T},
     AdjointFactorization{T,<:SparseFactorization}, TransposeFactorization{T,<:SparseFactorization}}
 
 Base.transpose(F::SparseFactorization) = TransposeFactorization(F)
+# as LinearAlgebra unwraps `transpose(F')` of a real `F`
+Base.adjoint(F::TransposeFactorization{<:Real,<:SparseFactorization}) = parent(F)
+Base.size(F::SparseFactorizationOrWrapped, d::Integer) = d <= 2 ? size(F)[d] : 1
 _factorindtype(::SparseFactorization{<:Any,Ti}) where {Ti} = Ti
 
 # the factorization and the `op` that `solver_solve!` takes for `F`
