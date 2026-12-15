@@ -10,13 +10,11 @@
 # it, and the determinant of a Hermitian matrix the factorization that it is taken from.
 #
 # The interface that solvers plug into is in `solvers.jl`. SuiteSparse.jl does not use it yet:
-# it adds methods of the generic functions above for its solvers, and of four hooks, which are
-# described where they are defined:
-# - `_lu_eltype`, below: the eltype that a solver takes a matrix in. Without a solver,
-#   sparse `lu` and `\` factorize in Julia.
-# - `_factorindtype`, below: the index type of a factorization, for a sparse solution.
+# it adds methods of the generic functions above for its solvers, and of four hooks:
 # - `_colamd_order!` and `_amd_order!`, in `sparselu.jl`: the fill-reducing orderings of
 #   `sparselu`. Without them a block keeps its natural order.
+# - `_lu_eltype` and `_factorindtype`, below, which the interface replaces. They stay only
+#   until SuiteSparse.jl uses it.
 # It also calls `_sparse_ldiv`, `_hermitian_ldiv`, `_factorization_ldiv`,
 # `_factorization_rdiv`, `_rdiv_factorization!`, `_symherm_det`, `_symherm_logdet`,
 # `_symherm_logabsdet`, `_checkconvertible` and `_unsafe_unfix`, and uses the dispatch
@@ -508,11 +506,9 @@ end
 
 # `F \ B` and `B / F` for a factorization `F` that solves only a dense right-hand side, and a
 # sparse `B`: the dense solution, stored sparse as `A \ B` stores it, in the index type that
-# `F` and `B` promote to. A solver adds methods of `\` and `/` for its factorizations that
-# call these.
-# `_factorindtype(F)` is the index type of the factorization `F`. A solver adds a method for
-# its own type of factorization only, as `F'` and `transpose(F)` take that of `F`. There is no
-# fallback: a factorization without a method throws a `MethodError` here.
+# `F` and `B` promote to. A `SparseFactorization` takes these through `solvers.jl`.
+# `_factorindtype(F)` is the index type of the factorization `F`, which `F'` and `transpose(F)`
+# share. There is no fallback: a factorization without a method throws a `MethodError` here.
 _factorindtype(F::Union{AdjointFactorization,TransposeFactorization}) = _factorindtype(parent(F))
 function _factorization_ldiv(F, B::SparseSolveRHS)
     _sparse_rhs_eltypes(F, B) || return F \ Array(B)
@@ -541,11 +537,9 @@ _factorindtype(F::_LUSparseFactors) = indtype(F.factors)
 
 # ---- Sparse `lu`: the solver by eltype ----
 
-# A solver in SuiteSparse.jl adds a method of `lu` for the eltypes and index types it takes, and a
-# method of `_lu_eltype` that gives the eltype it takes a matrix of eltype `Tv` and index type
-# `Ti` in: that eltype itself, or the floating-point one that the matrix is converted to, as
-# for integers and rationals. `nothing` means that no solver takes it, and the matrix is
-# factorized in Julia, in its own arithmetic.
+# The eltype that SuiteSparse.jl takes a matrix of eltype `Tv` and index type `Ti` in, for its own
+# methods of `lu`, or `nothing`, and the matrix is factorized in Julia, in its own arithmetic.
+# `solver_matrixtype` replaces it, and it stays only until SuiteSparse.jl uses the interface.
 _lu_eltype(::Type, ::Type) = nothing
 
 # whether `\` and `factorize` factorize the square `A` by `sparselu`: its eltype is concrete
