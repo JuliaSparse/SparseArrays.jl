@@ -78,6 +78,7 @@ end
         b = [1, 0, 2]
         @test @inferred(G \ b) ≈ M \ b
         @test G \ (b * im) ≈ M \ (b * im)
+        @test G \ (b * 1.0im) ≈ M \ (b * 1.0im)
         X = zeros(6, 2)
         @test ldiv!(view(X, 1:2:5, :), G, B) ≈ M \ B
         @test B' / G ≈ B' / M
@@ -86,6 +87,7 @@ end
         @test x isa SparseVector{Float64,Int} && x ≈ M \ b
         @test sparse(B') / G isa SparseMatrixCSC && sparse(B') / G ≈ B' / M
     end
+    @test transpose(F)' === F && size(F', 1) == 3 && size(F, 3) == 1
     # a call that throws leaves its arguments as they were
     X = ones(2)
     @test_throws DimensionMismatch ldiv!(X, F, [1.0, 2.0])
