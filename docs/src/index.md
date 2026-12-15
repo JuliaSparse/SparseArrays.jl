@@ -338,6 +338,12 @@ them, call [SuiteSparse](https://github.com/DrTimothyAldenDavis/SuiteSparse) thr
 [SuiteSparse.jl](https://github.com/JuliaSparse/SuiteSparse.jl), whose documentation
 describes them.
 
+SparseArrays loads SuiteSparse.jl when it is itself loaded, so that the factorizations work
+without `using SuiteSparse`. An app compiled with `juliac` bundles the libraries of the
+packages in its manifest only: one that factorizes a sparse matrix, or solves with one that
+is not triangular for a dense right-hand side, adds SuiteSparse.jl to its project, or the
+first such call throws.
+
 The result of [`*`](@ref Base.:*(::SparseArrays.SparseMatrixCSCOrView, ::SparseArrays.SparseMatrixCSCOrView))
 follows the other factor:
 
@@ -402,8 +408,8 @@ wrapper. The method depends on the structure of `A`:
   of `B` reach.
 * Rectangular: the dense solve, stored as sparse.
 
-A factorization from `lu` or `cholesky` also returns a sparse solution for a sparse `B`,
-from its own solve.
+A factorization from `lu`, `cholesky` or `qr` also returns a sparse solution for a sparse
+`B`, from its own solve.
 
 The solution is sparse only when `A` is reducible. When `A` is irreducible, as the matrix
 of a connected mesh is, every entry of the solution is stored, and `A \ Matrix(B)` is
@@ -717,11 +723,12 @@ julia> F \ [3, 4, 5]
 ```
 
 The factorization can be of any type. For the functions that use one, give it methods of
-`\`, `ldiv!`, `size` and `issuccess`. The factorization of a square matrix can instead subtype
+`\`, `ldiv!`, `size` and `issuccess`. The factorization can instead subtype
 [`SparseArrays.SparseFactorization`](@ref) and define one method,
 [`SparseArrays.solver_solve!`](@ref), which solves with a dense right-hand side of its own
-element type. SparseArrays gives it `ldiv!`, `rdiv!`, `\` and `/`, also for its adjoint and
-transpose and for a sparse right-hand side, which has a sparse solution. To refactorize a
+element type, for a square or a rectangular matrix. SparseArrays gives it `ldiv!`, `\` and
+`/`, also for its adjoint and transpose and for a sparse right-hand side, which has a sparse
+solution, and for a square matrix `ldiv!` and `rdiv!` in place. To refactorize a
 matrix with the same pattern, it defines [`SparseArrays.solver_refactorize!`](@ref), which
 `lu!(F, A)`, `cholesky!(F, A)` and `ldlt!(F, A)` call for any form of sparse matrix `A`.
 

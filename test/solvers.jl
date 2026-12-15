@@ -78,6 +78,7 @@ end
         b = [1, 0, 2]
         @test @inferred(G \ b) ≈ M \ b
         @test G \ (b * im) ≈ M \ (b * im)
+        @test G \ (b * 1.0im) ≈ M \ (b * 1.0im)
         X = zeros(6, 2)
         @test ldiv!(view(X, 1:2:5, :), G, B) ≈ M \ B
         @test B' / G ≈ B' / M
@@ -86,6 +87,7 @@ end
         @test x isa SparseVector{Float64,Int} && x ≈ M \ b
         @test sparse(B') / G isa SparseMatrixCSC && sparse(B') / G ≈ B' / M
     end
+    @test transpose(F)' === F && size(F', 1) == 3 && size(F, 3) == 1
     # a call that throws leaves its arguments as they were
     X = ones(2)
     @test_throws DimensionMismatch ldiv!(X, F, [1.0, 2.0])
@@ -106,6 +108,29 @@ end
         @test Fc' \ B ≈ Dc' \ B
         @test transpose(Fc) \ B ≈ transpose(Dc) \ B
     end
+end
+
+@testset "a rectangular factorization that solves through solver_solve!" begin
+    D = [1.0 2 0; 0 3 1; 4 0 5; 1 1 1]
+    F = MockQR(sparse(D))
+    for (G, M) in ((F, D), (F', D'), (transpose(F), transpose(D)))
+        b = collect(1.0:size(M, 1))
+        @test @inferred(G \ b) ≈ M \ b
+        @test G \ (b * 1.0im) ≈ M \ (b * 1.0im)
+        @test ldiv!(zeros(size(M, 2), 2), G, [b 2b]) ≈ M \ [b 2b]
+        x = G \ sparse(b)
+        @test x isa SparseVector{Float64,Int} && x ≈ M \ b
+        R = reshape(1.0:2size(M, 2), 2, :)
+        @test R / G ≈ R / M
+        @test sparse(R) / G isa SparseMatrixCSC && sparse(R) / G ≈ R / M
+        @test_throws DimensionMismatch ldiv!(G, zeros(size(M, 1)))
+        @test_throws DimensionMismatch G \ zeros(size(M, 2))
+    end
+    @test_throws "the solution has size (3,)" ldiv!(zeros(4), F, ones(4))
+    # a factorization in `Float32` solves for a `Float64` right-hand side in `Float64`
+    F32 = MockQR(sparse(Float32.(D)))
+    b = [1.0, 2, 3, 4]
+    @test F32 \ b == MockQR{Float64,Int}(Float32.(D)) \ b
 end
 
 @testset "refactorizing" begin
