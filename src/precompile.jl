@@ -35,4 +35,7 @@ if Base.generating_output()
             end
         end
     end
+    # `_load_suitesparse` runs only from `Base.package_callbacks`, so nothing above compiles
+    # it, and each session would otherwise compile it as SparseArrays loads.
+    precompile(_load_suitesparse, (Base.PkgId,))
 end
