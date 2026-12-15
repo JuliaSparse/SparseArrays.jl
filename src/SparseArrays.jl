@@ -41,7 +41,8 @@ export AbstractSparseArray, AbstractSparseMatrix, AbstractSparseVector, Abstract
     sparse_hcat, sparse_vcat, sparse_hvcat, getcolptr, getrowval, getnzval, btfperm, sprank
 
 public sparse!, spzeros!, sparselu, SparseLU, BTFPermutation,
-    SparseSolver, GilbertPeierls, solver_matrixtype, solver_factorize, default_solver
+    SparseSolver, GilbertPeierls, solver_matrixtype, solver_factorize, default_solver,
+    SparseFactorization, solver_solve!
 
 # helper function needed in sparsematrix, sparsevector and higherorderfns
 # `iszero` and `!iszero` don't guarantee to return a boolean but we need one that does
@@ -183,6 +184,9 @@ const SparseMatrixCSCLazyConj = AdjOrTrans{<:Any,<:AdjOrTrans{<:Any,<:SparseMatr
 # LinearAlgebra's `B / A` solves with `adjoint(B)`, a lazy conjugate for a complex `transpose(B)`.
 const SparseSolveRHS = Union{SparseMatrixCSCOrColumnSubset, AdjOrTrans{<:Any,<:SparseMatrixCSCOrColumnSubset},
                              SparseMatrixCSCLazyConj, SparseVectorOrView, SparseVectorPartialView}
+# the sparse left-hand side of `B / F` for a factorization `F`
+const SparseRowVector = AdjOrTrans{<:Any,<:Union{SparseVectorOrView,SparseVectorPartialView}}
+const SparseRDivLHS = Union{SparseMatrixCSCOrView,AdjOrTrans{<:Any,<:SparseMatrixCSCOrView},SparseRowVector}
 
 # dense operands of the sparse-dense kernels
 const DenseMatrixUnion = Union{StridedMatrix, BitMatrix}

@@ -527,8 +527,6 @@ function _factorization_rdiv(B, F)
     op = F isa TransposeFactorization ? transpose : adjoint
     return copy(op(op(F) \ _sparsecsc(op(_rowmatrix(B)))))
 end
-const SparseRowVector = AdjOrTrans{<:Any,<:Union{SparseVectorOrView,SparseVectorPartialView}}
-const SparseRDivLHS = Union{SparseMatrixCSCOrView,AdjOrTrans{<:Any,<:SparseMatrixCSCOrView},SparseRowVector}
 _rowmatrix(B) = B
 _rowmatrix(B::SparseRowVector) = SparseMatrixCSC(B)
 

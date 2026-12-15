@@ -60,6 +60,41 @@ end
     @test !(default_solver(lu, typeof(A)) isa MockSolver)
 end
 
+@testset "a factorization that solves through solver_solve!" begin
+    D = [4.0 1 0; 2 3 1; 0 1 5]
+    F = MockLU(sparse(D))
+    B = [1.0 2; 3 4; 5 6]
+    for (G, M) in ((F, D), (F', D'), (transpose(F), transpose(D)))
+        b = [1, 0, 2]
+        @test @inferred(G \ b) ≈ M \ b
+        @test G \ (b * im) ≈ M \ (b * im)
+        X = zeros(6, 2)
+        @test ldiv!(view(X, 1:2:5, :), G, B) ≈ M \ B
+        @test B' / G ≈ B' / M
+        @test rdiv!(copy(B'), G) ≈ B' / M
+        x = G \ sparse(b)
+        @test x isa SparseVector{Float64,Int} && x ≈ M \ b
+        @test sparse(B') / G isa SparseMatrixCSC && sparse(B') / G ≈ B' / M
+    end
+    # a call that throws leaves its arguments as they were
+    X = ones(2)
+    @test_throws DimensionMismatch ldiv!(X, F, [1.0, 2.0])
+    @test X == ones(2)
+    @test_throws DimensionMismatch ldiv!(ones(3), F, ones(3, 1))
+    factors = copy(F.lu.factors)
+    @test_throws ArgumentError ldiv!(F, transpose(view(F.lu.factors, 1:1, :)))
+    @test F.lu.factors == factors
+    b = [1, 0, 2]
+    @test_throws InexactError ldiv!(F, b)
+    @test b == [1, 0, 2]
+    @static if COMPREHENSIVE
+        Dc = D + [0 im 0; 0 0 0; 2im 0 0]
+        Fc = MockLU(sparse(Dc))
+        @test Fc' \ B ≈ Dc' \ B
+        @test transpose(Fc) \ B ≈ transpose(Dc) \ B
+    end
+end
+
 @testset "GilbertPeierls" begin
     A = sparse([2//1 0 1; 4 1 0; 0 0 5])
     F = @inferred lu(A; alg=GilbertPeierls(), tol=1)

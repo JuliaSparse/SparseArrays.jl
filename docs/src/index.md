@@ -718,7 +718,11 @@ julia> F \ [3, 4, 5]
 
 The factorization can be of any type. For the functions that use one, give it methods of
 `\`, `ldiv!`, `size` and `issuccess`, and to refactorize a matrix with the same pattern, one
-of `lu!`, `cholesky!` or `ldlt!`. Loading a package must not change the result of `lu(A)`, so
+of `lu!`, `cholesky!` or `ldlt!`. The factorization of a square matrix can instead subtype
+[`SparseArrays.SparseFactorization`](@ref) and define one method,
+[`SparseArrays.solver_solve!`](@ref), which solves with a dense right-hand side of its own
+element type. SparseArrays gives it `ldiv!`, `rdiv!`, `\` and `/`, also for its adjoint and
+transpose and for a sparse right-hand side, which has a sparse solution. Loading a package must not change the result of `lu(A)`, so
 it adds no method to [`SparseArrays.default_solver`](@ref), nor to `lu` itself for a sparse
 matrix.
 
@@ -823,6 +827,8 @@ SparseArrays.SparseSolver
 SparseArrays.solver_matrixtype
 SparseArrays.solver_factorize
 SparseArrays.default_solver
+SparseArrays.SparseFactorization
+SparseArrays.solver_solve!
 SparseArrays.GilbertPeierls
 ```
 

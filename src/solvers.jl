@@ -15,6 +15,7 @@
 # - The interface
 # - From any form of sparse matrix to the one a solver takes
 # - The entry methods
+# - Solving with a factorization
 
 
 # ---- The interface ----
@@ -162,3 +163,103 @@ function _unsolved(::typeof(ldlt), A::Union{SparseMatrixCSCSubArray,AdjOrTrans};
 end
 _unsolved(::typeof(ldlt), A; kws...) =
     throw(ArgumentError(lazy"no solver computes the `ldlt` factorization of a $(typeof(A)). SuiteSparse.jl has one for real and complex matrices of floating-point numbers."))
+
+
+# ---- Solving with a factorization ----
+
+"""
+    SparseArrays.SparseFactorization{T,Ti} <: LinearAlgebra.Factorization{T}
+
+Optional supertype of the factorization of a square sparse matrix, with element type `T` and
+index type `Ti`, that a solver returns. A subtype defines `size` and
+[`SparseArrays.solver_solve!`](@ref), and gets from it `ldiv!`, `rdiv!`, `\\` and `/` for the
+factorization, its adjoint and its transpose, with a dense or a sparse right-hand side of any
+element type.
+
+!!! warning "Experimental"
+    The interface for solvers is new in Julia 1.15 and may still change.
+"""
+abstract type SparseFactorization{T,Ti<:Integer} <: Factorization{T} end
+
+"""
+    SparseArrays.solver_solve!(X, F::SparseArrays.SparseFactorization{T}, B, op; kws...) -> X
+
+Solve `op(A) * X = B` for the matrix `A` that `F` factorizes, where `op` is `identity`,
+`adjoint` or `transpose`. `X` and `B` are vectors or matrices of element type `T`, of the
+same size, with `size(F, 1)` rows and unit stride along their columns. They are either the
+same array, to solve in place, or do not overlap. The keywords are those of the call of
+`ldiv!`, such as a workspace. The output of `ldiv!` shares no memory with `F` or with them,
+as `LinearAlgebra.deepmightalias` tells, so `F` and a workspace define
+`LinearAlgebra.aliasparts` for the arrays they hold.
+
+A right-hand side of another element type is converted to `T` first. A complex one, for a
+real `F`, is solved as its real and imaginary parts, side by side in one matrix.
+
+!!! warning "Experimental"
+    The interface for solvers is new in Julia 1.15 and may still change.
+"""
+function solver_solve! end
+
+const SparseFactorizationOrWrapped{T} = Union{SparseFactorization{T},
+    AdjointFactorization{T,<:SparseFactorization}, TransposeFactorization{T,<:SparseFactorization}}
+
+Base.transpose(F::SparseFactorization) = TransposeFactorization(F)
+_factorindtype(::SparseFactorization{<:Any,Ti}) where {Ti} = Ti
+
+# the factorization and the `op` that `solver_solve!` takes for `F`
+_solveop(F::SparseFactorization) = (F, identity)
+_solveop(F::AdjointFactorization) = (parent(F), adjoint)
+_solveop(F::TransposeFactorization) = (parent(F), transpose)
+
+# a dense array that `solver_solve!` takes as it is
+_solvable(::Type{T}, X) where {T} = false
+_solvable(::Type{T}, X::StridedVecOrMat{T}) where {T} = size(X, 1) <= 1 || stride(X, 1) == 1
+
+function _solverldiv!(X::AbstractVecOrMat, F::SparseFactorizationOrWrapped, B::AbstractVecOrMat; kws...)
+    G, op = _solveop(F)
+    T = eltype(G)
+    require_one_based_indexing(X, B)
+    n = checksquare(G)
+    size(B, 1) == n ||
+        throw(DimensionMismatch(lazy"the factorization has $n rows, but the right-hand side has $(size(B, 1))"))
+    size(X) == size(B) ||
+        throw(DimensionMismatch(lazy"the output has size $(size(X)), but the right-hand side has size $(size(B))"))
+    # the solve writes X while it reads F and the keywords, such as a workspace, through every path
+    LinearAlgebra.checkaliasing(X, G)
+    foreach(v -> LinearAlgebra.checkaliasing(X, v), values(kws))
+    if _solvable(T, X) && _solvable(T, B)
+        # copy rather than unalias: unaliasing a view copies its whole parent
+        X !== B && Base.mightalias(X, B) && (B = copy(B))
+        solver_solve!(X, G, B, op; kws...)
+    elseif T <: Real && eltype(X) <: Complex
+        k = size(B, 2)
+        Y = Matrix{T}(undef, n, 2k)
+        for j in 1:k, i in 1:n
+            Y[i, j] = real(B[i, j])
+            Y[i, k + j] = imag(B[i, j])
+        end
+        solver_solve!(Y, G, Y, op; kws...)
+        Z = complex.(view(Y, :, 1:k), view(Y, :, k+1:2k))
+        _checkconvertible(eltype(X), Z)
+        copyto!(X, Z)
+    else
+        # B is converted, and the solution checked to convert, before X is written
+        Y = copyto!(Array{T}(undef, size(B)), B)
+        solver_solve!(Y, G, Y, op; kws...)
+        _checkconvertible(eltype(X), Y)
+        copyto!(X, Y)
+    end
+    return X
+end
+
+ldiv!(F::SparseFactorizationOrWrapped, B::AbstractVecOrMat; kws...) = _solverldiv!(B, F, B; kws...)
+# for a vector and for a matrix, as specific as LinearAlgebra's methods for any factorization
+ldiv!(X::AbstractVector, F::SparseFactorizationOrWrapped, B::AbstractVector; kws...) =
+    _solverldiv!(X, F, B; kws...)
+ldiv!(X::AbstractMatrix, F::SparseFactorizationOrWrapped, B::AbstractMatrix; kws...) =
+    _solverldiv!(X, F, B; kws...)
+ldiv!(X::AbstractVecOrMat, F::SparseFactorizationOrWrapped, B::AbstractVecOrMat; kws...) =
+    _solverldiv!(X, F, B; kws...)
+rdiv!(B::AbstractMatrix, F::SparseFactorizationOrWrapped) = _rdiv_factorization!(B, F)
+\(F::SparseFactorizationOrWrapped, B::SparseSolveRHS) = _factorization_ldiv(F, B)
+/(B::SparseRDivLHS, F::SparseFactorizationOrWrapped) = _factorization_rdiv(B, F)
