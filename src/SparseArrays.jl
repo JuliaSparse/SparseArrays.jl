@@ -22,7 +22,7 @@ using LinearAlgebra: AdjOrTrans, AdjointFactorization, TransposeFactorization, m
 import Base: +, -, *, \, /, ==, zero
 import Base: Matrix, Vector
 import LinearAlgebra: mul!, ldiv!, rdiv!, cholesky, adjoint!, diag, eigen, dot,
-    issymmetric, istril, istriu, ldlt, lu, qr, lu!, cholesky!, ldlt!, tr, transpose!, tril!, triu!, isdiag,
+    issymmetric, istril, istriu, ldlt, lu, qr, lq, rank, lu!, cholesky!, ldlt!, tr, transpose!, tril!, triu!, isdiag,
     cond, factorize, ishermitian, norm, opnorm, lmul!, rmul!, tril, triu,
     matop_dest, copytrito!, nonzeroinds
 

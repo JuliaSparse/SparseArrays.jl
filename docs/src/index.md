@@ -891,6 +891,8 @@ SparseArrays.tril!(::SparseArrays.AbstractSparseMatrixCSC, ::Integer)
 SparseArrays.triu!(::SparseArrays.AbstractSparseMatrixCSC, ::Integer)
 SparseArrays.opnorm(::SparseArrays.AbstractSparseMatrixCSC, ::Real)
 SparseArrays.cond(::SparseArrays.AbstractSparseMatrixCSC, ::Real)
+SparseArrays.rank(::SparseArrays.AbstractSparseMatrixCSC)
+SparseArrays.lq(::SparseArrays.SparseMatrixCSC)
 Base.inv(::SparseArrays.AbstractSparseMatrixCSC)
 SparseArrays.sparselu
 SparseArrays.SparseLU

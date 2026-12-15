@@ -13,6 +13,7 @@
 # - The interface
 # - From any form of sparse matrix to the one a solver takes
 # - The entry methods
+# - `lq`, through `qr`
 # - Solving with a factorization
 # - Refactorizing
 
@@ -191,6 +192,55 @@ _unsolved(::typeof(ldlt), A; kws...) =
     throw(ArgumentError(lazy"no solver computes the `ldlt` factorization of a $(typeof(A)). SuiteSparse.jl has one for real and complex matrices of floating-point numbers."))
 _unsolved(::typeof(ldlt), A::Symmetric{<:Complex}; kws...) =
     throw(ArgumentError(lazy"no solver computes the `ldlt` factorization of a $(typeof(A)), which is complex symmetric. Wrap the matrix in `Hermitian` if it is Hermitian, or use `lu`."))
+
+
+# ---- `lq`, through `qr` ----
+
+"""
+    lq(A::SparseMatrixCSC; alg, kws...) -> F
+
+Compute the LQ factorization of a sparse matrix `A` as the adjoint of the sparse QR
+factorization of `A'`, that is `qr(A'; alg, kws...)'`. With SuiteSparse.jl, `F` is an
+`AdjointQRSparse`, and the keywords are those of its `qr`.
+
+The factorization `F` satisfies `A[F.prow, F.pcol] == F.L * F.Q`, where `F.L` is a lower
+triangular sparse matrix and `F.Q` the adjoint of the `Q` of the QR factorization. `F \\ b`
+solves the underdetermined system `A * x == b` for a wide `A` and returns the minimum-norm
+solution, as for dense `lq`. When `A` is rank deficient and the system has no solution, it
+returns the minimum-norm least-squares solution, as dense `\\` does. `F'` is the QR
+factorization of `A'`, and `lq(A')` reuses `qr(A)` without a copy.
+
+# Examples
+```jldoctest
+julia> A = sparse([1.0 0 1 0; 0 1 0 1]);
+
+julia> F = lq(A);
+
+julia> F.L * F.Q ≈ A[F.prow, F.pcol]
+true
+
+julia> F \\ [1.0, 2.0] ≈ Matrix(A) \\ [1.0, 2.0]
+true
+```
+"""
+function lq(A::SparseMatrixCSC; alg::Union{Nothing,SparseSolver} = nothing, kws...)
+    _qrsolves(alg, A) || return _unsolvedlq(A; kws...)
+    return adjoint(qr(copy(adjoint(A)); alg, kws...))
+end
+function lq(A::Adjoint{<:Any,<:SparseMatrixCSC}; alg::Union{Nothing,SparseSolver} = nothing, kws...)
+    _qrsolves(alg, A) || return _unsolvedlq(A; kws...)
+    return adjoint(qr(parent(A); alg, kws...))
+end
+function lq(A::Transpose{<:Any,<:SparseMatrixCSC}; alg::Union{Nothing,SparseSolver} = nothing, kws...)
+    _qrsolves(alg, A) || return _unsolvedlq(A; kws...)
+    return lq(copy(A); alg, kws...)
+end
+
+# whether a solver computes the `qr` factorization of `A`; otherwise `lq` is LinearAlgebra's
+# method for any matrix
+_qrsolves(alg::SparseSolver, A) = true
+_qrsolves(::Nothing, A) = default_solver(qr, _solvertype(qr, A)) !== nothing
+_unsolvedlq(A; kws...) = LinearAlgebra.lq!(LinearAlgebra.copy_similar(A, LinearAlgebra.lq_eltype(eltype(A))); kws...)
 
 
 # ---- Solving with a factorization ----

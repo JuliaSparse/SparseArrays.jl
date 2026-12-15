@@ -796,7 +796,31 @@ function _leading_ritz(α::Vector{Float64}, β::Vector{Float64}, k::Integer)
     return F.values[1], sqrt(2) * abs(F.vectors[2k, 1])
 end
 
-# TODO rank
+"""
+    rank(S::AbstractSparseMatrixCSC; tol) -> Integer
+
+Return the numerical rank of the sparse matrix `S`, computed as `rank(qr(S; tol))`, with the
+default solver of `qr`. A column whose norm falls to `tol` or below during the factorization
+is treated as zero. By default `tol` is `20 * (m + n) * eps() * maximum(norm, eachcol(S))`
+for an `m×n` matrix `S`, the default of SPQR, which SuiteSparse.jl provides.
+
+# Examples
+```jldoctest
+julia> A = sparse([1.0 1; 1 1; 1 1 + 1e-10]);
+
+julia> rank(A), rank(A; tol = 1e-8)
+(2, 1)
+```
+"""
+function rank(S::AbstractSparseMatrixCSC; tol = _ranktol(S))
+    _qrsolves(nothing, S) || _throwrankunsolved(S)
+    return rank(qr(S; tol))
+end
+@noinline _throwrankunsolved(S) =
+    throw(ArgumentError(lazy"no solver computes the `qr` factorization of a $(typeof(S)), which `rank` of a sparse matrix takes. Load SuiteSparse.jl, or call `rank(Matrix(S))`."))
+
+_ranktol(A::AbstractSparseMatrixCSC) =
+    20*sum(size(A))*eps()*maximum((norm(view(A, :, i)) for i in axes(A, 2)); init=0.0)
 
 # cond
 """
