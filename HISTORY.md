@@ -33,7 +33,7 @@ Changes on `main` that no release branch has yet.
   `F \ B`. A CHOLMOD solve returns the eltype that a dense factorization gives, such as
   `Float64` for a `Float32` factorization and a `Float64` right-hand side, which gave
   `Float32`, and a `qr` solve of a `BigFloat` right-hand side returns `BigFloat`, which gave
-  `Float64` ([#1244], [#1257], [#1259], [#1260], [#RECT]).
+  `Float64` ([#1244], [#1257], [#1259], [#1260], [#1283]).
 * **Faster:** The package image holds native code for `show`, `\`, products, broadcast,
   concatenation and `sprand` of sparse `Float64` and `ComplexF64` arrays, so their first
   call compiles less ([#1103]).
@@ -57,7 +57,7 @@ Changes on `main` that no release branch has yet.
 * **Changed:** `\` and `/` with a sparse matrix, or a factorization of one from `lu`,
   `cholesky` or `qr`, and a sparse right-hand side return a sparse solution instead of a
   dense one, and a `Symmetric` or `Hermitian` sparse matrix no longer throws there ([#999],
-  [#1263], [#RECT]).
+  [#1263], [#1283]).
 * **Changed:** `det`, `logdet` and `logabsdet` of a sparse matrix of `Float16`, `Float32` or
   their complex types return the eltype of the matrix, as for a dense one. They returned
   double precision unless the matrix was triangular ([#1271]).
@@ -1022,6 +1022,7 @@ Released with Julia v1.0.0 on 2018-08-08. SuiteSparse 4.4.5.
 [#1266]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1266
 [#1268]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1268
 [#1271]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1271
+[#1283]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1283
 [#1284]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1284
 [JuliaLang/julia#24980]: https://github.com/JuliaLang/julia/pull/24980
 [JuliaLang/julia#28242]: https://github.com/JuliaLang/julia/pull/28242
