@@ -23,6 +23,12 @@ include("testhelpers.jl")
     end
     F = @inferred qr(view(A, 1:2, :); alg=MockSolver())
     @test F.f === qr && F.A isa S && F.A == D[1:2, :]
+    # `lq` is the adjoint of the `qr` factorization of the adjoint
+    W = sparse(D[1:2, :])
+    for M in (W, copy(W')', transpose(copy(transpose(W))))
+        F = parent(lq(M; alg=MockSolver(), tol=0.5))
+        @test F.f === qr && F.A isa S && F.A == D[1:2, :]' && F.kws === (; tol=0.5)
+    end
     # `cholesky` takes a complex `Symmetric` matrix as the `Hermitian` one it equals
     H = Hermitian{ComplexF64,SparseMatrixCSC{ComplexF64,Int}}
     @test SparseArrays._solvermatrix(H, Symmetric(complex(A))) == D
