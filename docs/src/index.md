@@ -717,14 +717,20 @@ julia> F \ [3, 4, 5]
 ```
 
 The factorization can be of any type. For the functions that use one, give it methods of
-`\`, `ldiv!`, `size` and `issuccess`, and to refactorize a matrix with the same pattern, one
-of `lu!`, `cholesky!` or `ldlt!`. The factorization of a square matrix can instead subtype
+`\`, `ldiv!`, `size` and `issuccess`. The factorization of a square matrix can instead subtype
 [`SparseArrays.SparseFactorization`](@ref) and define one method,
 [`SparseArrays.solver_solve!`](@ref), which solves with a dense right-hand side of its own
 element type. SparseArrays gives it `ldiv!`, `rdiv!`, `\` and `/`, also for its adjoint and
-transpose and for a sparse right-hand side, which has a sparse solution. Loading a package must not change the result of `lu(A)`, so
-it adds no method to [`SparseArrays.default_solver`](@ref), nor to `lu` itself for a sparse
-matrix.
+transpose and for a sparse right-hand side, which has a sparse solution. To refactorize a
+matrix with the same pattern, it defines [`SparseArrays.solver_refactorize!`](@ref), which
+`lu!(F, A)`, `cholesky!(F, A)` and `ldlt!(F, A)` call for any form of sparse matrix `A`.
+
+`\`, `factorize`, `det`, `logdet` and `logabsdet` of a sparse matrix choose the factorization
+from its structure, and compute it with the default solver: a Hermitian matrix of
+floating-point numbers takes `cholesky`, and the LU factorization if it is not positive
+definite, and a square matrix that is not triangular takes `lu`. Loading a package must not
+change these results, nor that of `lu(A)`, so it adds no method to
+[`SparseArrays.default_solver`](@ref), nor to these functions for a sparse matrix.
 
 ```@meta
 DocTestSetup = nothing
@@ -829,6 +835,7 @@ SparseArrays.solver_factorize
 SparseArrays.default_solver
 SparseArrays.SparseFactorization
 SparseArrays.solver_solve!
+SparseArrays.solver_refactorize!
 SparseArrays.GilbertPeierls
 ```
 

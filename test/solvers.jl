@@ -87,12 +87,40 @@ end
     b = [1, 0, 2]
     @test_throws InexactError ldiv!(F, b)
     @test b == [1, 0, 2]
+    # columns that overlap or run backwards are solved in a copy
+    X = zeros(3, 2)
+    @test ldiv!(view(X, :, 2:-1:1), F, B) ≈ D \ B && X ≈ (D \ B)[:, [2, 1]]
     @static if COMPREHENSIVE
         Dc = D + [0 im 0; 0 0 0; 2im 0 0]
         Fc = MockLU(sparse(Dc))
         @test Fc' \ B ≈ Dc' \ B
         @test transpose(Fc) \ B ≈ transpose(Dc) \ B
     end
+end
+
+@testset "refactorizing" begin
+    D = [4.0 1 0; 2 3 1; 0 1 5]
+    F = MockLU(sparse(D))
+    b = [1.0, 2, 3]
+    for A in (sparse(2D), fixed(sparse(2D)), view(sparse(2D), :, 1:3), sparse(2D')')
+        @test lu!(F, A) === F
+        @test F \ b ≈ 2D \ b
+    end
+    @test_throws "cannot be refactorized by `cholesky!`" cholesky!(F, sparse(D + D'))
+end
+
+@testset "Symmetric and Hermitian matrices without a default solver" begin
+    D = big.([4.0 1 0; 1 3 1; 0 1 5])
+    b = [1.0, 2, 3]
+    for A in (Hermitian(sparse(D)), Symmetric(view(sparse(D), :, 1:3), :L), Hermitian(fixed(sparse(D))))
+        @test @inferred(A \ b) ≈ D \ b
+        @test A \ [b b] ≈ D \ [b b]
+        @test @inferred(det(A)) ≈ det(D)
+        @test logabsdet(A)[1] ≈ logabsdet(D)[1]
+    end
+    Dc = D + [0 2im 0; 2im 0 0; 0 0 0]
+    @test Symmetric(sparse(Dc)) \ b ≈ Dc \ b
+    @test det(Symmetric(sparse(Dc))) ≈ det(Dc)
 end
 
 @testset "GilbertPeierls" begin

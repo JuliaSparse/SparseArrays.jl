@@ -16,6 +16,7 @@
 # - From any form of sparse matrix to the one a solver takes
 # - The entry methods
 # - Solving with a factorization
+# - Refactorizing
 
 
 # ---- The interface ----
@@ -77,8 +78,9 @@ The solver that computes the factorization `f`, one of `lu`, `cholesky`, `ldlt` 
 matrix of type `MT` when the call has no `alg`, or `nothing` if there is none. `MT` is as for
 [`SparseArrays.solver_matrixtype`](@ref).
 
-Only SparseArrays and SuiteSparse.jl add methods to this function. Another package must not:
-loading it would change the result of `lu(A)` in code that does not use it.
+`\\`, `factorize`, `det`, `logdet` and `logabsdet` of a sparse matrix also use the default
+solvers. Only SparseArrays and SuiteSparse.jl add methods to this function. Another package
+must not: loading it would change the result of `lu(A)` in code that does not use it.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
@@ -174,7 +176,7 @@ Optional supertype of the factorization of a square sparse matrix, with element 
 index type `Ti`, that a solver returns. A subtype defines `size` and
 [`SparseArrays.solver_solve!`](@ref), and gets from it `ldiv!`, `rdiv!`, `\\` and `/` for the
 factorization, its adjoint and its transpose, with a dense or a sparse right-hand side of any
-element type.
+element type. One that can be refactorized defines [`SparseArrays.solver_refactorize!`](@ref).
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
@@ -186,7 +188,8 @@ abstract type SparseFactorization{T,Ti<:Integer} <: Factorization{T} end
 
 Solve `op(A) * X = B` for the matrix `A` that `F` factorizes, where `op` is `identity`,
 `adjoint` or `transpose`. `X` and `B` are vectors or matrices of element type `T`, of the
-same size, with `size(F, 1)` rows and unit stride along their columns. They are either the
+same size, with `size(F, 1)` rows, in the layout of LAPACK: their columns have unit stride,
+and each starts at least `size(F, 1)` elements after the one before. They are either the
 same array, to solve in place, or do not overlap. The keywords are those of the call of
 `ldiv!`, such as a workspace. The output of `ldiv!` shares no memory with `F` or with them,
 as `LinearAlgebra.deepmightalias` tells, so `F` and a workspace define
@@ -211,9 +214,11 @@ _solveop(F::SparseFactorization) = (F, identity)
 _solveop(F::AdjointFactorization) = (parent(F), adjoint)
 _solveop(F::TransposeFactorization) = (parent(F), transpose)
 
-# a dense array that `solver_solve!` takes as it is
+# a dense array that `solver_solve!` takes as it is: the layout of LAPACK, whose columns have
+# unit stride and start at least a column apart, in increasing order
 _solvable(::Type{T}, X) where {T} = false
-_solvable(::Type{T}, X::StridedVecOrMat{T}) where {T} = size(X, 1) <= 1 || stride(X, 1) == 1
+_solvable(::Type{T}, X::StridedVecOrMat{T}) where {T} =
+    (size(X, 1) <= 1 || stride(X, 1) == 1) && (size(X, 2) <= 1 || stride(X, 2) >= size(X, 1))
 
 function _solverldiv!(X::AbstractVecOrMat, F::SparseFactorizationOrWrapped, B::AbstractVecOrMat; kws...)
     G, op = _solveop(F)
@@ -263,3 +268,33 @@ ldiv!(X::AbstractVecOrMat, F::SparseFactorizationOrWrapped, B::AbstractVecOrMat;
 rdiv!(B::AbstractMatrix, F::SparseFactorizationOrWrapped) = _rdiv_factorization!(B, F)
 \(F::SparseFactorizationOrWrapped, B::SparseSolveRHS) = _factorization_ldiv(F, B)
 /(B::SparseRDivLHS, F::SparseFactorizationOrWrapped) = _factorization_rdiv(B, F)
+
+
+# ---- Refactorizing ----
+
+"""
+    SparseArrays.solver_refactorize!(f, F::SparseArrays.SparseFactorization, A; kws...) -> F
+
+Compute the factorization `f`, one of `lu`, `cholesky` and `ldlt`, of `A` in `F`, reusing its
+memory and, where the solver can, its analysis of the pattern of the matrix that `F`
+factorized. `lu!(F, A)`, `cholesky!(F, A)` and `ldlt!(F, A)` call this for any form of sparse
+matrix `A`, converted as for [`SparseArrays.solver_matrixtype`](@ref) to a `SparseMatrixCSC`,
+or for `cholesky` and `ldlt` a `Hermitian` or complex `Symmetric` of one, with the element and
+index types of `A`. `A` may be the caller's own matrix, so the method must not change it. The
+keywords are those of the call, such as `check`.
+
+Without a method, these calls throw an `ArgumentError`.
+
+!!! warning "Experimental"
+    The interface for solvers is new in Julia 1.15 and may still change.
+"""
+solver_refactorize!(f, F::SparseFactorization, A; kws...) =
+    throw(ArgumentError(lazy"a $(typeof(F)) cannot be refactorized by `$(f)!`. Compute a new factorization with `$f`."))
+
+_solverrefactorize!(f::Fn, F, A; kws...) where {Fn} =
+    solver_refactorize!(f, F, _solvermatrix(_solvertype(f, A), A); kws...)
+
+lu!(F::SparseFactorization, A::SparseMaybeWrappedOrView; kws...) = _solverrefactorize!(lu, F, A; kws...)
+cholesky!(F::SparseFactorization, A::SparseMaybeWrappedOrView; kws...) =
+    _solverrefactorize!(cholesky, F, A; kws...)
+ldlt!(F::SparseFactorization, A::SparseMaybeWrappedOrView; kws...) = _solverrefactorize!(ldlt, F, A; kws...)

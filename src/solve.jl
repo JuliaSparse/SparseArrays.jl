@@ -26,11 +26,11 @@
 # with a dense right-hand side and `_sparse_rhs_solve` for a sparse one, and the other
 # `_sparse_*` helpers convert its factor and solution; `_factorization_ldiv` and
 # `_factorization_rdiv` are `\` and `/` of a factorization and a sparse right-hand side;
-# `_hermitian_ldiv` is the method of `\` for a Hermitian matrix that a solver factorizes by
-# `cholesky`; `_lu_eltype` is the eltype a solver takes a sparse matrix in for `lu`, and
+# `_symherm_ldiv` is `\` for a `Symmetric` or `Hermitian` matrix, and `_hermitian_ldiv` its
+# method for one that the default solver of `cholesky` takes; `_lu_eltype` is the eltype a solver takes a sparse matrix in for `lu`, and
 # `_lu_fallback` is `lu` for a matrix that no solver takes; `_symherm_det`, `_symherm_logdet`
 # and `_symherm_logabsdet` are `det`, `logdet` and `logabsdet` of a `Symmetric` or `Hermitian`
-# matrix that the solvers take;
+# matrix that the default solvers take, and `_symherm_bysolver` chooses them;
 # `_rdiv_factorization!` is `rdiv!` with a factorization of a solver, or its adjoint or transpose.
 #
 # Sections, in order:
@@ -389,6 +389,33 @@ function _hermitian_ldiv(A::HermOrSym{<:Any,<:SparseMatrixCSC}, B)
     return convert(AbstractArray{T}, \(lu(full), B))
 end
 
+# `\` for a `Symmetric` or `Hermitian` sparse matrix: a Hermitian matrix of floating-point
+# numbers whose `cholesky` has a default solver takes `_hermitian_ldiv`, and any other is
+# solved as the full sparse matrix by its structure, with the LU where it is not triangular,
+# as `\` of a sparse matrix that is not Hermitian.
+# A vector and a matrix right-hand side have a method each, as in LinearAlgebra.
+\(A::HermOrSym{<:Any,<:SparseMatrixCSCOrSubArray}, B::AbstractVector) =
+    _symherm_ldiv(_symherm_csc(A, eltype(A)), B)
+\(A::HermOrSym{<:Any,<:SparseMatrixCSCOrSubArray}, B::AbstractMatrix) =
+    _symherm_ldiv(_symherm_csc(A, eltype(A)), B)
+function _symherm_ldiv(A, B)
+    _cholesky_solves(A) && return _hermitian_ldiv(A, B)
+    S = SparseMatrixCSC(A)
+    return _convert_solution(_ldiv_eltype(S, B), _sparse_ldiv(identity, S, B, Val(false)))
+end
+_cholesky_solves(A::HermOrSym) = A isa RealHermSymComplexHerm &&
+    eltype(A) <: Union{AbstractFloat,Complex{<:AbstractFloat}} &&
+    default_solver(cholesky, _solvertype(cholesky, A, eltype(A), _solverindtype(A))) !== nothing
+
+# `A` as the same wrapper of a `SparseMatrixCSC{T}`, which shares the buffers of a
+# `SparseMatrixCSC` or a fixed pattern of one, and is a copy of any other parent
+_symherm_csc(A::HermOrSym, ::Type{T}) where {T} =
+    _symherm_wrap(A, convert(SparseMatrixCSC{T,_solverindtype(A)}, _cscparent(parent(A))))
+_cscparent(P::AbstractSparseMatrixCSC) = _unsafe_unfix(P)
+_cscparent(P) = SparseMatrixCSC(P)
+_symherm_wrap(A::Symmetric, P) = Symmetric(P, sym_uplo(A.uplo))
+_symherm_wrap(A::Hermitian, P) = Hermitian(P, sym_uplo(A.uplo))
+
 
 # ---- Sparse \ sparse and sparse / sparse triangle: a sparse solution ----
 
@@ -635,11 +662,27 @@ end
 # ---- `det`, `logdet` and `logabsdet` of a Hermitian matrix ----
 
 # LinearAlgebra takes these of a `Symmetric` or `Hermitian` matrix from its Bunch-Kaufman
-# factorization, which reads every element of a sparse matrix. A solver that factorizes `A` by
-# `cholesky` defines them to call these instead, which take the factorization that `\` takes:
-# the Cholesky factorization when `A` is positive definite, and otherwise the LU factorization
-# of the full matrix. A complex symmetric matrix, which is not Hermitian, takes the LU
+# factorization, which reads every element of a sparse matrix. Where the floating-point type of
+# `A` has a default solver for `lu`, they take the factorization that `\` takes instead: the
+# Cholesky factorization when `A` is positive definite and `cholesky` has a default solver,
+# and otherwise the LU factorization of the full matrix. A complex symmetric matrix, which is
+# not Hermitian, takes the LU factorization. Any other matrix keeps LinearAlgebra's
 # factorization.
+for (f, g) in ((:det, :_symherm_det), (:logdet, :_symherm_logdet), (:logabsdet, :_symherm_logabsdet))
+    @eval begin
+        LinearAlgebra.$f(A::RealHermSymComplexHerm{<:Real,<:SparseMatrixCSCOrSubArray}) = _symherm_bysolver($g, $f, A)
+        LinearAlgebra.$f(A::Symmetric{<:Complex,<:SparseMatrixCSCOrSubArray}) = _symherm_bysolver($g, $f, A)
+    end
+end
+function _symherm_bysolver(g::G, f::F, A) where {G,F}
+    _lu_solves(eltype(A), _solverindtype(A)) && return g(_symherm_csc(A, float(eltype(A))))
+    # LinearAlgebra's methods, which take the real part for a Hermitian matrix
+    return _symherm_real(A, f(LinearAlgebra._factorize(A; check = false)))
+end
+_lu_solves(::Type{T}, ::Type{Ti}) where {T<:Number,Ti} =
+    isconcretetype(T) && default_solver(lu, SparseMatrixCSC{float(T),Ti}) !== nothing
+_lu_solves(::Type, ::Type) = false
+
 function _symherm_detfactor(A::RealHermSymComplexHerm{<:Any,<:SparseMatrixCSC})
     F = cholesky(A; check = false)
     LinearAlgebra.issuccess(F) && return F
@@ -665,6 +708,8 @@ _symherm_sign(::Symmetric{<:Complex}, s) = s
 _symherm_sign(::HermOrSym, s) = sign(real(s))
 _symherm_real(::Symmetric{<:Complex}, x) = x
 _symherm_real(::HermOrSym, x) = real(x)
+_symherm_real(::HermOrSym, x::Tuple) = real.(x)
+_symherm_real(::Symmetric{<:Complex}, x::Tuple) = x
 
 function _symherm_logabsdet(A)
     d, s = _symherm_logabsdet_float(A)

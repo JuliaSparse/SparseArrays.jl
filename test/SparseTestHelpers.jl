@@ -319,7 +319,7 @@ SparseArrays.solver_factorize(f, ::MockSolver, A; kws...) =
 
 # A factorization that solves through `SparseArrays.solver_solve!` with a dense `lu`, and
 # checks that it is handed the arrays that the interface promises.
-struct MockLU{T,Ti,F} <: SparseArrays.SparseFactorization{T,Ti}
+mutable struct MockLU{T,Ti,F} <: SparseArrays.SparseFactorization{T,Ti}
     lu::F
 end
 MockLU(A::SparseMatrixCSC{T,Ti}) where {T,Ti} =
@@ -328,9 +328,15 @@ Base.size(F::MockLU) = size(F.lu)
 LinearAlgebra.aliasparts(F::MockLU) = (F.lu.factors,)
 function SparseArrays.solver_solve!(X::StridedVecOrMat{T}, F::MockLU{T}, B::StridedVecOrMat{T}, op) where {T}
     size(X) == size(B) && (X === B || !Base.mightalias(X, B)) &&
-        all(Y -> size(Y, 1) <= 1 || stride(Y, 1) == 1, (X, B)) || error("not the arrays promised")
+        all(Y -> (size(Y, 1) <= 1 || stride(Y, 1) == 1) &&
+            (size(Y, 2) <= 1 || stride(Y, 2) >= size(Y, 1)), (X, B)) || error("not the arrays promised")
     X === B || copyto!(X, B)
     return LinearAlgebra.ldiv!(op(F.lu), X)
+end
+function SparseArrays.solver_refactorize!(::typeof(LinearAlgebra.lu), F::MockLU{T},
+                                          A::SparseMatrixCSC) where {T}
+    F.lu = LinearAlgebra.lu(Matrix{T}(A))
+    return F
 end
 
 # A dual number of forward-mode automatic differentiation, the value `v` with its derivative

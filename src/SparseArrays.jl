@@ -22,7 +22,7 @@ using LinearAlgebra: AdjOrTrans, AdjointFactorization, TransposeFactorization, m
 import Base: +, -, *, \, /, ==, zero
 import Base: Matrix, Vector
 import LinearAlgebra: mul!, ldiv!, rdiv!, cholesky, adjoint!, diag, eigen, dot,
-    issymmetric, istril, istriu, ldlt, lu, qr, tr, transpose!, tril!, triu!, isdiag,
+    issymmetric, istril, istriu, ldlt, lu, qr, lu!, cholesky!, ldlt!, tr, transpose!, tril!, triu!, isdiag,
     cond, factorize, ishermitian, norm, opnorm, lmul!, rmul!, tril, triu,
     matop_dest, copytrito!, nonzeroinds
 
@@ -42,7 +42,7 @@ export AbstractSparseArray, AbstractSparseMatrix, AbstractSparseVector, Abstract
 
 public sparse!, spzeros!, sparselu, SparseLU, BTFPermutation,
     SparseSolver, GilbertPeierls, solver_matrixtype, solver_factorize, default_solver,
-    SparseFactorization, solver_solve!
+    SparseFactorization, solver_solve!, solver_refactorize!
 
 # helper function needed in sparsematrix, sparsevector and higherorderfns
 # `iszero` and `!iszero` don't guarantee to return a boolean but we need one that does
