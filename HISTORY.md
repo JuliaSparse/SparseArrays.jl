@@ -30,7 +30,7 @@ Changes on `main` that no release branch has yet.
   as one of `BigFloat` or of dual numbers, use a supernodal sparse LU written in Julia, with
   a fill-reducing ordering. `lu` returns that factorization, whose `F.L * F.U` equals
   `(F.Rs .* A)[F.p, F.q]`, instead of a `LinearAlgebra.LU` with sparse factors, and is
-  several times faster.
+  several times faster ([#1286]).
 * **Changed:** Every form of a sparse product follows one set of rules for zero
   coefficients and stored zeros, whatever wraps its operands ([#1150], [#1199], [#1209]).
 * **Changed:** `\`, `/`, `ldiv!` and `rdiv!` with a sparse factorization take any
@@ -1029,6 +1029,7 @@ Released with Julia v1.0.0 on 2018-08-08. SuiteSparse 4.4.5.
 [#1271]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1271
 [#1283]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1283
 [#1284]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1284
+[#1286]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1286
 [JuliaLang/julia#24980]: https://github.com/JuliaLang/julia/pull/24980
 [JuliaLang/julia#28242]: https://github.com/JuliaLang/julia/pull/28242
 [JuliaLang/julia#28469]: https://github.com/JuliaLang/julia/pull/28469
