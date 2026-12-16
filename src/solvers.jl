@@ -78,18 +78,32 @@ matrix of type `MT` when the call has no `alg`, or `nothing` if there is none. `
 [`SparseArrays.solver_matrixtype`](@ref).
 
 `\\`, `factorize`, `det`, `logdet` and `logabsdet` of a sparse matrix also use the default
-solvers. Only SparseArrays and SuiteSparse.jl add methods to this function. Another package
-must not: loading it would change the result of `lu(A)` in code that does not use it.
+solvers. Only SuiteSparse.jl adds methods to this function. Another package must not:
+loading it would change the result of `lu(A)` in code that does not use it. The solvers of
+SparseArrays are not methods of this function: one of them is the default only where this
+function returns `nothing`.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
 """
 default_solver(f, ::Type) = nothing
 
+# The solver that `f` of a matrix of type `MT` takes when the call has no `alg`: SuiteSparse.jl's
+# default solver, or else one of SparseArrays' own, or `nothing`. Every caller that needs the
+# default asks here, so that the order is decided in one place, and a solver of SparseArrays
+# never competes with a method of SuiteSparse.jl's by how specific its signature is.
+function _defaultsolver(f::F, ::Type{MT}) where {F,MT}
+    solver = default_solver(f, MT)
+    return solver === nothing ? _builtinsolver(f, MT) : solver
+end
+# The default solvers of SparseArrays, after SuiteSparse.jl's: none yet. Without a solver,
+# `lu` computes a `LinearAlgebra.LU` in Julia, and `\` and `factorize` take `sparselu`.
+_builtinsolver(f, ::Type) = nothing
+
 
 # ---- From any form of sparse matrix to the one a solver takes ----
 
-# the type that `solver_matrixtype` and `default_solver` are asked about, for `A`
+# the type that `solver_matrixtype` and `_defaultsolver` are asked about, for `A`
 _solvertype(f, A) = _solvertype(f, A, eltype(A), _solverindtype(A))
 _solvertype(f::typeof(lu), A) = _solvertype(f, A, _solvereltype(A), _solverindtype(A))
 _solvertype(::Union{typeof(lu),typeof(qr)}, A, ::Type{Tv}, ::Type{Ti}) where {Tv,Ti} =
@@ -133,7 +147,7 @@ end
 # `f(A)` with the solver `alg`, or the default one for `nothing`
 function _solverfactorize(f::F, alg::Union{Nothing,SparseSolver}, A; kws...) where {F}
     MT = _solvertype(f, A)
-    solver = alg === nothing ? default_solver(f, MT) : alg
+    solver = alg === nothing ? _defaultsolver(f, MT) : alg
     solver === nothing && return _unsolved(f, A; kws...)
     T = solver_matrixtype(f, solver, MT)
     T === nothing && _throwunsolvable(f, solver, A)
@@ -168,7 +182,7 @@ lu(A::Union{AbstractSparseMatrixCSC,SparseMatrixCSCSubArray,AdjOrTrans{<:Any,<:S
    p::LinearAlgebra.PivotingStrategy; kws...) = _pivoted(lu, A, p; kws...)
 qr(A::SparseMaybeWrappedOrView, p::LinearAlgebra.PivotingStrategy; kws...) = _pivoted(qr, A, p; kws...)
 function _pivoted(f::F, A, p; kws...) where {F}
-    default_solver(f, _solvertype(f, A)) === nothing || _throwpivoting(f)
+    _defaultsolver(f, _solvertype(f, A)) === nothing || _throwpivoting(f)
     return _unsolved(f, A, p; kws...)
 end
 @noinline _throwpivoting(f) = error(lazy"Pivoting strategies are not supported by the sparse `$f`. Call `$f` without one, or with the solver's keywords.")
@@ -239,7 +253,7 @@ end
 # whether a solver computes the `qr` factorization of `A`; otherwise `lq` is LinearAlgebra's
 # method for any matrix
 _qrsolves(alg::SparseSolver, A) = true
-_qrsolves(::Nothing, A) = default_solver(qr, _solvertype(qr, A)) !== nothing
+_qrsolves(::Nothing, A) = _defaultsolver(qr, _solvertype(qr, A)) !== nothing
 _unsolvedlq(A; kws...) = LinearAlgebra.lq!(LinearAlgebra.copy_similar(A, LinearAlgebra.lq_eltype(eltype(A))); kws...)
 
 
