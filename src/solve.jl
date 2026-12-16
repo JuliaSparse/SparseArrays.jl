@@ -408,7 +408,7 @@ function _cholesky_solves(A::HermOrSym)
     (A isa RealHermSymComplexHerm && eltype(A) <: Union{AbstractFloat,Complex{<:AbstractFloat}}) || return false
     Ti = _solverindtype(A)
     MT = _solvertype(cholesky, A, eltype(A), Ti)
-    alg = default_solver(cholesky, MT)
+    alg = _defaultsolver(cholesky, MT)
     alg === nothing && return false
     return _keepsindtype(solver_matrixtype(cholesky, alg, MT), Ti)
 end
@@ -576,7 +576,7 @@ _factorindtype(F::_LUSparseFactors) = indtype(F.factors)
 # and it has no default solver. A matrix of an abstract eltype goes to `lu`, which narrows it to
 # the values stored.
 _julia_lu(A::AbstractSparseMatrixCSC) =
-    isconcretetype(eltype(A)) && default_solver(lu, SparseMatrixCSC{eltype(A),indtype(A)}) === nothing
+    isconcretetype(eltype(A)) && _defaultsolver(lu, SparseMatrixCSC{eltype(A),indtype(A)}) === nothing
 _sparselu(A::AbstractSparseMatrixCSC) = _sparselu(A, nothing, :auto, true)
 
 lu(A::AbstractSparseMatrixCSC; alg::Union{Nothing,SparseSolver} = nothing, kws...) =
@@ -606,7 +606,7 @@ function _lu_fallback(A::AbstractSparseMatrixCSC, ::Type{T}; check::Bool = true,
                       allowsingular::Bool = false, kws...) where {T}
     isempty(kws) || throw(ArgumentError(string("`lu` of a ", typeof(A), " takes only the keywords ",
         "`check` and `allowsingular`, not `", join(keys(kws), "`, `"), "`: those are for the sparse ",
-        "solvers, ", _julia_lu(spzeros(0, 0)) ? "which come with SuiteSparse.jl" :
+        "solvers, ", !_suitesparse_loaded() ? "which come with SuiteSparse.jl" :
         "which take real and complex matrices of floating-point, integer or rational elements with `Int32` or `Int64` indices")))
     return _generic_lu(A, T; check, allowsingular)
 end
@@ -680,7 +680,7 @@ function _symherm_bysolver(g::G, f::F, A) where {G,F}
     return _symherm_real(A, f(LinearAlgebra._factorize(A; check = false)))
 end
 _lu_solves(::Type{T}, ::Type{Ti}) where {T<:Number,Ti} =
-    isconcretetype(T) && default_solver(lu, SparseMatrixCSC{float(T),Ti}) !== nothing
+    isconcretetype(T) && _defaultsolver(lu, SparseMatrixCSC{float(T),Ti}) !== nothing
 _lu_solves(::Type, ::Type) = false
 
 function _symherm_detfactor(A::RealHermSymComplexHerm{<:Any,<:SparseMatrixCSC})

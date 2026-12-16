@@ -11,6 +11,7 @@
 #
 # Sections, in order:
 # - The interface
+# - The project's default solvers
 # - From any form of sparse matrix to the one a solver takes
 # - The entry methods
 # - `lq`, through `qr`
@@ -26,8 +27,12 @@
 Supertype of the solvers that factorize a sparse matrix. A solver is passed as the keyword
 `alg` of `lu`, `cholesky`, `ldlt` or `qr`, as in
 `lu(A; alg = SparseArrays.GilbertPeierls())`. A subtype defines
-[`SparseArrays.solver_matrixtype`](@ref) and [`SparseArrays.solver_factorize`](@ref); its
-fields can hold options.
+[`SparseArrays.solver_matrixtype`](@ref) and [`SparseArrays.solver_factorize`](@ref).
+
+The keywords of the call, such as `check`, are the options of that one factorization, and
+reach `solver_factorize`; the solvers of SparseArrays and SuiteSparse.jl take all their
+options as keywords. Fields of a solver carry options to every call that it is passed to, for
+a caller that chooses the solver but cannot give the call its keywords.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
@@ -61,14 +66,32 @@ Compute the factorization `f`, one of `lu`, `cholesky`, `ldlt` and `qr`, of `A` 
 `alg`. The type of `A` is the one that [`SparseArrays.solver_matrixtype`](@ref) returned. `A`
 may be the caller's own matrix, so the method must not change it, and must copy what it keeps.
 
-The keywords are those of the call, without `alg`. `lu`, `cholesky` and `ldlt` take
-`check::Bool = true`, for whether to throw when the factorization fails; a solver that cannot
-return a failed factorization throws an `ArgumentError` for `check = false`.
+The keywords are those of the call, without `alg`. A solver may take any, and gives those
+it shares with others the same name and meaning:
+
+* `check::Bool = true`, for `lu`, `cholesky` and `ldlt`: whether to throw when the
+  factorization fails. With `check = false`, `issuccess(F)` tells.
+* `allowsingular::Bool = false`, for `lu`, as for dense `lu`: whether a singular matrix
+  whose factors are finite, with zeros on the diagonal of `U`, is a success. Then
+  `check = true` does not throw for it, and `issuccess(F; allowsingular = true)` is `true`.
+* `q`, for `lu`, and `perm`, for `cholesky` and `ldlt`: a permutation vector, the
+  fill-reducing order of the columns to use instead of the solver's own.
+
+A solver throws an `ArgumentError` for a keyword that it does not take, naming those it
+takes, and for a value that it does not support, such as `check = false` from one that
+cannot return a failed factorization.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
 """
 function solver_factorize end
+
+# Throws the `ArgumentError` of the solver `alg` for the keywords `kws` of `f`, `kws` not
+# empty, that it does not take, naming those it takes, `names`.
+@noinline _throwsolverkeywords(f, alg, kws, names::Tuple{Vararg{Symbol}}) =
+    throw(ArgumentError(LazyString("`", nameof(typeof(alg)), "` takes the keywords ", _keywordlist(names),
+        " of `", f, "`, not ", _keywordlist(keys(kws)))))
+_keywordlist(names) = join(map(n -> string('`', n, '`'), collect(names)), ", ", " and ")
 
 """
     SparseArrays.default_solver(f, ::Type{MT})
@@ -93,18 +116,158 @@ the default solvers, and call more on their factorizations than a solve:
   for a wide one, as `lq` does.
 - `qr` takes the keyword `tol`, and its factorization defines `rank`.
 
-Only SparseArrays and SuiteSparse.jl add methods to this function. Another package must not:
-loading it would change the result of `lu(A)` in code that does not use it.
+Only SuiteSparse.jl adds methods to this function. Another package must not:
+loading it would change the result of `lu(A)` in code that does not use it. The solvers of
+SparseArrays are not methods of this function: one of them is the default only where this
+function returns `nothing`. A project can choose another default solver with a preference,
+which comes first; see [Choosing a project's default solver](@ref man-sparse-default-solver).
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
 """
 default_solver(f, ::Type) = nothing
 
+# The solver that `f` of a matrix of type `MT` takes when the call has no `alg`: SuiteSparse.jl's
+# default solver, or else one of SparseArrays' own, or `nothing`. Every caller that needs the
+# default asks here, so that the order is decided in one place, and a solver of SparseArrays
+# never competes with a method of SuiteSparse.jl's by how specific its signature is.
+function _defaultsolver(f::F, ::Type{MT}) where {F,MT}
+    solver = default_solver(f, MT)
+    return solver === nothing ? _builtinsolver(f, MT) : solver
+end
+# The default solvers of SparseArrays, after SuiteSparse.jl's: none yet. Without a solver,
+# `lu` computes a `LinearAlgebra.LU` in Julia, and `\` and `factorize` take `sparselu`.
+_builtinsolver(f, ::Type) = nothing
+
+# The solver that a call of `f` without `alg` takes for a matrix of type `MT`: the project's
+# default solver, if it takes `MT` and the call throws when the factorization fails, or else
+# `_defaultsolver`. A call with `check = false`, such as LinearAlgebra's `det` makes, needs a
+# failed factorization, which a solver need not return, so it keeps `_defaultsolver`. So do
+# `\`, `factorize` and the determinants where they choose between their routes, which ask
+# `_defaultsolver` directly; the factorizations they then call take the project's solver.
+function _calldefaultsolver(f::F, ::Type{MT}, check::Bool) where {F,MT}
+    solver = check ? _projectsolver(f, MT) : nothing
+    return solver === nothing ? _defaultsolver(f, MT) : solver
+end
+_checks(kws) = get(kws, :check, true) !== false
+
+
+# ---- The project's default solvers ----
+
+# A project chooses the default solver of a factorization with a preference of SparseArrays,
+# such as `lu = "SparseArrays.GilbertPeierls"` under `[preferences.SparseArrays]` in its
+# `Project.toml` or `LocalPreferences.toml`. The preferences are read as SparseArrays is
+# precompiled, which Julia records, as Preferences.jl does, so that changing one compiles it
+# again. Without one, each default is the constant `nothing`, and `_calldefaultsolver` is
+# `_defaultsolver`. A solver of SparseArrays is constructed then; one of another package is
+# a `_NamedSolver`, found among the loaded packages when it is first used.
+const _SOLVER_PREFERENCES = ("lu", "cholesky", "ldlt", "qr")
+
+mutable struct _NamedSolver
+    const name::String
+    const path::Vector{Symbol}
+    @atomic solver::Union{Nothing,SparseSolver}
+end
+
+# the project's default solver of `f`, if it takes a matrix of type `MT`
+_projectsolver(f::F, ::Type{MT}) where {F,MT} = _takes(f, _resolve(f, _preferredsolver(f)), MT)
+_preferredsolver(f) = nothing
+_preferredsolver(::typeof(lu)) = _PROJECT_SOLVERS.lu
+_preferredsolver(::typeof(cholesky)) = _PROJECT_SOLVERS.cholesky
+_preferredsolver(::typeof(ldlt)) = _PROJECT_SOLVERS.ldlt
+_preferredsolver(::typeof(qr)) = _PROJECT_SOLVERS.qr
+_takes(f, ::Nothing, ::Type) = nothing
+_takes(f::F, solver::SparseSolver, ::Type{MT}) where {F,MT} =
+    solver_matrixtype(f, solver, MT) === nothing ? nothing : solver
+
+_resolve(f, solver::Union{Nothing,SparseSolver}) = solver
+# A package that is not loaded is an error, except while a package is precompiled, which
+# loads only its dependencies: there, the call takes the default solver without it.
+function _resolve(f, s::_NamedSolver)
+    solver = @atomic :acquire s.solver
+    solver === nothing || return solver
+    root = _loadedpackage(first(s.path))
+    if root === nothing
+        Base.generating_output() && return nothing
+        throw(ArgumentError(lazy"the project's preferences name $(s.name) as a default solver of SparseArrays, but $(first(s.path)) is not loaded. Load it, as with `using $(first(s.path))`, or remove the preference."))
+    end
+    solver = _checkcomputes(f, _namedsolver(root, s.path, s.name), s.name)
+    Base.generating_output() || @atomic :release s.solver = solver
+    return solver
+end
+function _loadedpackage(name::Symbol)
+    found = nothing
+    for m in Base.loaded_modules_array()
+        nameof(m) === name || continue
+        found === nothing ||
+            throw(ArgumentError(lazy"the project's preferences name a solver of $name, but two loaded packages have that name"))
+        found = m
+    end
+    return found
+end
+
+# the solver that `name`, the path `path` from the module `root`, names, constructed with no
+# arguments
+function _namedsolver(root::Module, path::Vector{Symbol}, name::String)
+    m = root
+    for i in 2:length(path)
+        isdefined(m, path[i]) ||
+            throw(ArgumentError(lazy"the solver $name of the project's preferences is not defined: $m has no $(path[i])"))
+        x = getglobal(m, path[i])
+        i == length(path) && return _constructsolver(x, name)
+        x isa Module ||
+            throw(ArgumentError(lazy"the solver $name of the project's preferences is not defined: $m.$(path[i]) is not a module"))
+        m = x
+    end
+end
+function _constructsolver(T, name)
+    T isa Type && T <: SparseSolver ||
+        throw(ArgumentError(lazy"the preference $name of SparseArrays is not a solver: it must name a subtype of `SparseArrays.SparseSolver`"))
+    applicable(T) ||
+        throw(ArgumentError(lazy"the solver $name of the project's preferences must be constructed with no arguments, as $name()"))
+    return T()
+end
+
+# `solver`, if it computes the factorization `f` of some matrix: it has a method of
+# `solver_matrixtype` for `f` besides the fallback
+function _checkcomputes(f, solver::SparseSolver, name)
+    length(methods(solver_matrixtype, (typeof(f), typeof(solver), Type))) > 1 ||
+        throw(ArgumentError(lazy"the preference `$f = $(repr(name))` of SparseArrays names a solver that does not compute the `$f` factorization"))
+    return solver
+end
+
+# The preferences, read as SparseArrays is precompiled. An unknown key is a warning, so that a
+# project shared with a later Julia can name a factorization that this one does not know; a
+# value that names no solver is an error.
+function _projectsolvers()
+    uuid = Base.PkgId(@__MODULE__).uuid
+    prefs = Base.get_preferences(uuid)
+    if Base.generating_output()
+        foreach(key -> Base.record_compiletime_preference(uuid, key), _SOLVER_PREFERENCES)
+    end
+    for key in keys(prefs)
+        key in _SOLVER_PREFERENCES ||
+            @warn "SparseArrays has no preference $key; its preferences are $(join(_SOLVER_PREFERENCES, ", ")), each the name of a solver."
+    end
+    return (lu = _parsesolver(lu, prefs), cholesky = _parsesolver(cholesky, prefs),
+            ldlt = _parsesolver(ldlt, prefs), qr = _parsesolver(qr, prefs))
+end
+function _parsesolver(f, prefs::Dict{String,Any})
+    key = string(f)
+    haskey(prefs, key) || return nothing
+    name = prefs[key]
+    path = name isa String ? split(name, '.') : String[]
+    length(path) >= 2 && all(Base.isidentifier, path) ||
+        throw(ArgumentError(lazy"the preference `$key = $(repr(name))` of SparseArrays must name a solver type with its module, as \"Package.Type\" or \"Package.Module.Type\""))
+    syms = Symbol.(path)
+    first(syms) === nameof(@__MODULE__) || return _NamedSolver(name, syms, nothing)
+    return _checkcomputes(f, _namedsolver(@__MODULE__, syms, name), name)
+end
+
 
 # ---- From any form of sparse matrix to the one a solver takes ----
 
-# the type that `solver_matrixtype` and `default_solver` are asked about, for `A`
+# the type that `solver_matrixtype` and `_defaultsolver` are asked about, for `A`
 _solvertype(f, A) = _solvertype(f, A, eltype(A), _solverindtype(A))
 _solvertype(f::typeof(lu), A) = _solvertype(f, A, _solvereltype(A), _solverindtype(A))
 _solvertype(::Union{typeof(lu),typeof(qr)}, A, ::Type{Tv}, ::Type{Ti}) where {Tv,Ti} =
@@ -148,7 +311,7 @@ end
 # `f(A)` with the solver `alg`, or the default one for `nothing`
 function _solverfactorize(f::F, alg::Union{Nothing,SparseSolver}, A; kws...) where {F}
     MT = _solvertype(f, A)
-    solver = alg === nothing ? default_solver(f, MT) : alg
+    solver = alg === nothing ? _calldefaultsolver(f, MT, _checks(kws)) : alg
     solver === nothing && return _unsolved(f, A; kws...)
     T = solver_matrixtype(f, solver, MT)
     T === nothing && _throwunsolvable(f, solver, A)
@@ -183,7 +346,7 @@ lu(A::Union{AbstractSparseMatrixCSC,SparseMatrixCSCSubArray,AdjOrTrans{<:Any,<:S
    p::LinearAlgebra.PivotingStrategy; kws...) = _pivoted(lu, A, p; kws...)
 qr(A::SparseMaybeWrappedOrView, p::LinearAlgebra.PivotingStrategy; kws...) = _pivoted(qr, A, p; kws...)
 function _pivoted(f::F, A, p; kws...) where {F}
-    default_solver(f, _solvertype(f, A)) === nothing || _throwpivoting(f)
+    _defaultsolver(f, _solvertype(f, A)) === nothing || _throwpivoting(f)
     return _unsolved(f, A, p; kws...)
 end
 @noinline _throwpivoting(f) = error(lazy"Pivoting strategies are not supported by the sparse `$f`. Call `$f` without one, or with the solver's keywords.")
@@ -254,7 +417,7 @@ end
 # whether a solver computes the `qr` factorization of `A`; otherwise `lq` is LinearAlgebra's
 # method for any matrix
 _qrsolves(alg::SparseSolver, A) = true
-_qrsolves(::Nothing, A) = default_solver(qr, _solvertype(qr, A)) !== nothing
+_qrsolves(::Nothing, A) = _calldefaultsolver(qr, _solvertype(qr, A), true) !== nothing
 _unsolvedlq(A; kws...) = LinearAlgebra.lq!(LinearAlgebra.copy_similar(A, LinearAlgebra.lq_eltype(eltype(A))); kws...)
 
 
@@ -456,9 +619,14 @@ memory and, where the solver can, its analysis of the pattern of the matrix that
 factorized. `lu!(F, A)`, `cholesky!(F, A)` and `ldlt!(F, A)` call this for any form of sparse
 matrix `A`, converted as for [`SparseArrays.solver_matrixtype`](@ref) to a `SparseMatrixCSC`,
 or for `cholesky` and `ldlt` a `Hermitian` or complex `Symmetric` of one, with the element and
-index types of `A`. `A` may be the caller's own matrix, so the method must not change it. The
-keywords are those of the call, such as `check`. SparseArrays never calls it while another task
-uses `F`.
+index types of `A`. `A` may be the caller's own matrix, so the method must not change it.
+
+The keywords are those of the call: `check`, and for `lu` `allowsingular`, `q` and for
+`cholesky` and `ldlt` `perm`, as for [`SparseArrays.solver_factorize`](@ref), and
+`reuse_symbolic::Bool = true`, whether to reuse the analysis of the pattern of the matrix
+that `F` factorized; with `false`, or a given `q` or `perm`, the pattern of `A` is analyzed
+anew. A solver throws an `ArgumentError` for a keyword that it does not take, naming those
+it takes. SparseArrays never calls it while another task uses `F`.
 
 Without a method, these calls throw an `ArgumentError`.
 
