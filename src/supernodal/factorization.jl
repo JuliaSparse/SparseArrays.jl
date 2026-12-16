@@ -29,9 +29,12 @@ are the default ones of [`SparseArrays.sparselu`](@ref), from SuiteSparse.jl; wi
 the columns keep their natural order. The matching needs a floating-point element type, and
 without it partial pivoting alone keeps the factorization stable.
 
-`lu(A; alg = SparseArrays.SupernodalSolver())` takes the keywords `check` and `q`, a column
-ordering to use instead of the fill-reducing one, a permutation of `1:n` or `0:n-1`; the
-factorization still postorders it by its elimination tree, so `F.q` can differ from it.
+`lu(A; alg = SparseArrays.SupernodalSolver())` takes the keywords `check` and
+`allowsingular` of dense `lu`, and `q`, a column ordering to use instead of the
+fill-reducing one, a permutation of `1:n` or `0:n-1`; the factorization still postorders
+it by its elimination tree, so `F.q` can differ from it. With `allowsingular = true`, a
+singular `A` whose factors are finite, with zeros on the diagonal of `U`, is not an error,
+and `issuccess(F; allowsingular = true)` is `true` for it.
 
 The factorization `F` has the components `L` (unit lower triangular, m×min(m, n)), `U`
 (upper triangular, min(m, n)×n), `p` and `q`, the row and column permutations, and `Rs`,
@@ -74,7 +77,8 @@ function solver_matrixtype(::typeof(lu), ::SupernodalSolver, ::Type{<:SparseMatr
     return T === nothing ? nothing : SparseMatrixCSC{T,Ti}
 end
 solver_factorize(::typeof(lu), ::SupernodalSolver, A::SparseMatrixCSC; check::Bool = true,
-                 q::Union{Nothing, AbstractVector{<:Integer}} = nothing) = supernodal_lu(A; check, q)
+                 allowsingular::Bool = false, q::Union{Nothing, AbstractVector{<:Integer}} = nothing) =
+    supernodal_lu(A; check, allowsingular, q)
 # SuiteSparse.jl's UMFPACK, more specific, takes the eltypes and index types it factorizes
 default_solver(::typeof(lu), ::Type{MT}) where {MT<:SparseMatrixCSC{<:Number}} =
     _lueltype(eltype(MT)) === nothing ? nothing : SupernodalSolver()
@@ -85,15 +89,16 @@ default_solver(::typeof(lu), ::Type{MT}) where {MT<:SparseMatrixCSC{<:Number}} =
 # Supernodal LU factorization of the sparse matrix `A`, in the eltype `_factor_eltype`
 # gives. `ordering` and `matching` are as for `_analyze_and_factor`, and `q` is a column
 # order to use in place of the fill-reducing one, one- or zero-based. `check = true` throws
-# `SingularException` when the factorization did not succeed.
+# `SingularException` when the factorization did not succeed, as `allowsingular` decides.
 function supernodal_lu(
-        A::AbstractSparseMatrixCSC; check::Bool = true, ordering::Symbol = :auto,
-        matching::Union{Symbol, Bool} = :auto, q::Union{Nothing, AbstractVector{<:Integer}} = nothing
+        A::AbstractSparseMatrixCSC; check::Bool = true, allowsingular::Bool = false,
+        ordering::Symbol = :auto, matching::Union{Symbol, Bool} = :auto,
+        q::Union{Nothing, AbstractVector{<:Integer}} = nothing
     )
     qinit = _column_order(q, size(A, 2))
     S = convert(SparseMatrixCSC{_factor_eltype(A), SparseArrays.indtype(A)}, A)
     F = _analyze_and_factor(S, ordering, matching, qinit)
-    check && _checksuccess(F)
+    check && _checksuccess(F, allowsingular)
     return F
 end
 
@@ -116,10 +121,13 @@ function _column_order(q::Union{Nothing, AbstractVector{<:Integer}}, n::Int)
 end
 
 # A factorization fails when the matrix is structurally singular, a pivot is zero or a
-# pivot is not finite.
-LinearAlgebra.issuccess(F::SupernodalLU) = F.finite && !F.matchfail && F.zeropiv == 0
+# pivot is not finite. The first two leave valid factors with a rank-deficient U, which
+# `allowsingular = true` accepts, as for dense `lu`.
+LinearAlgebra.issuccess(F::SupernodalLU; allowsingular::Bool = false) =
+    F.finite && (allowsingular || (!F.matchfail && F.zeropiv == 0))
 
-_checksuccess(F::SupernodalLU) = issuccess(F) || throw(SingularException(F.zeropiv))
+_checksuccess(F::SupernodalLU, allowsingular::Bool = false) =
+    issuccess(F; allowsingular) || throw(SingularException(F.zeropiv))
 
 Base.size(F::SupernodalLU) = (F.m, F.n)
 
@@ -258,7 +266,8 @@ end
 # the column order `q` when given.
 function solver_refactorize!(
         ::typeof(lu), F::SupernodalLU{Tv, Ti}, A::SparseMatrixCSC; check::Bool = true,
-        reuse_symbolic::Bool = true, q::Union{Nothing, AbstractVector{<:Integer}} = nothing
+        allowsingular::Bool = false, reuse_symbolic::Bool = true,
+        q::Union{Nothing, AbstractVector{<:Integer}} = nothing
     ) where {Tv, Ti}
     Tv <: Real && !(eltype(A) <: Real) && throw(ArgumentError(
         "cannot refactorize the real $(typeof(F)) with a matrix of eltype $(eltype(A)); use lu(A) instead"))
@@ -278,7 +287,7 @@ function solver_refactorize!(
                 f === :lock || setfield!(F, f, getfield(G, f))
             end
         end
-        check && _checksuccess(F)
+        check && _checksuccess(F, allowsingular)
     end
     return F
 end

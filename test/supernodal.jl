@@ -293,6 +293,16 @@ end
     A = sparse(T[1 2; 0 0])
     @test_throws SingularException slu(A)
     @test !issuccess(slu(A; check = false))
+    # a rank-deficient U is accepted, as by dense `lu`, but a solve still throws
+    F = slu(A; allowsingular = true)
+    @test !issuccess(F) && issuccess(F; allowsingular = true)
+    @test det(F) == 0
+    @test_throws SingularException F \ T[1, 2]
+    @test_throws SingularException lu!(F, A)
+    @test lu!(F, A; allowsingular = true) === F
+    # the default `lu` of an eltype that UMFPACK does not take keeps the keyword
+    Abig = SparseMatrixCSC{big(T)}(A)
+    @test issuccess(lu(Abig; allowsingular = true); allowsingular = true)
 end
 
 @testset "refactorization, reuse_symbolic = $reuse" for reuse in (true, false)
