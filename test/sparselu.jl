@@ -401,17 +401,14 @@ end
 end
 end
 
-@testset "lu of an eltype that no solver takes, $T" for T in (DualNumber, (@static COMPREHENSIVE ? (BigFloat, Complex{BigFloat}) : ())...)
-    # A = P'LU in exact arithmetic, with the first pivot below the diagonal and fill-in
-    # that cancels; the derivative of a `DualNumber` entry is its row
+@testset "lu of an eltype that SuiteSparse.jl does not take, $T" for T in (DualNumber, (@static COMPREHENSIVE ? (BigFloat, Complex{BigFloat}) : ())...)
+    # the first pivot is below the diagonal; the derivative of a `DualNumber` entry is its row
     M = [0 1 2.5 1; 4 2 0 1; 1 0.5 1 4.75; 2 3 1 0.5]
     A = sparse(T <: DualNumber ? DualNumber.(M, [i * !iszero(M[i, j]) for i in 1:4, j in 1:4]) : T.(M))
     F = lu(A)
-    @test F isa LU{T,SparseMatrixCSC{T,Int}}
-    @test F.p == [2, 4, 1, 3]
+    @test F isa SparseArrays.Supernodal.SupernodalLU{T}
     x = T.(1:4)
-    # `\` and `factorize` take `sparselu`, which orders the matrix to reduce fill
-    @test factorize(A) isa SparseLU{T}
+    @test factorize(A) isa SparseArrays.Supernodal.SupernodalLU{T}
     @test (A \ (A * x))::Vector{T} ≈ x
     # a sparse right-hand side has a sparse solution, as with the solvers
     Bs = sparse(T.([1 0; 0 0; 0 0; 0 2]))
@@ -420,27 +417,25 @@ end
         @test mismatch(B / op(F), Matrix(B) / op(Matrix(A)); approx=true, Ti=Int) === nothing
     end
     @static if COMPREHENSIVE
-        @test mismatch(F.L * F.U, Matrix(A)[F.p, :]) === nothing
-        @test A' \ (A' * x) == x
-        @test transpose(A) \ (transpose(A) * x) == x
-        @test det(F) == det(Matrix(A))
+        @test F.L * F.U ≈ (F.Rs .* A)[F.p, F.q]
+        @test A' \ (A' * x) ≈ x
+        @test transpose(A) \ (transpose(A) * x) ≈ x
+        @test det(F) ≈ det(Matrix(A))
         S = sparse(T[1 1; 1 1])
-        @test_throws SingularException(2) lu(S)
+        @test_throws SingularException lu(S)
         @test !issuccess(lu(S; check = false))
         @test S == sparse(T[1 1; 1 1])
-        # the keywords of UMFPACK are not taken
-        @test_throws ArgumentError lu(A; q = [1, 2, 3, 4])
         # an abstract eltype takes the eltype of its values
         N = SparseMatrixCSC{Number}(A)
-        @test lu(N) isa LU{T}
+        @test lu(N) isa SparseArrays.Supernodal.SupernodalLU{T}
         # a number without `float` takes the same route
         O = sparse(OpCount.(M))
-        @test lu(O) isa LU{OpCount{Float64}}
+        @test lu(O) isa SparseArrays.Supernodal.SupernodalLU{OpCount{Float64}}
         @test getfield.(O \ OpCount.(1.0:4.0), :x) ≈ M \ (1:4)
-        # the factors of `lu` together are counted by the index type too
+        # a narrow index type; the supernodal LU orders the arrow so that it does not fill
         arrow = sparse([1:12; fill(1, 11); 2:12], [1:12; 2:12; fill(1, 11)], T.([fill(4, 12); fill(1, 22)]))
         A8 = SparseMatrixCSC{T,Int8}(arrow)
-        @test_throws ArgumentError lu(A8)
+        @test lu(A8) \ T.(1:12) ≈ Matrix(arrow) \ T.(1:12)
     end
 end
 
@@ -457,9 +452,7 @@ end
     x0 = A0 \ (1:n)
     @test getfield.(x, :v) ≈ x0
     @test getfield.(x, :d) ≈ -(A0 \ x0)
-    F = lu(A)
-    @test F isa LU{DualNumber,SparseMatrixCSC{DualNumber,Int}}
-    @test nnz(F.factors) == nnz(A)
+    @test lu(A) isa SparseArrays.Supernodal.SupernodalLU{DualNumber}
 end
 
 end # module SparseLUTests

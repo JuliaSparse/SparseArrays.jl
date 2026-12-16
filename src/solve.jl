@@ -323,12 +323,12 @@ end
 _solve_factor(F) = F
 _solve_factor(D::Diagonal) = Diagonal(Vector(diag(D)))
 _sparse_solve(op, F, B) = \(op(_solve_factor(F)), B)
-# The eltype that dense `\` gives, in floating point: the sparse factorizations work in
-# floating point, so the solution for a matrix of rationals stays in floating point. It is
-# `nothing` for an abstract eltype, which has no `one` and whose solution is returned as the
-# solver gives it.
+# The eltype that dense `\` gives, in floating point for rationals: the sparse
+# factorizations work in floating point, so the solution for a matrix of rationals stays in
+# floating point. A number type without `float` keeps its own. It is `nothing` for an
+# abstract eltype, which has no `one` and whose solution is returned as the solver gives it.
 _ldiv_eltype(A, B) = isconcretetype(eltype(A)) && isconcretetype(eltype(B)) ?
-    float(typeof(one(eltype(A)) \ one(eltype(B)))) : nothing
+    _factoreltype(typeof(one(eltype(A)) \ one(eltype(B)))) : nothing
 # The sparse LU works in double precision and the QR and LQ in the precision of the matrix,
 # so their solution is converted to that eltype, and for the QR and LQ a matrix of a narrower
 # eltype than that is converted before it is factorized.
@@ -622,7 +622,8 @@ LinearAlgebra._lu(A::AbstractSparseMatrixCSC; kwargs...) = lu(A; kwargs...)
 function factorize(A::AbstractSparseMatrixCSC)
     square = _julia_lu(A) ? _sparselu : lu
     return _bystructure(A, A -> Diagonal(diag(A)), A -> LowerTriangular(A), A -> UpperTriangular(A),
-                        _julia_lu(A) ? square : A -> factorize(Hermitian(A)), square, qr, lq)
+                        A -> _cholesky_solves(Hermitian(A)) ? factorize(Hermitian(A)) : square(A),
+                        square, qr, lq)
 end
 
 function factorize(A::RealHermSymComplexHerm{<:Union{Float32,Float64},<:AbstractSparseMatrixCSC})
@@ -684,8 +685,10 @@ _lu_solves(::Type{T}, ::Type{Ti}) where {T<:Number,Ti} =
 _lu_solves(::Type, ::Type) = false
 
 function _symherm_detfactor(A::RealHermSymComplexHerm{<:Any,<:SparseMatrixCSC})
-    F = cholesky(A; check = false)
-    LinearAlgebra.issuccess(F) && return F
+    if _cholesky_solves(A)
+        F = cholesky(A; check = false)
+        LinearAlgebra.issuccess(F) && return F
+    end
     return _symherm_lu(A)
 end
 _symherm_detfactor(A::Symmetric{<:Complex,<:SparseMatrixCSC}) = _symherm_lu(A)

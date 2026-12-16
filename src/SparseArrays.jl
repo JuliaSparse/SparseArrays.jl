@@ -41,7 +41,7 @@ export AbstractSparseArray, AbstractSparseMatrix, AbstractSparseVector, Abstract
     sparse_hcat, sparse_vcat, sparse_hvcat, getcolptr, getrowval, getnzval, btfperm, sprank
 
 public sparse!, spzeros!, sparselu, SparseLU, BTFPermutation,
-    SparseSolver, GilbertPeierls, solver_matrixtype, solver_factorize, default_solver,
+    SparseSolver, GilbertPeierls, SupernodalSolver, solver_matrixtype, solver_factorize, default_solver,
     SparseFactorization, solver_solve!, solver_refactorize!,
     SparseOrdering, SymmetricOrdering, ColumnOrdering, ordering_permute!, default_ordering
 
@@ -495,6 +495,8 @@ include("solve.jl")
 # JuliaSparse/SuiteSparse.jl.
 include("btfperm.jl")
 include("sparselu.jl")
+include("supernodal/Supernodal.jl")
+using .Supernodal: SupernodalSolver
 
 zero(a::AbstractSparseArray{Tv,Ti}) where {Tv,Ti} = spzeros(Tv, Ti, size(a)...)
 

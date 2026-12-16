@@ -59,8 +59,8 @@ loaded, as Julia loads an extension. SuiteSparse.jl owns `UMFPACK`, `CHOLMOD`, `
 compatibility; those are not constants, so new code uses
 `SuiteSparse.CHOLMOD`. SparseArrays loads it also while a `juliac` app is compiled, which
 bundles the libraries of the packages in its manifest only, so an app that calls the solvers
-adds SuiteSparse.jl to its project. If it cannot be loaded,
-`lu` and `\` of a square matrix take `sparselu`, whose blocks keep their natural order.
+adds SuiteSparse.jl to its project. If it cannot be loaded, `lu` and `\` of a square
+matrix take the supernodal LU, whose columns keep their natural order.
 
 The tests here must pass whether or not SuiteSparse.jl is loaded. A test of a sparse `lu`,
 `qr`, `cholesky`, `ldlt` or `factorize` of a floating-point, integer or rational eltype, of
@@ -83,7 +83,10 @@ solvers plug into and the methods of `cholesky`, `ldlt` and `qr`; `btfperm.jl` h
 solve and LU behind `\` with a sparse right-hand side, and `lu` of an eltype that no solver
 takes;
 `linalg.jl` holds `dot`, `kron`, norms and the LinearAlgebra wrappers; the shared dispatch
-aliases live in `SparseArrays.jl`.
+aliases live in `SparseArrays.jl`. `src/supernodal/` is the submodule `Supernodal`, the
+supernodal LU of `SupernodalSolver`, the default `lu` of the eltypes that SuiteSparse.jl
+does not take; its matching and analysis are ported from LinearSolve.jl, and its suite is
+`test/supernodal.jl`.
 
 ## Commands
 

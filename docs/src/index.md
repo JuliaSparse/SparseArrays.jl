@@ -879,6 +879,7 @@ SparseArrays.SparseFactorization
 SparseArrays.solver_solve!
 SparseArrays.solver_refactorize!
 SparseArrays.GilbertPeierls
+SparseArrays.SupernodalSolver
 SparseArrays.SparseOrdering
 SparseArrays.SymmetricOrdering
 SparseArrays.ColumnOrdering
