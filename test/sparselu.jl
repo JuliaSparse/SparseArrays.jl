@@ -99,6 +99,20 @@ end
     @test_throws "must return an integer" sparselu(A; ordering = MockSymmetricOrdering(1.5, true))
 end
 
+@testset "ordering_permute!: a column ordering of a rectangular pattern" begin
+    # a tall 5×3 pattern is ordered padded with two empty columns, which are dropped
+    colptr, rowval = [1, 3, 4, 6], [1, 5, 2, 3, 4]
+    perm = zeros(Int, 3)
+    @test SparseArrays.ordering_permute!(perm, MockColumnOrdering(), copy(colptr), copy(rowval), 5) === missing
+    padded = zeros(Int, 5)
+    SparseArrays.ordering_permute!(padded, MockColumnOrdering(), [colptr; 6; 6], copy(rowval))
+    @test perm == filter(<=(3), padded) == 3:-1:1
+    # a wide 2×4 pattern is ordered as it is
+    perm = zeros(Int, 4)
+    @test SparseArrays.ordering_permute!(perm, MockColumnOrdering(), [1, 2, 3, 3, 4], [2, 1, 2], 2) === missing
+    @test perm == 4:-1:1
+end
+
 @testset "sparse solves cost their reach" begin
     # a unit lower bidiagonal matrix and a right-hand side near the end: two columns apply
     for n in (20, 200)
