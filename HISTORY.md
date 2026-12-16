@@ -26,11 +26,11 @@ Changes on `main` that no release branch has yet.
   inferred, and `SuiteSparse.CHOLMOD.Sparse(A)` is. A custom system image has the solvers
   only if it includes SuiteSparse.jl, and an app compiled with `juliac` only if its project
   lists SuiteSparse.jl ([#1268], [#1284]).
-* **New:** `SparseArrays.SupernodalSolver`, a supernodal sparse LU written in Julia, for
-  `lu(A; alg = SparseArrays.SupernodalSolver())`. It is the default `lu`, `\` and
-  `factorize` of a sparse matrix that UMFPACK does not take, such as one of `BigFloat` or of
-  dual numbers, which gave a `LinearAlgebra.LU` with sparse factors and no fill-reducing
-  ordering.
+* **Changed:** `lu`, `\` and `factorize` of a sparse matrix that UMFPACK does not take, such
+  as one of `BigFloat` or of dual numbers, use a supernodal sparse LU written in Julia, with
+  a fill-reducing ordering. `lu` returns that factorization, whose `F.L * F.U` equals
+  `(F.Rs .* A)[F.p, F.q]`, instead of a `LinearAlgebra.LU` with sparse factors, and is
+  several times faster.
 * **Changed:** Every form of a sparse product follows one set of rules for zero
   coefficients and stored zeros, whatever wraps its operands ([#1150], [#1199], [#1209]).
 * **Changed:** `\`, `/`, `ldiv!` and `rdiv!` with a sparse factorization take any
