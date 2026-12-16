@@ -170,4 +170,32 @@ end
     @test_throws ArgumentError cholesky(view(A, :, 1:3); alg=GilbertPeierls())
 end
 
+# The preferences are read as SparseArrays is precompiled, so these test the reading of one
+# without compiling SparseArrays again for it.
+@testset "a project's default solver" begin
+    prefs(p...) = Dict{String,Any}(p...)
+    @test SparseArrays._parsesolver(lu, prefs()) === nothing
+    @test SparseArrays._parsesolver(lu, prefs("lu" => "SparseArrays.GilbertPeierls")) === GilbertPeierls()
+    # another package's solver is found among the loaded packages when it is first used
+    s = SparseArrays._parsesolver(lu, prefs("lu" => "NotLoaded.Solver"))
+    @test_throws "NotLoaded is not loaded" SparseArrays._resolve(lu, s)
+    s = SparseArrays._NamedSolver("SparseArrays.GilbertPeierls", [:SparseArrays, :GilbertPeierls], nothing)
+    @test SparseArrays._resolve(lu, s) === GilbertPeierls()
+    # it is the default only for the matrices it takes
+    @test SparseArrays._takes(lu, GilbertPeierls(), SparseMatrixCSC{Float64,Int}) === GilbertPeierls()
+    @test SparseArrays._takes(lu, GilbertPeierls(), SparseMatrixCSC{Any,Int}) === nothing
+    @static if COMPREHENSIVE
+        for (key, name, msg) in (("lu", "GilbertPeierls", "must name a solver type with its module"),
+                                 ("lu", 1, "must name a solver type with its module"),
+                                 ("lu", "SparseArrays.NoSolver", "has no NoSolver"),
+                                 ("lu", "SparseArrays.SparseLU", "is not a solver"),
+                                 ("cholesky", "SparseArrays.GilbertPeierls", "does not compute the `cholesky`"))
+            f = key == "lu" ? lu : cholesky
+            @test_throws msg SparseArrays._parsesolver(f, prefs(key => name))
+        end
+        s = SparseArrays._NamedSolver("SparseArrays.GilbertPeierls", [:SparseArrays, :GilbertPeierls], nothing)
+        @test_throws "does not compute the `qr`" SparseArrays._resolve(qr, s)
+    end
+end
+
 end # module

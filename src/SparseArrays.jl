@@ -496,6 +496,9 @@ include("solve.jl")
 include("btfperm.jl")
 include("sparselu.jl")
 
+# the default solvers that the project's preferences choose, see `solvers.jl`
+const _PROJECT_SOLVERS = _projectsolvers()
+
 zero(a::AbstractSparseArray{Tv,Ti}) where {Tv,Ti} = spzeros(Tv, Ti, size(a)...)
 
 LinearAlgebra.diagzero(D::Diagonal{<:AbstractSparseMatrix{T}},i,j) where {T} =

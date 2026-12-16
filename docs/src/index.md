@@ -739,6 +739,41 @@ definite, and a square matrix that is not triangular takes `lu`. Loading a packa
 change these results, nor that of `lu(A)`, so it adds no method to
 [`SparseArrays.default_solver`](@ref), nor to these functions for a sparse matrix.
 
+#### [Choosing a project's default solver](@id man-sparse-default-solver)
+
+!!! warning "Experimental"
+    The interface for solvers is new in Julia 1.15 and may still change.
+
+A project chooses the default solver of `lu`, `cholesky`, `ldlt` or `qr` with a preference
+of SparseArrays: the name of a solver type, with its package, which is constructed with no
+arguments. This project computes `lu` with [`SparseArrays.GilbertPeierls`](@ref):
+
+```toml
+[deps]
+SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
+
+[preferences.SparseArrays]
+lu = "SparseArrays.GilbertPeierls"
+```
+
+The preferences can also go in a `LocalPreferences.toml` next to the `Project.toml`, under
+`[SparseArrays]`. Julia reads them only for a package that the project lists, so a project
+that does not depend on SparseArrays directly lists it under `[extras]`. SparseArrays reads
+them as it is precompiled, so changing one compiles it, and the packages that use it, again.
+
+The project's solver comes before the default ones, for the matrices it takes; any other
+matrix keeps its default solver. `lu(A)` and the other factorizations without `alg` use it,
+and so do `\`, `factorize` and `lq`, which call them. A factorization with `check = false`
+asks for a failed factorization instead of an error, which a solver need not return, so it
+keeps the default solver: that includes those of `det`, `logdet`, `logabsdet` and
+`isposdef`, and the `cholesky` that `\` and `factorize` try first for a Hermitian matrix.
+
+A solver of another package, such as `"Package.Type"` or `"Package.Module.Type"`, is looked
+up among the loaded packages when it is first used, and the factorization throws if its
+package is not loaded: loading a package still changes no default. As its type is not known
+when SparseArrays is compiled, `lu(A)` is then not inferred. A preference that SparseArrays
+does not have is a warning as it is precompiled, and one that names no solver an error.
+
 #### [Adding an ordering](@id man-sparse-orderings)
 
 !!! warning "Experimental"
