@@ -442,8 +442,11 @@ end
         @test_throws SingularException(2) lu(S)
         @test !issuccess(lu(S; check = false))
         @test S == sparse(T[1 1; 1 1])
-        # the keywords of UMFPACK are not taken
+        # the keywords of UMFPACK are not taken, and the error lists its types only where
+        # it is the default solver
         @test_throws ArgumentError lu(A; q = [1, 2, 3, 4])
+        umfpack = nameof(typeof(SparseArrays.default_solver(lu, SparseMatrixCSC{Float64,Int}))) === :UMFPACKSolver
+        @test_throws (umfpack ? "with `Int32` or `Int64` indices" : "which come with SuiteSparse.jl") lu(A; q = [1, 2, 3, 4])
         # an abstract eltype takes the eltype of its values
         N = SparseMatrixCSC{Number}(A)
         @test lu(N) isa LU{T}

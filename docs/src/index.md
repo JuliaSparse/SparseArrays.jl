@@ -698,8 +698,11 @@ A package provides a solver with a type and two methods. The type is a subtype o
 matrices the solver takes, and in which element and index types, and
 [`SparseArrays.solver_factorize`](@ref) factorizes one. SparseArrays does the rest: it turns
 a view, an adjoint, a `Symmetric` or `Hermitian` wrapper or a matrix of another element type
-into the matrix that the solver asked for, and throws when the solver takes none. This
-solver computes the LU factorization of a small sparse matrix as a dense one:
+into the matrix that the solver asked for, and throws when the solver takes none. The
+keywords of the call are the options of one factorization, and reach `solver_factorize`;
+fields of the solver carry options to every call that it is passed to, where the caller
+cannot give the solver's keywords. This solver computes the LU factorization of a small
+sparse matrix as a dense one:
 
 ```jldoctest solver
 julia> struct DenseSolver <: SparseArrays.SparseSolver end
