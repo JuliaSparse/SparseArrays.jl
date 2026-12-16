@@ -637,12 +637,12 @@ function factorize(A::RealHermSymComplexHerm{<:Union{Float32,Float64},<:Abstract
     return lu(A)
 end
 
-# Any other `Symmetric` or `Hermitian` sparse matrix. LinearAlgebra's method factorizes one that
-# is not diagonal by Bunch-Kaufman, which copies it into a dense matrix, where `sqrt` of its
-# eltype is a BLAS float, as for integers, rationals and complex symmetric matrices. Those are
-# factorized as `\` solves them: a view of a matrix that the method above takes as a copy of
-# it, and any other as its full sparse matrix. LinearAlgebra's method keeps the rest, which it
-# factorizes sparsely.
+# Any other `Symmetric` or `Hermitian` sparse matrix. Where `sqrt` of its eltype is a BLAS
+# float, as for integers, rationals and complex symmetric matrices, LinearAlgebra's method
+# factorizes one that is not diagonal by its generic Bunch-Kaufman, which reads and writes the
+# sparse matrix element by element, in O(n³) time. Those are factorized as `\` solves them: a
+# view of a matrix that the method above takes as a copy of it, and any other as its full
+# sparse matrix. LinearAlgebra's method keeps the rest, which it factorizes by the sparse `lu`.
 function factorize(A::HermOrSym{<:Any,<:SparseMatrixCSCOrSubArray})
     typeof(sqrt(oneunit(eltype(A)))) <: BlasFloat && !isdiag(A) || return LinearAlgebra._factorize(A)
     S = _symherm_csc(A, eltype(A))
