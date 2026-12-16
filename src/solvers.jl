@@ -77,9 +77,24 @@ The solver that computes the factorization `f`, one of `lu`, `cholesky`, `ldlt` 
 matrix of type `MT` when the call has no `alg`, or `nothing` if there is none. `MT` is as for
 [`SparseArrays.solver_matrixtype`](@ref).
 
-`\\`, `factorize`, `det`, `logdet` and `logabsdet` of a sparse matrix also use the default
-solvers. Only SparseArrays and SuiteSparse.jl add methods to this function. Another package
-must not: loading it would change the result of `lu(A)` in code that does not use it.
+`\\`, `factorize`, `det`, `logdet`, `logabsdet`, `cond` and `rank` of a sparse matrix also use
+the default solvers, and call more on their factorizations than a solve:
+
+- `lu`, `cholesky` and `ldlt` take `check = false`, and their factorizations define
+  `LinearAlgebra.issuccess`. With `check = true`, `lu` of a singular matrix throws a
+  `LinearAlgebra.SingularException`, as dense `lu` does, which `cond` catches.
+- The factorizations of `lu` define `det` and `logabsdet`, also for one that failed, which
+  gives a zero determinant as a dense one does, and those of `cholesky` define `logabsdet`.
+- `factorize` of a Hermitian matrix that is not positive definite refactorizes its
+  `cholesky` factorization `F` as LDLᵀ with `ldlt!(F, A; check = false)`, which for a
+  [`SparseArrays.SparseFactorization`](@ref) calls [`SparseArrays.solver_refactorize!`](@ref).
+- `\\` solves with `F`, `F'` and, for `lu`, `transpose(F)`. That of `qr` gives the
+  least-squares solution for a tall matrix, and that of its adjoint the minimum-norm solution
+  for a wide one, as `lq` does.
+- `qr` takes the keyword `tol`, and its factorization defines `rank`.
+
+Only SparseArrays and SuiteSparse.jl add methods to this function. Another package must not:
+loading it would change the result of `lu(A)` in code that does not use it.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
@@ -260,6 +275,15 @@ than `F`, such as a `B` of `Float64` and a factorization in `Float32`, first con
 `LinearAlgebra.Factorization{S}(F)`, as for a dense factorization. A subtype in a narrower
 eltype than `Float64` or `ComplexF64` defines that conversion.
 
+SparseArrays takes no lock around a solve, so several tasks can solve with one factorization at
+once, and then call `solver_solve!`, `size` and `Factorization{S}(F)` on it at the same time.
+These only read `F`: a solve keeps its scratch space in the call, or in a workspace passed as a
+keyword. `solver_refactorize!` writes `F`, and SparseArrays never calls it while another task
+uses `F`; a user must not either.
+
+A factorization from a default solver supports more, which
+[`SparseArrays.default_solver`](@ref) lists.
+
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
 """
@@ -282,6 +306,9 @@ as `LinearAlgebra.deepmightalias` tells, so `F` and a workspace define
 
 A right-hand side of another element type is converted to `T` first. A complex one, for a
 real `F`, is solved as its real and imaginary parts, side by side in one matrix.
+
+Several tasks can call it with one `F` at the same time, so it only reads `F`, as
+[`SparseArrays.SparseFactorization`](@ref) describes.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
@@ -430,7 +457,8 @@ factorized. `lu!(F, A)`, `cholesky!(F, A)` and `ldlt!(F, A)` call this for any f
 matrix `A`, converted as for [`SparseArrays.solver_matrixtype`](@ref) to a `SparseMatrixCSC`,
 or for `cholesky` and `ldlt` a `Hermitian` or complex `Symmetric` of one, with the element and
 index types of `A`. `A` may be the caller's own matrix, so the method must not change it. The
-keywords are those of the call, such as `check`.
+keywords are those of the call, such as `check`. SparseArrays never calls it while another task
+uses `F`.
 
 Without a method, these calls throw an `ArgumentError`.
 
