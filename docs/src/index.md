@@ -698,8 +698,11 @@ A package provides a solver with a type and two methods. The type is a subtype o
 matrices the solver takes, and in which element and index types, and
 [`SparseArrays.solver_factorize`](@ref) factorizes one. SparseArrays does the rest: it turns
 a view, an adjoint, a `Symmetric` or `Hermitian` wrapper or a matrix of another element type
-into the matrix that the solver asked for, and throws when the solver takes none. This
-solver computes the LU factorization of a small sparse matrix as a dense one:
+into the matrix that the solver asked for, and throws when the solver takes none. The
+keywords of the call are the options of one factorization, and reach `solver_factorize`;
+fields of the solver carry options to every call that it is passed to, where the caller
+cannot give the solver's keywords. This solver computes the LU factorization of a small
+sparse matrix as a dense one:
 
 ```jldoctest solver
 julia> struct DenseSolver <: SparseArrays.SparseSolver end
@@ -731,6 +734,14 @@ element type, for a square or a rectangular matrix. SparseArrays gives it `ldiv!
 solution, and for a square matrix `ldiv!` and `rdiv!` in place. To refactorize a
 matrix with the same pattern, it defines [`SparseArrays.solver_refactorize!`](@ref), which
 `lu!(F, A)`, `cholesky!(F, A)` and `ldlt!(F, A)` call for any form of sparse matrix `A`.
+
+The keywords of the call, without `alg`, go to the solver, which may take any. Solvers give
+the ones they share the same meaning: `check`, and for `lu` `allowsingular`, as for dense
+`lu`; `q` for a column order given to `lu`, and `perm` for the order given to `cholesky` and
+`ldlt`; and `reuse_symbolic` for a refactorization. A solver throws an `ArgumentError` that
+names the keywords it takes for one that it does not take, and for a value that it does not
+support. [`SparseArrays.solver_factorize`](@ref) and
+[`SparseArrays.solver_refactorize!`](@ref) list them.
 
 `\`, `factorize`, `det`, `logdet` and `logabsdet` of a sparse matrix choose the factorization
 from its structure, and compute it with the default solver: a Hermitian matrix of
@@ -781,14 +792,19 @@ does not have is a warning as it is precompiled, and one that names no solver an
 !!! warning "Experimental"
     The interface for orderings is new in Julia 1.15 and may still change.
 
-[`SparseArrays.sparselu`](@ref) orders the columns of each diagonal block to reduce the fill
-of its factors. A package provides an ordering with a type, a subtype of
-[`SparseArrays.SymmetricOrdering`](@ref) for an ordering of the pattern plus its transpose,
-for pivots on the diagonal, or of [`SparseArrays.ColumnOrdering`](@ref) for any row
-pivoting, and a method of [`SparseArrays.ordering_permute!`](@ref), which orders the pattern
-of a block. The ordering is passed as the keyword `ordering` of `sparselu`, or of `lu` with
-`alg = SparseArrays.GilbertPeierls()`. This ordering takes the columns with the fewest entries
-first:
+Sparse solvers written in Julia order the columns of a matrix to reduce the fill of its
+factors: [`SparseArrays.sparselu`](@ref) orders each of its diagonal blocks. A package
+provides an ordering with a type and a method of [`SparseArrays.ordering_permute!`](@ref),
+which orders a pattern. The type subtypes [`SparseArrays.SymmetricOrdering`](@ref) for an
+ordering of a square pattern `B` that orders `B + Bᵀ`, for pivots on the diagonal: it is given
+the pattern of `B`, which need not be symmetric, and forms `B + Bᵀ` itself where it needs to.
+Or it subtypes [`SparseArrays.ColumnOrdering`](@ref) for an ordering of the columns for any row
+pivoting, which a solver can also ask to order a rectangular pattern; for that the interface
+pads the pattern to a square one, unless the package orders it directly.
+
+A solver that takes an ordering from its caller takes it as the keyword `ordering`, as
+`sparselu` and `lu` with `alg = SparseArrays.GilbertPeierls()` do. This ordering takes the
+columns with the fewest entries first:
 
 ```jldoctest solver
 julia> struct FewestFirst <: SparseArrays.ColumnOrdering end
@@ -808,8 +824,9 @@ julia> nnz(lu(A; alg = SparseArrays.GilbertPeierls(), ordering = FewestFirst()).
 39
 ```
 
-The keyword's default `:auto` and the values `:amd` and `:colamd` take the orderings that
-[`SparseArrays.default_ordering`](@ref) gives, AMD and COLAMD once SuiteSparse.jl is loaded.
+A solver takes the orderings that [`SparseArrays.default_ordering`](@ref) gives, AMD and
+COLAMD once SuiteSparse.jl is loaded, when its caller names none; for `sparselu` that is the
+default `ordering = :auto`, and the values `:amd` and `:colamd`.
 
 ```@meta
 DocTestSetup = nothing

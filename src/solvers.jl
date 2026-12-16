@@ -27,8 +27,12 @@
 Supertype of the solvers that factorize a sparse matrix. A solver is passed as the keyword
 `alg` of `lu`, `cholesky`, `ldlt` or `qr`, as in
 `lu(A; alg = SparseArrays.GilbertPeierls())`. A subtype defines
-[`SparseArrays.solver_matrixtype`](@ref) and [`SparseArrays.solver_factorize`](@ref); its
-fields can hold options.
+[`SparseArrays.solver_matrixtype`](@ref) and [`SparseArrays.solver_factorize`](@ref).
+
+The keywords of the call, such as `check`, are the options of that one factorization, and
+reach `solver_factorize`; the solvers of SparseArrays and SuiteSparse.jl take all their
+options as keywords. Fields of a solver carry options to every call that it is passed to, for
+a caller that chooses the solver but cannot give the call its keywords.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
@@ -62,14 +66,32 @@ Compute the factorization `f`, one of `lu`, `cholesky`, `ldlt` and `qr`, of `A` 
 `alg`. The type of `A` is the one that [`SparseArrays.solver_matrixtype`](@ref) returned. `A`
 may be the caller's own matrix, so the method must not change it, and must copy what it keeps.
 
-The keywords are those of the call, without `alg`. `lu`, `cholesky` and `ldlt` take
-`check::Bool = true`, for whether to throw when the factorization fails; a solver that cannot
-return a failed factorization throws an `ArgumentError` for `check = false`.
+The keywords are those of the call, without `alg`. A solver may take any, and gives those
+it shares with others the same name and meaning:
+
+* `check::Bool = true`, for `lu`, `cholesky` and `ldlt`: whether to throw when the
+  factorization fails. With `check = false`, `issuccess(F)` tells.
+* `allowsingular::Bool = false`, for `lu`, as for dense `lu`: whether a singular matrix
+  whose factors are finite, with zeros on the diagonal of `U`, is a success. Then
+  `check = true` does not throw for it, and `issuccess(F; allowsingular = true)` is `true`.
+* `q`, for `lu`, and `perm`, for `cholesky` and `ldlt`: a permutation vector, the
+  fill-reducing order of the columns to use instead of the solver's own.
+
+A solver throws an `ArgumentError` for a keyword that it does not take, naming those it
+takes, and for a value that it does not support, such as `check = false` from one that
+cannot return a failed factorization.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
 """
 function solver_factorize end
+
+# Throws the `ArgumentError` of the solver `alg` for the keywords `kws` of `f`, `kws` not
+# empty, that it does not take, naming those it takes, `names`.
+@noinline _throwsolverkeywords(f, alg, kws, names::Tuple{Vararg{Symbol}}) =
+    throw(ArgumentError(LazyString("`", nameof(typeof(alg)), "` takes the keywords ", _keywordlist(names),
+        " of `", f, "`, not ", _keywordlist(keys(kws)))))
+_keywordlist(names) = join(map(n -> string('`', n, '`'), collect(names)), ", ", " and ")
 
 """
     SparseArrays.default_solver(f, ::Type{MT})
@@ -570,8 +592,14 @@ memory and, where the solver can, its analysis of the pattern of the matrix that
 factorized. `lu!(F, A)`, `cholesky!(F, A)` and `ldlt!(F, A)` call this for any form of sparse
 matrix `A`, converted as for [`SparseArrays.solver_matrixtype`](@ref) to a `SparseMatrixCSC`,
 or for `cholesky` and `ldlt` a `Hermitian` or complex `Symmetric` of one, with the element and
-index types of `A`. `A` may be the caller's own matrix, so the method must not change it. The
-keywords are those of the call, such as `check`.
+index types of `A`. `A` may be the caller's own matrix, so the method must not change it.
+
+The keywords are those of the call: `check`, and for `lu` `allowsingular`, `q` and for
+`cholesky` and `ldlt` `perm`, as for [`SparseArrays.solver_factorize`](@ref), and
+`reuse_symbolic::Bool = true`, whether to reuse the analysis of the pattern of the matrix
+that `F` factorized; with `false`, or a given `q` or `perm`, the pattern of `A` is analyzed
+anew. A solver throws an `ArgumentError` for a keyword that it does not take, naming those
+it takes.
 
 Without a method, these calls throw an `ArgumentError`.
 

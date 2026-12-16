@@ -54,6 +54,11 @@ Changes on `main` that no release branch has yet.
   as one of `BigFloat` or of dual numbers, which overflowed the stack or threw, and on
   builds without them for every square matrix; `lu` of such a matrix returns a
   `LinearAlgebra.LU` from the same code ([#999]).
+* **New:** Sparse `lu` takes `allowsingular`, as dense `lu` does, for every element type:
+  with `allowsingular = true` a singular matrix is not an error, and
+  `issuccess(F; allowsingular = true)` is `true` for it. A keyword that the solver of `lu`,
+  `cholesky`, `ldlt` or `qr` does not take throws an `ArgumentError` that names the ones it
+  takes, instead of a `MethodError` ([#1289], [JuliaSparse/SuiteSparse.jl#101]).
 * **Changed:** `\` and `/` with a sparse matrix, or a factorization of one from `lu`,
   `cholesky` or `qr`, and a sparse right-hand side return a sparse solution instead of a
   dense one, and a `Symmetric` or `Hermitian` sparse matrix no longer throws there ([#999],
@@ -1030,6 +1035,7 @@ Released with Julia v1.0.0 on 2018-08-08. SuiteSparse 4.4.5.
 [#1279]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1279
 [#1283]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1283
 [#1284]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1284
+[#1289]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1289
 [#1290]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1290
 [JuliaLang/julia#24980]: https://github.com/JuliaLang/julia/pull/24980
 [JuliaLang/julia#28242]: https://github.com/JuliaLang/julia/pull/28242
@@ -1105,3 +1111,4 @@ Released with Julia v1.0.0 on 2018-08-08. SuiteSparse 4.4.5.
 [JuliaLang/julia#44247]: https://github.com/JuliaLang/julia/pull/44247
 [JuliaLang/julia#48979]: https://github.com/JuliaLang/julia/pull/48979
 [JuliaLang/julia#49266]: https://github.com/JuliaLang/julia/pull/49266
+[JuliaSparse/SuiteSparse.jl#101]: https://github.com/JuliaSparse/SuiteSparse.jl/pull/101
