@@ -110,6 +110,15 @@ end
     end
 end
 
+@testset "the solution of `\\` has the eltype of the factorization's arithmetic" begin
+    A = sparse(Rational{Int}[4 1 0; 2 3 1; 0 1 5])
+    b = Rational{Int}[1, 0, 2]
+    # a factorization in exact arithmetic gives the exact solution of dense `\`, and one in
+    # floating point a floating-point solution
+    @test SparseArrays._sparse_solversolve(identity, MockLU(A), A, b)::Vector{Rational{Int}} == Matrix(A) \ b
+    @test SparseArrays._sparse_solversolve(identity, MockLU(float(A)), A, b) isa Vector{Float64}
+end
+
 @testset "a rectangular factorization that solves through solver_solve!" begin
     D = [1.0 2 0; 0 3 1; 4 0 5; 1 1 1]
     F = MockQR(sparse(D))
