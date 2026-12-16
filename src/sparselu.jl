@@ -1194,9 +1194,10 @@ sparselu(A::SparseMatrixCSCView; tol::Union{Real,Nothing} = nothing,
 
 The solver behind [`SparseArrays.sparselu`](@ref), for the keyword `alg` of `lu`:
 `lu(A; alg = SparseArrays.GilbertPeierls())` returns the [`SparseArrays.SparseLU`](@ref) that
-`sparselu(A)` does, and takes its keywords. It factorizes a square matrix of any concrete
-element type with division. It cannot return a failed factorization, so it does not take
-`check = false`.
+`sparselu(A)` does, and takes its keywords and `check` and `allowsingular`. It factorizes a
+square matrix of any concrete element type with division. It cannot return a failed
+factorization, so it throws an `ArgumentError` for `check = false` and
+`allowsingular = true`.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
@@ -1214,9 +1215,12 @@ true
 struct GilbertPeierls <: SparseSolver end
 solver_matrixtype(::typeof(lu), ::GilbertPeierls, ::Type{MT}) where {MT<:SparseMatrixCSC} =
     isconcretetype(eltype(MT)) ? MT : nothing
-function solver_factorize(::typeof(lu), ::GilbertPeierls, A::SparseMatrixCSC; check::Bool = true, kws...)
-    check || throw(ArgumentError("`GilbertPeierls` cannot return a failed factorization, so it does not take `check = false`"))
-    return sparselu(A; kws...)
+function solver_factorize(f::typeof(lu), alg::GilbertPeierls, A::SparseMatrixCSC; check::Bool = true,
+                          allowsingular::Bool = false, tol::Union{Real,Nothing} = nothing,
+                          ordering::Union{Symbol,Function,SparseOrdering} = :auto, prune::Bool = true, kws...)
+    isempty(kws) || _throwsolverkeywords(f, alg, kws, (:check, :allowsingular, :tol, :ordering, :prune))
+    check && !allowsingular || throw(ArgumentError("`GilbertPeierls` cannot return a failed or singular factorization, so it takes neither `check = false` nor `allowsingular = true`. Call `lu` without `alg` for those."))
+    return sparselu(A; tol, ordering, prune)
 end
 
 function _sparselu(A::AbstractSparseMatrixCSC{TvA,Ti}, tol::Union{Float64,Nothing}, ordering::O,

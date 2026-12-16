@@ -732,6 +732,14 @@ solution, and for a square matrix `ldiv!` and `rdiv!` in place. To refactorize a
 matrix with the same pattern, it defines [`SparseArrays.solver_refactorize!`](@ref), which
 `lu!(F, A)`, `cholesky!(F, A)` and `ldlt!(F, A)` call for any form of sparse matrix `A`.
 
+The keywords of the call, without `alg`, go to the solver, which may take any. Solvers give
+the ones they share the same meaning: `check`, and for `lu` `allowsingular`, as for dense
+`lu`; `q` for a column order given to `lu`, and `perm` for the order given to `cholesky` and
+`ldlt`; and `reuse_symbolic` for a refactorization. A solver throws an `ArgumentError` that
+names the keywords it takes for one that it does not take, and for a value that it does not
+support. [`SparseArrays.solver_factorize`](@ref) and
+[`SparseArrays.solver_refactorize!`](@ref) list them.
+
 `\`, `factorize`, `det`, `logdet` and `logabsdet` of a sparse matrix choose the factorization
 from its structure, and compute it with the default solver: a Hermitian matrix of
 floating-point numbers takes `cholesky`, and the LU factorization if it is not positive
