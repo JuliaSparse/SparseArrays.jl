@@ -26,8 +26,12 @@
 Supertype of the solvers that factorize a sparse matrix. A solver is passed as the keyword
 `alg` of `lu`, `cholesky`, `ldlt` or `qr`, as in
 `lu(A; alg = SparseArrays.GilbertPeierls())`. A subtype defines
-[`SparseArrays.solver_matrixtype`](@ref) and [`SparseArrays.solver_factorize`](@ref); its
-fields can hold options.
+[`SparseArrays.solver_matrixtype`](@ref) and [`SparseArrays.solver_factorize`](@ref).
+
+The keywords of the call, such as `check`, are the options of that one factorization, and
+reach `solver_factorize`; the solvers of SparseArrays and SuiteSparse.jl take all their
+options as keywords. Fields of a solver carry options to every call that it is passed to, for
+a caller that chooses the solver but cannot give the call its keywords.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.

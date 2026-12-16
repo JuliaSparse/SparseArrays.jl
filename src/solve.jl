@@ -606,7 +606,7 @@ function _lu_fallback(A::AbstractSparseMatrixCSC, ::Type{T}; check::Bool = true,
                       allowsingular::Bool = false, kws...) where {T}
     isempty(kws) || throw(ArgumentError(string("`lu` of a ", typeof(A), " takes only the keywords ",
         "`check` and `allowsingular`, not `", join(keys(kws), "`, `"), "`: those are for the sparse ",
-        "solvers, ", _julia_lu(spzeros(0, 0)) ? "which come with SuiteSparse.jl" :
+        "solvers, ", !_suitesparse_loaded() ? "which come with SuiteSparse.jl" :
         "which take real and complex matrices of floating-point, integer or rational elements with `Int32` or `Int64` indices")))
     return _generic_lu(A, T; check, allowsingular)
 end
