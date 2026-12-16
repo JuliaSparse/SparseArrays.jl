@@ -763,10 +763,12 @@ them as it is precompiled, so changing one compiles it, and the packages that us
 
 The project's solver comes before the default ones, for the matrices it takes; any other
 matrix keeps its default solver. `lu(A)` and the other factorizations without `alg` use it,
-and so do `\`, `factorize` and `lq`, which call them. A factorization with `check = false`
-asks for a failed factorization instead of an error, which a solver need not return, so it
-keeps the default solver: that includes those of `det`, `logdet`, `logabsdet` and
-`isposdef`, and the `cholesky` that `\` and `factorize` try first for a Hermitian matrix.
+and so do `\`, `factorize` and `lq`, which call them. `\` and `factorize` call `lu` only for
+a square matrix whose `lu` has a default solver: any other takes `sparselu`, whatever the
+project's solver of `lu`. A factorization with `check = false` asks for a failed
+factorization instead of an error, which a solver need not return, so it keeps the default
+solver: that includes those of `det`, `logdet`, `logabsdet` and `isposdef`, and the
+`cholesky` that `\` and `factorize` try first for a Hermitian matrix.
 
 A solver of another package, such as `"Package.Type"` or `"Package.Module.Type"`, is looked
 up among the loaded packages when it is first used, and the factorization throws if its
