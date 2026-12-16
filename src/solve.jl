@@ -293,11 +293,10 @@ end
 
 # ---- Sparse matrix \ dense: the method by structure ----
 
-# For an integer eltype the Hermitian branches of `\` and `factorize` below would reach
-# LinearAlgebra's generic `factorize(::HermOrSym)`, a dense Bunch-Kaufman in floating
-# point, so they take the sparse `lu` branch instead, which converts to floating
-# point like dense `\` does. Every other eltype is solved as a `Hermitian` wrapper, which
-# the solvers take, or else LinearAlgebra.
+# An integer matrix takes the sparse `lu` branch of `\` and `factorize` below directly, which
+# converts to floating point like dense `\` does: no solver takes its `cholesky`, so its
+# Hermitian branch would come to the same LU of the full matrix through a copy. Every other
+# eltype is solved as a `Hermitian` wrapper, which the solvers take, or else LinearAlgebra.
 _hermitian_solve(A::AbstractSparseMatrixCSC) =
     !(eltype(A) <: Union{Integer, Complex{<:Integer}}) && ishermitian(A)
 
@@ -638,13 +637,38 @@ function factorize(A::AbstractSparseMatrixCSC)
                         _julia_lu(A) ? square : A -> factorize(Hermitian(A)), square, qr, lq)
 end
 
+# A Hermitian matrix of floats: its Cholesky factorization when it is positive definite, its
+# LDLᵀ factorization when that succeeds, and otherwise its LU factorization. Without a
+# default solver of `cholesky`, it is factorized as `\` solves it, as below.
 function factorize(A::RealHermSymComplexHerm{<:Union{Float32,Float64},<:AbstractSparseMatrixCSC})
+    _defaultsolver(cholesky, _solvertype(cholesky, A)) === nothing && return _symherm_factorize(A)
     F = cholesky(A; check = false)
     LinearAlgebra.issuccess(F) && return F
     ldlt!(F, A; check = false)
     LinearAlgebra.issuccess(F) && return F
     # an indefinite matrix may need pivoting, which only the LU does, as in `\`
     return lu(A)
+end
+
+# Any other `Symmetric` or `Hermitian` sparse matrix. Where `sqrt` of its eltype is a BLAS
+# float, as for integers, rationals and complex symmetric matrices, LinearAlgebra's method
+# factorizes one that is not diagonal by its generic Bunch-Kaufman, which reads and writes the
+# sparse matrix element by element, in O(n³) time. Those are factorized as `\` solves them: a
+# view of a matrix that the method above takes as a copy of it, and any other as its full
+# sparse matrix. LinearAlgebra's method keeps the rest, which it factorizes by the sparse `lu`.
+function factorize(A::HermOrSym{<:Any,<:SparseMatrixCSCOrSubArray})
+    typeof(sqrt(oneunit(eltype(A)))) <: BlasFloat && !isdiag(A) || return LinearAlgebra._factorize(A)
+    S = _symherm_csc(A, eltype(A))
+    S isa RealHermSymComplexHerm{<:Union{Float32,Float64}} && return factorize(S)
+    return _symherm_factorize(S)
+end
+# the factorization of the full matrix of `A`, as `\` takes it for one that no solver factorizes
+# by `cholesky`: a diagonal, or the LU factorization by `lu`, or by `sparselu` where `lu` has
+# no default solver
+function _symherm_factorize(A::HermOrSym{<:Any,<:AbstractSparseMatrixCSC})
+    F = _symherm_full(A)
+    isdiag(F) && return Diagonal(diag(F))
+    return _julia_lu(F) ? _sparselu(F) : lu(F)
 end
 
 
