@@ -323,20 +323,29 @@ end
 _solve_factor(F) = F
 _solve_factor(D::Diagonal) = Diagonal(Vector(diag(D)))
 _sparse_solve(op, F, B) = \(op(_solve_factor(F)), B)
-# The eltype that dense `\` gives, in floating point: the sparse factorizations work in
-# floating point, so the solution for a matrix of rationals stays in floating point. It is
-# `nothing` for an abstract eltype, which has no `one` and whose solution is returned as the
-# solver gives it.
+# The eltype that dense `\` gives, or `nothing` for an abstract eltype, which has no `one` and
+# whose solution is returned as the solver gives it
 _ldiv_eltype(A, B) = isconcretetype(eltype(A)) && isconcretetype(eltype(B)) ?
-    float(typeof(one(eltype(A)) \ one(eltype(B)))) : nothing
-# The sparse LU works in double precision and the QR and LQ in the precision of the matrix,
-# so their solution is converted to that eltype, and for the QR and LQ a matrix of a narrower
-# eltype than that is converted before it is factorized.
+    typeof(one(eltype(A)) \ one(eltype(B))) : nothing
+# the same in floating point, for a matrix that is converted to floating point to be solved
+_float_ldiv_eltype(A, B) = _float_eltype(_ldiv_eltype(A, B))
+_float_eltype(T::Type) = float(T)
+_float_eltype(::Nothing) = nothing
+# The solution of `op(A) \ B` with the factorization `F` of `A` has the eltype of dense `\`,
+# converted to floating point where `F` works in floating point: a solver may factorize a
+# matrix of rationals in floating point, or a narrower float in double precision, but the
+# solution keeps the precision of `A` and `B`. A factorization in any other arithmetic, such as
+# that of dual numbers, gives the eltype of dense `\` itself, which need not have a `float`.
 _sparse_solversolve(op::O, F, A, B) where {O} =
-    _convert_solution(_ldiv_eltype(A, B), _sparse_solve(op, F, B))
+    _convert_solution(_solution_eltype(eltype(F), A, B), _sparse_solve(op, F, B))
+_solution_eltype(::Type{<:Union{AbstractFloat,Complex{<:AbstractFloat}}}, A, B) = _float_ldiv_eltype(A, B)
+_solution_eltype(::Type, A, B) = _ldiv_eltype(A, B)
 _convert_solution(T, X) = convert(AbstractArray{T}, X)
 _convert_solution(::Nothing, X) = X
-_qr_matrix(A, B) = _qr_matrix(A, _ldiv_eltype(A, B))
+# The QR and LQ factorizations work in floating point, in the precision of the matrix, so a
+# matrix of a narrower eltype than the floating-point solution is converted before it is
+# factorized.
+_qr_matrix(A, B) = _qr_matrix(A, _float_ldiv_eltype(A, B))
 _qr_matrix(A, T::Type) = convert(AbstractMatrix{promote_type(float(eltype(A)), real(T))}, A)
 _qr_matrix(A, ::Nothing) = A
 
@@ -390,20 +399,24 @@ end
     _symherm_ldiv(_symherm_csc(A, eltype(A)), B)
 \(A::HermOrSym{<:Any,<:SparseMatrixCSCOrSubArray}, B::Union{StridedMatrix,AdjOrTrans{<:Any,<:StridedVecOrMat}}) =
     _symherm_ldiv(_symherm_csc(A, eltype(A)), B)
+# The solution is in floating point on every route, as it always has been, including the
+# exact solve of a triangular or diagonal matrix of rationals, which `\` of the same
+# `SparseMatrixCSC` returns in rationals.
 function _symherm_ldiv(A, B)
     _cholesky_solves(A) && return _hermitian_ldiv(A, B)
     S = _symherm_full(A)
-    return _convert_solution(_ldiv_eltype(S, B), _sparse_ldiv(identity, S, B, Val(false)))
+    return _convert_solution(_float_ldiv_eltype(S, B), _sparse_ldiv(identity, S, B, Val(false)))
 end
-# the full matrix of `A`, with its indices widened to `Int` where the default solver of `lu`
-# takes those and not the index type of `A`
+# the full matrix of `A`, with its indices widened to `Int` where `lu` of its floating-point
+# type has a default solver for `Int` indices but not for the index type of `A`
 function _symherm_full(A::HermOrSym)
     S = SparseMatrixCSC(A)
     T, Ti = eltype(S), indtype(S)
     return !_lu_solves(T, Ti) && _lu_solves(T, Int) ? convert(SparseMatrixCSC{T,Int}, S) : S
 end
-# A matrix whose index type the default solver of `cholesky` would widen takes the LU, as it
-# always has.
+# Whether `\` of `A` takes `_hermitian_ldiv`: `A` is Hermitian, of floating-point numbers, and
+# `cholesky` has a default solver for its type that keeps its index type. A matrix whose index
+# type that solver would widen takes the LU, as it always has.
 function _cholesky_solves(A::HermOrSym)
     (A isa RealHermSymComplexHerm && eltype(A) <: Union{AbstractFloat,Complex{<:AbstractFloat}}) || return false
     Ti = _solverindtype(A)
@@ -453,7 +466,7 @@ function _sparse_solution(X, ::Type{T}, ::Type{Ti}) where {T,Ti}
 end
 
 # The eltype a sparse right-hand side is solved in when `A` is factorized, and `A` in the
-# eltype it is factorized in: floating point for rationals, as `_ldiv_eltype` gives.
+# eltype it is factorized in: floating point for rationals, as with a dense right-hand side.
 const _RationalOrComplex = Union{Rational, Complex{<:Rational}}
 _factoreltype(::Type{T}) where {T} = T
 _factoreltype(::Type{T}) where {T<:_RationalOrComplex} = float(T)
@@ -572,9 +585,9 @@ _factorindtype(F::_LUSparseFactors) = indtype(F.factors)
 
 # ---- Sparse `lu`: the solver by eltype ----
 
-# whether `\` and `factorize` factorize the square `A` by `sparselu`: its eltype is concrete
-# and it has no default solver. A matrix of an abstract eltype goes to `lu`, which narrows it to
-# the values stored.
+# Whether `\` and `factorize` factorize the square `A` by `sparselu`: its eltype is concrete
+# and `lu` has no default solver for its type. A matrix of an abstract eltype goes to `lu`,
+# which narrows it to the values stored.
 _julia_lu(A::AbstractSparseMatrixCSC) =
     isconcretetype(eltype(A)) && _defaultsolver(lu, SparseMatrixCSC{eltype(A),indtype(A)}) === nothing
 _sparselu(A::AbstractSparseMatrixCSC) = _sparselu(A, nothing, :auto, true)
@@ -679,6 +692,10 @@ function _symherm_bysolver(g::G, f::F, A) where {G,F}
     # LinearAlgebra's methods, which take the real part for a Hermitian matrix
     return _symherm_real(A, f(LinearAlgebra._factorize(A; check = false)))
 end
+# Whether `lu` has a default solver for a matrix of `float(T)` with indices of type `Ti`. The
+# determinants above convert `A` to that eltype before they factorize it; `_symherm_full`
+# asks it for `\` too, which factorizes `A` in its own eltype, so a number type without
+# `float` throws there.
 _lu_solves(::Type{T}, ::Type{Ti}) where {T<:Number,Ti} =
     isconcretetype(T) && _defaultsolver(lu, SparseMatrixCSC{float(T),Ti}) !== nothing
 _lu_solves(::Type, ::Type) = false
