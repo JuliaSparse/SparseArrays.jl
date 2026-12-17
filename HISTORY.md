@@ -77,7 +77,7 @@ Changes on `main` that no release branch has yet.
   `sparselu` an ordering as `ordering`. A project chooses the default solver of each
   factorization with a preference of SparseArrays. `SparseArrays.GenericSparseLU`, which
   computes `sparselu`, is the solver of `lu` for a matrix that no other solver takes.
-  `rank` works for the adjoint and the transpose of a sparse factorization, and
+  `rank` works for the transpose of a sparse factorization, and
   `SparseArrays.rcond` gives a solver's own estimate of the reciprocal condition number
   ([#1278], [#1279], [#1290], [#1303], [#1304], [#1307]).
 
