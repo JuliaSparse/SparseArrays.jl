@@ -797,22 +797,28 @@ function _leading_ritz(α::Vector{Float64}, β::Vector{Float64}, k::Integer)
 end
 
 """
-    rank(S::AbstractSparseMatrixCSC; tol) -> Int
+    rank(S::AbstractSparseMatrixCSC; atol = 0, rtol, tol) -> Int
 
 Return the numerical rank of the sparse matrix `S`, computed as `rank(qr(S; tol))`, with the
 default solver of `qr`. A column whose norm falls to `tol` or below during the factorization
-is treated as zero. By default `tol` is `20 * (m + n) * eps() * maximum(norm, eachcol(S))`
-for an `m×n` matrix `S`, the default of SPQR, which SuiteSparse.jl provides.
+is treated as zero. As for a dense matrix, `tol` is `max(atol, rtol * σ)`, but `σ` is
+`maximum(norm, eachcol(S))` rather than the largest singular value, which lies between `σ`
+and `sqrt(n) * σ` for an `m×n` matrix `S`: the tolerance is approximate, and applies to the
+norms of columns, not to singular values. By default `rtol` is `20 * (m + n) * eps()` when
+`atol` is zero, the default of SPQR, which SuiteSparse.jl provides, and zero otherwise. The
+keyword `tol` gives the tolerance itself, and cannot be combined with `atol` or `rtol`.
 
 # Examples
 ```jldoctest
 julia> A = sparse([1.0 1; 1 1; 1 1 + 1e-10]);
 
-julia> rank(A), rank(A; tol = 1e-8)
-(2, 1)
+julia> rank(A), rank(A; tol = 1e-8), rank(A; rtol = 1e-8)
+(2, 1, 1)
 ```
 """
-function rank(S::AbstractSparseMatrixCSC; tol = _ranktol(S))
+function rank(S::AbstractSparseMatrixCSC; tol = nothing, atol::Union{Real,Nothing} = nothing,
+              rtol::Union{Real,Nothing} = nothing)
+    tol = _ranktol(S, tol, atol, rtol)
     _qrsolves(nothing, S) || _throwrankunsolved(S)
     return Int(rank(qr(S; tol)))
 end
@@ -821,8 +827,20 @@ end
         "`qr` factorization with a tolerance `tol` that `rank` of a sparse matrix takes. ",
         "Call `rank(Matrix(S))`, or ", _solveralternative(), ".")))
 
-_ranktol(A::AbstractSparseMatrixCSC) =
-    20*sum(size(A))*eps()*maximum((norm(view(A, :, i)) for i in axes(A, 2)); init=0.0)
+# the tolerance `tol` of `qr` from the keywords of `rank`; `nothing` for a keyword not given
+function _ranktol(A::AbstractSparseMatrixCSC, tol, atol, rtol)
+    if tol !== nothing
+        atol === rtol === nothing ||
+            throw(ArgumentError(lazy"`rank` of a $(typeof(A)) takes either `tol` or `atol` and `rtol`, not both: pass `tol` alone, or `atol` and `rtol` alone"))
+        return tol
+    end
+    a = something(atol, 0)
+    r = something(rtol, iszero(a) ? 20 * sum(size(A)) * eps() : 0)
+    # no column norm is computed for a relative tolerance of zero, where an infinite one
+    # would make the tolerance NaN
+    σ = iszero(r) ? 0.0 : maximum((norm(view(A, :, i)) for i in axes(A, 2)); init=0.0)
+    return max(a, r * σ)
+end
 
 # cond
 """
