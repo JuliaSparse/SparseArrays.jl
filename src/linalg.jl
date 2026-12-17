@@ -831,7 +831,7 @@ end
 function _ranktol(A::AbstractSparseMatrixCSC, tol, atol, rtol)
     if tol !== nothing
         atol === rtol === nothing ||
-            throw(ArgumentError("`rank` of a sparse matrix takes either `tol` or `atol` and `rtol`, not both"))
+            throw(ArgumentError(lazy"`rank` of a $(typeof(A)) takes either `tol` or `atol` and `rtol`, not both: pass `tol` alone, or `atol` and `rtol` alone"))
         return tol
     end
     a = something(atol, 0)
