@@ -819,7 +819,8 @@ end
 @noinline _throwrankunsolved(S) =
     throw(ArgumentError(string("no solver computes the `qr` factorization of a ", typeof(S),
         ", which `rank` of a sparse matrix takes. ", _suitesparse_loaded() ?
-        "Convert it to `Float64` or `ComplexF64` elements with `Int32` or `Int64` indices, which SPQR takes, " :
+        string("Convert it to `Float64` or `ComplexF64` elements with `Int32` or `Int64` ",
+               "indices, which the default solver of SuiteSparse.jl takes, ") :
         "Load SuiteSparse.jl, ", "or call `rank(Matrix(S))`.")))
 
 _ranktol(A::AbstractSparseMatrixCSC) =
