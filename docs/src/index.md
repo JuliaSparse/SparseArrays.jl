@@ -735,7 +735,11 @@ element type, for a square or a rectangular matrix. SparseArrays gives it `ldiv!
 `/`, also for its adjoint and transpose and for a sparse right-hand side, which has a sparse
 solution, and for a square matrix `ldiv!` and `rdiv!` in place. To refactorize a
 matrix with the same pattern, it defines [`SparseArrays.sparse_refactorize!`](@ref), which
-`lu!(F, A)`, `cholesky!(F, A)` and `ldlt!(F, A)` call for any form of sparse matrix `A`.
+`lu!(F, A)`, `cholesky!(F, A)` and `ldlt!(F, A)` call for any form of sparse matrix `A`. For
+determinants, it defines [`SparseArrays.sparse_logabsdet`](@ref), and
+[`SparseArrays.sparse_det`](@ref) where it computes the determinant otherwise than from its
+logarithm: SparseArrays gives `det`, `logdet` and `logabsdet` of the factorization, its
+adjoint and its transpose, and `issuccess` of the adjoint and transpose.
 
 The keywords of the call, without `alg`, go to the solver, which may take any. Solvers give
 the ones they share the same meaning: `check`, and for `lu` `allowsingular`, as for dense
@@ -944,6 +948,8 @@ SparseArrays.SparseFactorization
 SparseArrays.sparse_ldiv!
 SparseArrays.sparse_ldiv
 SparseArrays.sparse_refactorize!
+SparseArrays.sparse_logabsdet
+SparseArrays.sparse_det
 SparseArrays.GenericSparseLU
 SparseArrays.SparseOrdering
 SparseArrays.SymmetricOrdering

@@ -109,6 +109,14 @@ end
         @test sparse(B') / G isa SparseMatrixCSC && sparse(B') / G ≈ B' / M
     end
     @test transpose(F)' === F && size(F', 1) == 3 && size(F, 3) == 1
+    # the determinants of `F`, `F'` and `transpose(F)`, from `sparse_logabsdet`
+    Dc = D + im * [0 1 0; 0 0 1; 1 0 0]
+    Fc = MockLU(sparse(Dc))
+    for (G, M) in ((Fc, Dc), (Fc', Dc'), (transpose(Fc), transpose(Dc)))
+        @test @inferred(det(G)) ≈ det(M) && logabsdet(G)[2] ≈ logabsdet(M)[2]
+    end
+    @test logdet(F') ≈ logdet(D) && issuccess(F') && issuccess(transpose(F))
+    @test_throws "does not compute its determinant" det(MockQR(sparse(D)))
     # a call that throws leaves its arguments as they were
     X = ones(2)
     @test_throws DimensionMismatch ldiv!(X, F, [1.0, 2.0])

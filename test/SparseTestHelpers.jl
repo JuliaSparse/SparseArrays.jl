@@ -348,6 +348,8 @@ function SparseArrays.sparse_ldiv!(X::StridedVecOrMat{T}, F::MockLU{T}, B::Strid
     X === B || copyto!(X, B)
     return LinearAlgebra.ldiv!(op(F.lu), X)
 end
+SparseArrays.sparse_logabsdet(F::MockLU) = LinearAlgebra.logabsdet(F.lu)
+LinearAlgebra.issuccess(F::MockLU) = LinearAlgebra.issuccess(F.lu)
 function SparseArrays.sparse_refactorize!(::typeof(LinearAlgebra.lu), F::MockLU{T},
                                           A::SparseMatrixCSC) where {T}
     F.lu = LinearAlgebra.lu(Matrix{T}(A))
