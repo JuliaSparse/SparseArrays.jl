@@ -644,9 +644,10 @@ end
 # matrix. LinearAlgebra's method would factorize it by its generic Bunch-Kaufman, which reads
 # and writes the sparse matrix element by element, in O(n³) time, or by `lu` of the wrapper,
 # which neither CHOLMOD nor the block triangular form of `sparselu` takes. A diagonal matrix
-# gives a `Diagonal`, as `factorize` of a diagonal sparse matrix does.
+# gives the `Diagonal` that LinearAlgebra's method gives, built here so that its other
+# branches, which `--trim` would compile, are not reached.
 function factorize(A::HermOrSym{<:Any,<:SparseMatrixCSCOrSubArray})
-    isdiag(A) && return LinearAlgebra._factorize(A)
+    isdiag(A) && return Diagonal(convert(AbstractMatrix{float(eltype(A))}, A))
     S = _symherm_csc(A, eltype(A))
     return _cholesky_solves(S) ? _hermitian_factorize(S) : _symherm_factorize(S)
 end
