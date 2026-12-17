@@ -80,6 +80,8 @@ Changes on `main` that no release branch has yet.
   `rank` works for the transpose of a sparse factorization, and
   `SparseArrays.rcond` gives a solver's own estimate of the reciprocal condition number
   ([#1278], [#1279], [#1290], [#1303], [#1304], [#1307]).
+* **New:** `rank` of a sparse matrix takes `atol` and `rtol`, as dense `rank` does, with a
+  tolerance measured on the norms of columns rather than on singular values ([#1309]).
 
 ### Upgrading from v1.14
 
@@ -1061,6 +1063,7 @@ Released with Julia v1.0.0 on 2018-08-08. SuiteSparse 4.4.5.
 [#1303]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1303
 [#1304]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1304
 [#1307]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1307
+[#1309]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1309
 [JuliaLang/julia#24980]: https://github.com/JuliaLang/julia/pull/24980
 [JuliaLang/julia#28242]: https://github.com/JuliaLang/julia/pull/28242
 [JuliaLang/julia#28469]: https://github.com/JuliaLang/julia/pull/28469
