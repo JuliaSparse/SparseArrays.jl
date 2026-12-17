@@ -807,6 +807,8 @@ and `sqrt(n) * σ` for an `m×n` matrix `S`: the tolerance is approximate, and a
 norms of columns, not to singular values. By default `rtol` is `20 * (m + n) * eps()` when
 `atol` is zero, the default of SPQR, which SuiteSparse.jl provides, and zero otherwise. The
 keyword `tol` gives the tolerance itself, and cannot be combined with `atol` or `rtol`.
+A view, an adjoint or transpose, or a `Symmetric` or `Hermitian` wrapper of a sparse matrix
+is first copied to a `SparseMatrixCSC`.
 
 # Examples
 ```jldoctest
@@ -842,6 +844,9 @@ function _ranktol(A::AbstractSparseMatrixCSC, tol, atol, rtol)
     return max(a, r * σ)
 end
 
+# a view, an adjoint or transpose, or a `Symmetric` or `Hermitian` wrapper, through one copy
+rank(A::SparseWrappedOrView; kws...) = rank(SparseMatrixCSC(A); kws...)
+
 # cond
 """
     cond(A::AbstractSparseMatrixCSC, p::Real=2)
@@ -859,6 +864,9 @@ A singular matrix gives `Inf` when its factorization meets an exactly zero pivot
 can hide that zero, and the result is then finite but very large. The sparse LU pivots in
 another order than the dense one, so `cond(A, p)` can be finite where `cond(Array(A), p)`
 is `Inf`.
+
+A view, an adjoint or transpose, or a `Symmetric` or `Hermitian` wrapper of a sparse matrix
+is first copied to a `SparseMatrixCSC`.
 """
 function cond(A::AbstractSparseMatrixCSC, p::Real=2)
     # the type of dense `cond`, whichever precision the factorization of `A` works in
@@ -882,6 +890,9 @@ function cond(A::AbstractSparseMatrixCSC, p::Real=2)
         throw(ArgumentError("second argument must be either 1 or Inf, got $p"))
     end
 end
+
+# a view, an adjoint or transpose, or a `Symmetric` or `Hermitian` wrapper, through one copy
+cond(A::SparseWrappedOrView, p::Real=2) = cond(SparseMatrixCSC(A), p)
 
 # `factorize` throws for a singular LU or Hermitian factorization, but leaves a triangular
 # or diagonal one to the solve
