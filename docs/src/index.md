@@ -765,9 +765,10 @@ own, such as a number type, and none to these functions for a sparse matrix.
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
 
-A project chooses the default solver of `lu`, `cholesky`, `ldlt` or `qr` with a preference
-of SparseArrays: the name of a solver type, with its package, which is constructed with no
-arguments. This project computes `lu` with [`SparseArrays.GilbertPeierls`](@ref):
+A project chooses the default solver of `lu`, `cholesky`, `ldlt`, `qr` or `bunchkaufman`
+with a preference of SparseArrays: the name of a solver type, with its package, which is
+constructed with no arguments. This project computes `lu` with
+[`SparseArrays.GilbertPeierls`](@ref):
 
 ```toml
 [deps]

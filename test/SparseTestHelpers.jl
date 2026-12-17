@@ -10,8 +10,8 @@ export COMPREHENSIVE, STD_ELTYPES, itypes, core_itypes, eachvalue, pairwise,
     same_pattern, exact_equal, WrappedSparseVector, OpCount, mulcount, eqcount,
     opcount_sparse, CountedReads, hasunionlocal, quaternion_type, SimpleSMatrix,
     NonCSCSparse, LegacyCSC, ConcatArray, KeysVector, AllBut, MockTropical, Variable, Expression, Meters,
-    DualNumber, MockSolver, MockSymmetricSolver, MockFactorization, MockLU, MockQR, MockSymmetricOrdering, MockColumnOrdering,
-    OneSided, Tagged, CustomType, UndefElt, Positive,
+    DualNumber, MockSolver, MockFactorization, MockLU, MockQR, MockSymmetricOrdering, MockColumnOrdering,
+    MockSymmetricSolver, OneSided, Tagged, CustomType, UndefElt, Positive,
     check_trisolve, check_scalar_broadcast, allocated_bytes,
     show_plain, show_contents,
     mismatch, fixture, fixturevec, fixturepair, fixturedense, fixturestrided, FIXTURE_SHAPES
@@ -311,7 +311,8 @@ struct MockFactorization{T,F,M<:AbstractMatrix{T},K} <: LinearAlgebra.Factorizat
 end
 SparseArrays.sparse_matrixtype(::Union{typeof(LinearAlgebra.lu),typeof(LinearAlgebra.qr)}, ::MockSolver,
     ::Type{<:SparseMatrixCSC{<:Real,Ti}}) where {Ti} = SparseMatrixCSC{Float64,Ti}
-SparseArrays.sparse_matrixtype(::Union{typeof(LinearAlgebra.cholesky),typeof(LinearAlgebra.ldlt),typeof(LinearAlgebra.bunchkaufman)}, ::MockSolver,
+SparseArrays.sparse_matrixtype(::Union{typeof(LinearAlgebra.cholesky),
+    typeof(LinearAlgebra.ldlt),typeof(LinearAlgebra.bunchkaufman)}, ::MockSolver,
     ::Type{<:LinearAlgebra.Hermitian{<:Real,<:SparseMatrixCSC{<:Any,Ti}}}) where {Ti} =
     LinearAlgebra.Hermitian{Float64,SparseMatrixCSC{Float64,Ti}}
 SparseArrays.sparse_factorize(f, ::MockSolver, A; kws...) =

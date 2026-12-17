@@ -28,13 +28,15 @@ include("testhelpers.jl")
     @test F.A isa Hermitian{Float64,S} && F.A == D
     @test lu(A; alg=MockSymmetricSolver()).A isa S
     @test lu(Symmetric(A); alg=MockSolver()).A isa S
-    # `bunchkaufman` takes a solver too, and its positional `rook` as a keyword
+    # `bunchkaufman` takes a solver too, and hands it the positional `rook` as a keyword
     F = @inferred bunchkaufman(Symmetric(A); alg=MockSolver())
     @test F.f === bunchkaufman && F.A isa Hermitian{Float64,S} && F.kws === (;)
     @test bunchkaufman(Symmetric(A), true; alg=MockSolver()).kws === (; rook=true)
+    @test_throws "second argument" bunchkaufman(Symmetric(A), true; rook=false)
     # without a solver, LinearAlgebra's method computes it
     B = Symmetric(sparse(BigFloat.(D)))
-    @test bunchkaufman(B) isa BunchKaufman{BigFloat} && bunchkaufman(B) \ [1, 2, 3] ≈ D \ [1, 2, 3]
+    @test bunchkaufman(B) isa BunchKaufman{BigFloat}
+    @test bunchkaufman(B) \ [1, 2, 3] ≈ D \ [1, 2, 3]
     # `lq` is the adjoint of the `qr` factorization of the adjoint
     W = sparse(D[1:2, :])
     for M in (W, copy(W')', transpose(copy(transpose(W))))
@@ -44,7 +46,8 @@ include("testhelpers.jl")
     # `cholesky` takes a complex `Symmetric` matrix as the `Hermitian` one it equals
     H = Hermitian{ComplexF64,SparseMatrixCSC{ComplexF64,Int}}
     @test SparseArrays._solvermatrix(H, Symmetric(complex(A))) == D
-    @test_throws "is not symmetric or Hermitian" SparseArrays._solvermatrix(H, Symmetric(A * im))
+    @test_throws "is not Hermitian" SparseArrays._solvermatrix(H, Symmetric(A * im))
+    @test_throws "symmetric matrix in `Symmetric`" SparseArrays._solvermatrix(H, A * im)
     @static if COMPREHENSIVE
         # a triangle that is not referenced is not read
         N = sparse([4 1 0; 7 3 1; 0 7 5])
