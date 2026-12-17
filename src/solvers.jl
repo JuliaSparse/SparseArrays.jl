@@ -593,7 +593,7 @@ _solvable(::Type{T}, X::StridedVecOrMat{T}) where {T} =
     (size(X, 1) <= 1 || stride(X, 1) == 1) && (size(X, 2) <= 1 || stride(X, 2) >= size(X, 1))
 
 function _solverldiv!(X::AbstractVecOrMat, F::SparseFactorizationOrWrapped, B::AbstractVecOrMat; kws...)
-    G, op = _solveop(F)
+    G, op = _solveop(_ldivfactor(F, eltype(X)))
     T = eltype(G)
     require_one_based_indexing(X, B)
     m, n = size(F)
@@ -643,6 +643,11 @@ function _promotedfactor(F, ::Type{S}) where {S}
     R = T <: Real && S <: Complex ? real(S) : S
     return R === T || !(R <: BlasFloat) ? F : Factorization{R}(F)
 end
+
+# The factorization with which `ldiv!` solves into an output of eltype `S`: converted to its
+# precision when that is wider, as dense `ldiv!` computes in the eltype of the output.
+_ldivfactor(F, ::Type{S}) where {S} =
+    (R = promote_type(eltype(F), S); R === eltype(F) ? F : _promotedfactor(F, R))
 
 # `F \ B` and `B / F` for a dense `B`, of any shape. For a square `F` these give what
 # LinearAlgebra's `ldiv!` and `rdiv!` of a copy of `B` give.

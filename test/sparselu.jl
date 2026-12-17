@@ -366,6 +366,10 @@ end
     X = A32 \ SparseMatrixCSC{Float32,Int32}(B)
     @test mismatch(X, Matrix(A32) \ Matrix{Float32}(B); approx=true, Ti=Int32) === nothing
     @test sparselu(A32) isa SparseLU{Float32,Int32}
+    # an output of a wider eltype is solved for in its precision, as `\` solves
+    F32 = sparselu(A32)
+    b64 = collect(1.0:size(A, 1))
+    @test ldiv!(zeros(size(A, 1)), F32, b64) == F32 \ b64
     @test mismatch(A \ SparseMatrixCSC{ComplexF64,Int32}(B), D \ Matrix(B); Tv=ComplexF64, Ti=Int, approx=true) === nothing
     # a Hermitian matrix takes the same path, definite or not, and so does a wrapper of a view
     H = A + A'
