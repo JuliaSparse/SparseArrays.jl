@@ -817,11 +817,9 @@ function rank(S::AbstractSparseMatrixCSC; tol = _ranktol(S))
     return rank(qr(S; tol))
 end
 @noinline _throwrankunsolved(S) =
-    throw(ArgumentError(LazyString("no solver computes the `qr` factorization of a ", typeof(S),
-        ", which `rank` of a sparse matrix takes. ", _suitesparse_loaded() ?
-        "Convert it to `Float64` or `ComplexF64` elements with `Int32` or `Int64` indices, " *
-        "which the default solver of SuiteSparse.jl takes, " : "Load SuiteSparse.jl, ",
-        "or call `rank(Matrix(S))`.")))
+    throw(ArgumentError(LazyString("no solver computes, for a ", typeof(S), ", the rank-revealing ",
+        "`qr` factorization with a tolerance `tol` that `rank` of a sparse matrix takes. ",
+        "Call `rank(Matrix(S))`, or ", _solveralternative(), ".")))
 
 _ranktol(A::AbstractSparseMatrixCSC) =
     20*sum(size(A))*eps()*maximum((norm(view(A, :, i)) for i in axes(A, 2)); init=0.0)

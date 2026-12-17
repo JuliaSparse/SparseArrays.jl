@@ -368,7 +368,12 @@ function _unsolved(::typeof(qr), A, p::Vararg{Any,N}; kws...) where {N}
 end
 @noinline _throwunsolvedkeywords(f, A, kws) =
     throw(ArgumentError(LazyString("no solver computes the `", f, "` factorization of a ", typeof(A),
-        ", which LinearAlgebra's method computes without keywords, not ", _keywordlist(keys(kws)))))
+        ", which LinearAlgebra's method computes without keywords, not ", _keywordlist(keys(kws)),
+        ". Call `", f, "` without keywords, or ", _solveralternative(), ".")))
+# the alternative that an error offers for a matrix that no solver takes
+_solveralternative() = _suitesparse_loaded() ?
+    "convert the matrix to an element and index type that a solver takes" :
+    "load SuiteSparse.jl and convert the matrix to an element and index type that its solvers take"
 _unsolved(::typeof(lu), A, p::LinearAlgebra.PivotingStrategy; kws...) =
     LinearAlgebra._lu(LinearAlgebra._lucopy(A, LinearAlgebra.lutype(LinearAlgebra._valeltype(A))), p; kws...)
 function _unsolved(::typeof(ldlt), A::Union{SparseMatrixCSCSubArray,AdjOrTrans}; kws...)
