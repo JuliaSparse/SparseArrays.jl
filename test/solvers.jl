@@ -127,6 +127,23 @@ end
     @test_throws "does not reveal the rank" rank(F')
     @test @inferred(SparseArrays.rcond(F)) === SparseArrays.rcond(transpose(F)) ≈ 2.5 / 4.6
     @test_throws "no estimate of the reciprocal condition number" SparseArrays.rcond(G')
+    # low-rank updates, from `sparse_lowrankupdate!` and `sparse_lowrankdowndate!`
+    c = [1.0, 0, 2]
+    @test @inferred(lowrankupdate(F, sparse([c c]))) \ c ≈ (D + 2c * c') \ c
+    G = copy(F)
+    @test lowrankdowndate!(lowrankupdate!(G, c), c) === G && G \ c ≈ D \ c
+    @test_throws "cannot be updated" lowrankupdate!(MockQR(sparse(D)), c)
+    @test_throws DimensionMismatch lowrankupdate(F, ones(2))
+    @test_throws "a vector or a matrix" lowrankupdate!(F, ones(3, 1, 1))
+    @static if COMPREHENSIVE
+        # a copy in a wider eltype for a wider `C`; a `C` that does not convert leaves `G`
+        F32 = MockLU(sparse(Float32.(D)))
+        @test @inferred(lowrankdowndate(F32, c)) isa MockLU{Float64} && lowrankdowndate(F32, [1, 0, 2]) isa MockLU{Float32}
+        @test_throws InexactError lowrankupdate!(G, c * im)
+        @test G \ c ≈ D \ c
+        @test_throws "cannot be downdated" lowrankdowndate!(MockQR(sparse(D)), c)
+        @test_throws MethodError lowrankdowndate(MockQR(sparse(D)), c)
+    end
     # a call that throws leaves its arguments as they were
     X = ones(2)
     @test_throws DimensionMismatch ldiv!(X, F, [1.0, 2.0])

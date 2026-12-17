@@ -20,6 +20,7 @@
 # - Workspaces
 # - Determinants
 # - Rank and the reciprocal condition number
+# - Low-rank updates
 # - Refactorizing
 
 
@@ -524,7 +525,10 @@ defines [`SparseArrays.sparse_rank`](@ref), which gives `rank` of the factorizat
 adjoint and its transpose, and one with an estimate of the reciprocal condition number
 [`SparseArrays.sparse_rcond`](@ref), which gives [`SparseArrays.rcond`](@ref). A subtype
 defines `LinearAlgebra.issuccess` for a factorization that can fail; SparseArrays defines it
-for the adjoint and the transpose.
+for the adjoint and the transpose. One of a Hermitian matrix that can be updated by a
+low-rank modification defines [`SparseArrays.sparse_lowrankupdate!`](@ref),
+[`SparseArrays.sparse_lowrankdowndate!`](@ref) and `copy`, which give `lowrankupdate!`,
+`lowrankdowndate!`, `lowrankupdate` and `lowrankdowndate`.
 
 `F \\ B`, `B / F` and `ldiv!(X, F, B)`, for a dense `B` whose solution or `X` has a wider
 floating-point eltype `S` than `F`, such as a `B` of `Float64` and a factorization in
@@ -981,6 +985,99 @@ factorization without a method of `SparseArrays.sparse_rcond` throws an `Argumen
     The interface for solvers is new in Julia 1.15 and may still change.
 """
 rcond(F::SparseFactorizationOrWrapped) = sparse_rcond(first(_solveop(F)))
+
+
+# ---- Low-rank updates ----
+
+"""
+    SparseArrays.sparse_lowrankupdate!(F::SparseArrays.SparseFactorization{T,Ti}, C::SparseMatrixCSC{T,Ti}) -> F
+
+Change `F`, the factorization of a Hermitian matrix `A`, in place into one of `A + C*C'`,
+without factorizing that matrix anew. `C` has as many rows as `A` and any number of columns.
+`lowrankupdate!(F, C)` and `lowrankupdate(F, C)` call it, for a vector or a matrix `C`, dense
+or sparse, of any element type, converted to a `SparseMatrixCSC` with the element and index
+types of `F`: a vector is a matrix of one column, and a `C` of that type already is passed
+as it is. `C` may be the caller's own matrix, so the method must not change it. The kind of
+factorization may change, such as an LLᵀ factorization into an LDLᵀ one, but `F` stays a
+factorization of the modified matrix.
+
+`lowrankupdate(F, C)` calls it on a copy of `F`: `copy(F)`, which a solver that defines this
+method also defines, or `LinearAlgebra.Factorization{S}(F)` for a `C` whose eltype widens that
+of `F` to a wider floating-point eltype `S`, as `\\` widens `F`.
+
+A solver defines it for a factorization that it can update. Without a method,
+`lowrankupdate!(F, C)` throws an `ArgumentError`; `lowrankupdate(F, C)` first copies `F`, so it
+throws that error too, or a `MethodError` for a factorization that defines no `copy`.
+SparseArrays never calls it while another task uses `F`; a user must not either.
+[`SparseArrays.sparse_lowrankdowndate!`](@ref) is the downdate.
+
+!!! warning "Experimental"
+    The interface for solvers is new in Julia 1.15 and may still change.
+"""
+sparse_lowrankupdate!(F::SparseFactorization, C) =
+    throw(ArgumentError(lazy"a $(typeof(F)) cannot be updated by a low-rank modification of its matrix. Compute a new factorization of the modified matrix instead."))
+
+"""
+    SparseArrays.sparse_lowrankdowndate!(F::SparseArrays.SparseFactorization{T,Ti}, C::SparseMatrixCSC{T,Ti}) -> F
+
+Change `F`, the factorization of a Hermitian matrix `A`, in place into one of `A - C*C'`,
+without factorizing that matrix anew. `lowrankdowndate!(F, C)` and `lowrankdowndate(F, C)`
+call it, with `C` and on a copy of `F` as for [`SparseArrays.sparse_lowrankupdate!`](@ref).
+
+`A - C*C'` may be indefinite or singular even when `A` is positive definite. The solver
+documents what `F` is then: a factorization that represents an indefinite matrix, such as an
+LDLᵀ one, may stay valid, and one that cannot represent the result throws or leaves
+`issuccess(F) == false`.
+
+A solver defines it for a factorization that it can downdate; without a method, the calls
+throw as for [`SparseArrays.sparse_lowrankupdate!`](@ref). SparseArrays never calls it while
+another task uses `F`; a user must not either.
+
+!!! warning "Experimental"
+    The interface for solvers is new in Julia 1.15 and may still change.
+"""
+sparse_lowrankdowndate!(F::SparseFactorization, C) =
+    throw(ArgumentError(lazy"a $(typeof(F)) cannot be downdated by a low-rank modification of its matrix. Compute a new factorization of the modified matrix instead."))
+
+# `hook!` is `sparse_lowrankupdate!` or `sparse_lowrankdowndate!`. `C` is checked and
+# converted before `F` changes, so a `C` that does not convert leaves `F` as it was.
+function _lowrankmodify!(hook!::H, F::SparseFactorization{T,Ti}, C::AbstractArray) where {H,T,Ti}
+    _lowrankcheck(F, C)
+    hook!(F, _lowrankmatrix(SparseMatrixCSC{T,Ti}, C))
+    return F
+end
+# a copy of `F`, in a wider floating-point eltype for a wider `C`, as `\` widens `F`
+function _lowrankmodify(hook!::H, F::SparseFactorization{T}, C::AbstractArray) where {H,T}
+    _lowrankcheck(F, C)
+    S = promote_type(T, eltype(C))
+    G = S !== T && S <: BlasFloat ? Factorization{S}(F) : copy(F)
+    return _lowrankmodify!(hook!, G, C)
+end
+function _lowrankcheck(F, C)
+    ndims(C) <= 2 ||
+        throw(ArgumentError(lazy"a low-rank update takes a vector or a matrix `C`, not a $(typeof(C))"))
+    require_one_based_indexing(C)
+    n = checksquare(F)
+    size(C, 1) == n ||
+        throw(DimensionMismatch(lazy"the factorization is of a matrix with $n rows, but the update has $(size(C, 1))"))
+    return nothing
+end
+# `C` as the `SparseMatrixCSC` that the hooks take: the caller's own if it is one already, and
+# for a vector a matrix of one column
+_lowrankmatrix(::Type{M}, C::AbstractMatrix) where {M} = convert(M, C)
+_lowrankmatrix(::Type{M}, C::AbstractSparseVector) where {M} = M(C)
+_lowrankmatrix(::Type{M}, C::AbstractVector) where {M} = convert(M, reshape(C, :, 1))
+
+# `C::AbstractArray`, not `AbstractVecOrMat`, so that a solver's own methods for any array
+# are more specific than these rather than ambiguous with them
+LinearAlgebra.lowrankupdate!(F::SparseFactorization, C::AbstractArray) =
+    _lowrankmodify!(sparse_lowrankupdate!, F, C)
+LinearAlgebra.lowrankdowndate!(F::SparseFactorization, C::AbstractArray) =
+    _lowrankmodify!(sparse_lowrankdowndate!, F, C)
+LinearAlgebra.lowrankupdate(F::SparseFactorization, C::AbstractArray) =
+    _lowrankmodify(sparse_lowrankupdate!, F, C)
+LinearAlgebra.lowrankdowndate(F::SparseFactorization, C::AbstractArray) =
+    _lowrankmodify(sparse_lowrankdowndate!, F, C)
 
 
 # ---- Refactorizing ----
