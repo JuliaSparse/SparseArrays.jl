@@ -72,10 +72,10 @@ Changes on `main` that no release branch has yet.
 * **Changed:** `det`, `logdet` and `logabsdet` of a sparse matrix of `Float16`, `Float32` or
   their complex types return the eltype of the matrix, as for a dense one. They returned
   double precision unless the matrix was triangular ([#1271]).
-* **New:** An experimental interface for sparse solvers: `lu`, `cholesky`, `ldlt` and `qr`
-  of a sparse matrix take a solver from any package as the keyword `alg`, and `sparselu` an
-  ordering as `ordering`. A project chooses the default solver of each factorization with a
-  preference of SparseArrays ([#1278], [#1279], [#1290]).
+* **New:** An experimental interface for sparse solvers: `lu`, `cholesky`, `ldlt`, `qr` and
+  `bunchkaufman` of a sparse matrix take a solver from any package as the keyword `alg`, and
+  `sparselu` an ordering as `ordering`. A project chooses the default solver of each
+  factorization with a preference of SparseArrays ([#1278], [#1279], [#1290], [#1303]).
 
 ### Upgrading from v1.14
 
@@ -1047,6 +1047,7 @@ Released with Julia v1.0.0 on 2018-08-08. SuiteSparse 4.4.5.
 [#1296]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1296
 [#1297]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1297
 [#1299]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1299
+[#1303]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1303
 [JuliaLang/julia#24980]: https://github.com/JuliaLang/julia/pull/24980
 [JuliaLang/julia#28242]: https://github.com/JuliaLang/julia/pull/28242
 [JuliaLang/julia#28469]: https://github.com/JuliaLang/julia/pull/28469
