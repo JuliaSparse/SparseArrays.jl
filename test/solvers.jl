@@ -68,6 +68,12 @@ end
     @test_throws "no solver computes the `ldlt` factorization" ldlt(Meters.(A))
     # loading a solver does not make it the default
     @test !(default_solver(lu, typeof(A)) isa MockSolver)
+    # a default solver that does not take the matrix is passed over
+    @test SparseArrays._defaultsolver(qr, SparseMatrixCSC{Meters,Int}) === nothing
+    # a solver's keyword, where no solver takes the matrix
+    M = sparse(Meters.([1 2; 3 4; 5 6]))
+    @test_throws "computes without keywords, not `tol`" qr(M; tol=0.1)
+    @test_throws "computes without keywords, not `tol`" lq(sparse(Meters.([1 3 5; 2 4 6])); tol=0.1)
 end
 
 @testset "a factorization that solves through solver_solve!" begin

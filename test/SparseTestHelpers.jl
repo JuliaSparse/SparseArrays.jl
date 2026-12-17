@@ -316,6 +316,9 @@ SparseArrays.solver_matrixtype(::Union{typeof(LinearAlgebra.cholesky),typeof(Lin
     LinearAlgebra.Hermitian{Float64,SparseMatrixCSC{Float64,Ti}}
 SparseArrays.solver_factorize(f, ::MockSolver, A; kws...) =
     MockFactorization{Float64,typeof(f),typeof(A),typeof(values(kws))}(f, A, values(kws))
+# A default solver, of the eltype that the tests own, that does not take the matrices it is
+# the default for, as SPQR's default for `qr` does not take `BigFloat`
+SparseArrays.default_solver(::typeof(LinearAlgebra.qr), ::Type{<:SparseMatrixCSC{Meters}}) = MockSolver()
 
 # A factorization that solves through `SparseArrays.solver_solve!` with a dense `lu`, and
 # checks that it is handed the arrays that the interface promises.
