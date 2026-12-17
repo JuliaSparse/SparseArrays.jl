@@ -355,6 +355,19 @@ function SparseArrays.sparse_refactorize!(::typeof(LinearAlgebra.lu), F::MockLU{
     F.lu = LinearAlgebra.lu(Matrix{T}(A))
     return F
 end
+# low-rank updates, by factorizing the modified matrix anew
+Base.copy(F::MockLU{T,Ti,G}) where {T,Ti,G} = MockLU{T,Ti,G}(copy(F.lu))
+LinearAlgebra.Factorization{S}(F::MockLU{<:Any,Ti}) where {S,Ti} =
+    (G = LinearAlgebra.Factorization{S}(F.lu); MockLU{S,Ti,typeof(G)}(G))
+LinearAlgebra.Factorization{T}(F::MockLU{T}) where {T} = F
+function SparseArrays.sparse_lowrankupdate!(F::MockLU{T,Ti}, C::SparseMatrixCSC{T,Ti}) where {T,Ti}
+    F.lu = LinearAlgebra.lu(Matrix(F.lu) + C * C')
+    return F
+end
+function SparseArrays.sparse_lowrankdowndate!(F::MockLU{T,Ti}, C::SparseMatrixCSC{T,Ti}) where {T,Ti}
+    F.lu = LinearAlgebra.lu(Matrix(F.lu) - C * C')
+    return F
+end
 
 # A factorization of any shape that solves through `SparseArrays.sparse_ldiv!` with dense
 # `\`, least squares for a tall matrix, and checks that it is handed the arrays promised.

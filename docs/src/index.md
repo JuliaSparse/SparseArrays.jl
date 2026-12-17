@@ -740,6 +740,10 @@ determinants, it defines [`SparseArrays.sparse_logabsdet`](@ref), and
 [`SparseArrays.sparse_det`](@ref) where it computes the determinant otherwise than from its
 logarithm: SparseArrays gives `det`, `logdet` and `logabsdet` of the factorization, its
 adjoint and its transpose, and `issuccess` of the adjoint and transpose.
+To update the factorization of a Hermitian matrix by a low-rank modification, it defines
+[`SparseArrays.sparse_lowrankupdate!`](@ref), [`SparseArrays.sparse_lowrankdowndate!`](@ref)
+and `copy`: SparseArrays gives `lowrankupdate!`, `lowrankdowndate!`, `lowrankupdate` and
+`lowrankdowndate`, with any vector or matrix.
 
 The keywords of the call, without `alg`, go to the solver, which may take any. Solvers give
 the ones they share the same meaning: `check`, and for `lu` `allowsingular`, as for dense
@@ -950,6 +954,8 @@ SparseArrays.sparse_ldiv
 SparseArrays.sparse_refactorize!
 SparseArrays.sparse_logabsdet
 SparseArrays.sparse_det
+SparseArrays.sparse_lowrankupdate!
+SparseArrays.sparse_lowrankdowndate!
 SparseArrays.GenericSparseLU
 SparseArrays.SparseOrdering
 SparseArrays.SymmetricOrdering
