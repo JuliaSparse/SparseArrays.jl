@@ -237,7 +237,10 @@ is block diagonal.
 
 `F \\ B`, `F' \\ B` and `transpose(F) \\ B` solve with `A`, its adjoint and its transpose,
 and return a sparse solution when `B` is sparse. `ldiv!(F, B)` solves in place for a
-dense `B`. `det(F)`, `logdet(F)` and `logabsdet(F)` are those of `A`.
+dense `B`. `det(F)`, `logdet(F)` and `logabsdet(F)` are those of `A`. A factorization of a
+singular matrix, which `lu(A; alg = SparseArrays.GilbertPeierls(), check = false)` returns,
+has a zero on the diagonal of `U`: `issuccess(F)` is `false`, its determinant is zero, and a
+solve with it throws a `SingularException`.
 """
 struct SparseLU{Tv,Ti<:Integer} <: Factorization{Tv}
     # unit lower triangular and block diagonal, with the diagonal stored
@@ -257,10 +260,15 @@ struct SparseLU{Tv,Ti<:Integer} <: Factorization{Tv}
     # the blocks that the solution in block b feeds are graphadj[graphptr[b]:graphptr[b+1]-1]
     graphptr::Vector{Ti}
     graphadj::Vector{Ti}
+    # the first column of U whose pivot is zero, or 0 for a nonsingular matrix
+    info::Int
 end
 
 Base.size(F::SparseLU) = size(getfield(F, :lower))
 Base.size(F::SparseLU, d::Integer) = size(getfield(F, :lower), d)
+LinearAlgebra.issuccess(F::SparseLU; allowsingular::Bool = false) = getfield(F, :info) == 0 || allowsingular
+# a solve divides by every pivot, so it needs a nonsingular factorization, as a dense one does
+_checknonsingular(F::SparseLU) = (info = getfield(F, :info)) == 0 || throw(LinearAlgebra.SingularException(info))
 
 function Base.getproperty(F::SparseLU{Tv,Ti}, s::Symbol) where {Tv,Ti}
     if s === :L
@@ -1176,15 +1184,19 @@ julia> F \\ sparsevec([3], [10.0], 3)
   [3]  =  2.0
 ```
 """
-function sparselu(A::AbstractSparseMatrixCSC; tol::Union{Real,Nothing} = nothing,
-                  ordering::Union{Symbol,Function,SparseOrdering} = :auto, prune::Bool = true)
+sparselu(A::AbstractSparseMatrixCSC; tol::Union{Real,Nothing} = nothing,
+         ordering::Union{Symbol,Function,SparseOrdering} = :auto, prune::Bool = true) =
+    _checkedsparselu(A, tol, ordering, prune, true)
+# `sparselu(A)` with its keywords checked; with `check = false`, a singular `A` gives a
+# factorization with a zero pivot instead of a `SingularException`
+function _checkedsparselu(A::AbstractSparseMatrixCSC, tol::Union{Real,Nothing}, ordering, prune::Bool, check::Bool)
     require_one_based_indexing(A)
     checksquare(A)
     tol === nothing || 0 <= tol <= 1 ||
         throw(ArgumentError(lazy"the pivot tolerance must be in [0, 1], got $tol"))
     ordering isa Symbol && !(ordering in (:auto, :colamd, :amd, :natural)) &&
         throw(ArgumentError(lazy"the ordering must be :auto, :colamd, :amd, :natural, a `SparseArrays.SparseOrdering` or a function, got :$ordering"))
-    return _sparselu(A, tol === nothing ? nothing : Float64(tol), ordering, prune)
+    return _sparselu(A, tol === nothing ? nothing : Float64(tol), ordering, prune, check)
 end
 sparselu(A::SparseMatrixCSCView; tol::Union{Real,Nothing} = nothing,
          ordering::Union{Symbol,Function,SparseOrdering} = :auto, prune::Bool = true) =
@@ -1196,9 +1208,10 @@ sparselu(A::SparseMatrixCSCView; tol::Union{Real,Nothing} = nothing,
 The solver behind [`SparseArrays.sparselu`](@ref), for the keyword `alg` of `lu`:
 `lu(A; alg = SparseArrays.GilbertPeierls())` returns the [`SparseArrays.SparseLU`](@ref) that
 `sparselu(A)` does, and takes its keywords and `check` and `allowsingular`. It factorizes a
-square matrix of any concrete element type with division. It cannot return a failed
-factorization, so it throws an `ArgumentError` for `check = false` and
-`allowsingular = true`.
+square matrix of any concrete element type with division. With `check = false` or
+`allowsingular = true`, a singular matrix gives a factorization with a zero on the diagonal
+of `U` rather than an error; a structurally singular one is then factored in its natural
+column order.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
@@ -1220,12 +1233,16 @@ function solver_factorize(f::typeof(lu), alg::GilbertPeierls, A::SparseMatrixCSC
                           allowsingular::Bool = false, tol::Union{Real,Nothing} = nothing,
                           ordering::Union{Symbol,Function,SparseOrdering} = :auto, prune::Bool = true, kws...)
     isempty(kws) || _throwsolverkeywords(f, alg, kws, (:check, :allowsingular, :tol, :ordering, :prune))
-    check && !allowsingular || throw(ArgumentError("`GilbertPeierls` cannot return a failed or singular factorization, so it takes neither `check = false` nor `allowsingular = true`. Call `lu` without `alg` for those."))
-    return sparselu(A; tol, ordering, prune)
+    check && !allowsingular && return sparselu(A; tol, ordering, prune)
+    # `allowsingular` makes a singular matrix a success, so `check` throws for none
+    return _checkedsparselu(A, tol, ordering, prune, false)
 end
 
+# With `check = false`, a numerically singular matrix keeps a zero pivot, and a structurally
+# singular one, which has no block triangular form, is factored as one block in its natural
+# column order, as `_generic_lu` factors it.
 function _sparselu(A::AbstractSparseMatrixCSC{TvA,Ti}, tol::Union{Float64,Nothing}, ordering::O,
-                   prune::Bool) where {TvA,Ti,O}
+                   prune::Bool, check::Bool = true) where {TvA,Ti,O}
     n = size(A, 2)
     Tv = typeof(oneunit(TvA) / oneunit(TvA))
     p, q, k = _peelrows(A)
@@ -1234,7 +1251,7 @@ function _sparselu(A::AbstractSparseMatrixCSC{TvA,Ti}, tol::Union{Float64,Nothin
         upper = convert(SparseMatrixCSC{Tv,Ti}, permute(A, p, q))
         Ux = nonzeros(upper)
         @inbounds for j in 1:n
-            _iszero(Ux[last(nzrange(upper, j))]) && throw(LinearAlgebra.SingularException(q[j]))
+            check && _iszero(Ux[last(nzrange(upper, j))]) && throw(LinearAlgebra.SingularException(q[j]))
         end
         lower = SparseMatrixCSC{Tv,Ti}(n, n, Vector{Ti}(1:(n + 1)), Vector{Ti}(1:n), ones(Tv, n))
         bp = collect(1:(n + 1))
@@ -1244,14 +1261,20 @@ function _sparselu(A::AbstractSparseMatrixCSC{TvA,Ti}, tol::Union{Float64,Nothin
             # most of A peels into blocks of one: find the blocks of the core alone
             pc, qc, bpc, _, _, _, _, colmatch = _btfperm(A[p[1:k], q[1:k]])
             unmatched = findfirst(iszero, colmatch)
-            unmatched === nothing || throw(LinearAlgebra.SingularException(q[unmatched]))
+            if unmatched !== nothing
+                check && throw(LinearAlgebra.SingularException(q[unmatched]))
+                return _sparselu_oneblock(A, Tv)
+            end
             p[1:k] = p[pc]
             q[1:k] = q[qc]
             bp = append!(bpc, (k + 2):(n + 1))
         else
             p, q, bp, _, _, _, _, colmatch = _btfperm(A)
             unmatched = findfirst(iszero, colmatch)
-            unmatched === nothing || throw(LinearAlgebra.SingularException(unmatched))
+            if unmatched !== nothing
+                check && throw(LinearAlgebra.SingularException(unmatched))
+                return _sparselu_oneblock(A, Tv)
+            end
         end
         limit = zeros(Int, length(bp) - 1)
         rowpos = Vector{Int}(undef, n)
@@ -1269,7 +1292,7 @@ function _sparselu(A::AbstractSparseMatrixCSC{TvA,Ti}, tol::Union{Float64,Nothin
         crow, cval, perm = _columnbuffers(A)
         first = 1
         while true
-            blown = _gplu!(S, A, rowpos, bp, first, limit, btol, prune, q, crow, cval, perm, true)
+            blown = _gplu!(S, A, rowpos, bp, first, limit, btol, prune, q, crow, cval, perm, check)
             blown == 0 && break
             # AMD's prediction failed for this block: its pivots left the diagonal
             _orderblocks!(limit, p, q, rowpos, btol, A, bp, :colamd, tolamd, tolother, blown:blown)
@@ -1282,6 +1305,20 @@ function _sparselu(A::AbstractSparseMatrixCSC{TvA,Ti}, tol::Union{Float64,Nothin
         end
     end
     return _sparselu(lower, upper, pfinal, convert(Vector{Ti}, q), bp)
+end
+# `A` factored as one block in its natural column order with partial pivoting, which a
+# singular `A` leaves with a zero pivot
+function _sparselu_oneblock(A::AbstractSparseMatrixCSC{<:Any,Ti}, ::Type{Tv}) where {Ti,Tv}
+    n = size(A, 2)
+    S = GPState{Tv,Ti}(n, n, nnz(A))
+    crow, cval, perm = _columnbuffers(A)
+    _gplu!(S, A, collect(1:n), [1, n + 1], 1, [0], [1.0], true, collect(1:n), crow, cval, perm, false)
+    lower, upper, pinv = _gpfinish!(S)
+    p = Vector{Ti}(undef, n)
+    @inbounds for i in 1:n
+        p[pinv[i]] = i
+    end
+    return _sparselu(lower, upper, p, Vector{Ti}(1:n), [1, n + 1])
 end
 
 # the factorization object, from the factors, the permutations and the block boundaries
@@ -1335,8 +1372,17 @@ function _sparselu(lower::SparseMatrixCSC{Tv,Ti}, upper::SparseMatrixCSC{Tv,Ti},
         end
     end
     graphptr[nb + 1] = length(graphadj) + 1
+    # the pivot of column j is its last entry in U
+    Ux = nonzeros(upper)
+    info = 0
+    @inbounds for j in 1:n
+        if _iszero(Ux[last(nzrange(upper, j))])
+            info = j
+            break
+        end
+    end
     return SparseLU{Tv,Ti}(lower, upper, p, q, rowpos, convert(Vector{Ti}, bp), blockof,
-                           solveptr, graphptr, graphadj)
+                           solveptr, graphptr, graphadj, info)
 end
 
 ## Solves with the factorization
@@ -1433,6 +1479,7 @@ end
 # `op` is `nothing` for F itself
 function _ldiv_lu!(F::SparseLU, B::StridedVecOrMat, op)
     require_one_based_indexing(B)
+    _checknonsingular(F)
     n = size(F, 1)
     size(B, 1) == n ||
         throw(DimensionMismatch(lazy"the factorization has $n rows, but the right-hand side has $(size(B, 1))"))
@@ -1466,6 +1513,7 @@ end
 # search of the triangular solve, a block at a time.
 function _lusolve(F::SparseLU, B::SparseMatrixCSCOrView, ::Type{T}, ::Type{Ti}) where {T,Ti}
     require_one_based_indexing(B)
+    _checknonsingular(F)
     n = size(F, 1)
     size(B, 1) == n ||
         throw(DimensionMismatch(lazy"the factorization has $n rows, but the right-hand side has $(size(B, 1))"))
@@ -1608,7 +1656,7 @@ end
 
 # A[p, q] = L * U, with L unit lower triangular, so det(A) is the product of the diagonal of
 # U, the last entry of each of its columns, times the signs of `p` and `q`. These follow
-# LinearAlgebra's for `LU`; a `SparseLU` is never singular.
+# LinearAlgebra's for `LU`, and give a zero determinant for a singular matrix.
 function LinearAlgebra.det(F::SparseLU{Tv}) where {Tv}
     upper = getfield(F, :upper)
     Ux = nonzeros(upper)
@@ -1628,7 +1676,9 @@ function LinearAlgebra.logabsdet(F::SparseLU{Tv}) where {Tv}
         s *= sign(u)
         d += log(abs(u))
     end
-    return d, (_isoddperm(F) ? -one(real(Tv)) : one(real(Tv))) * s
+    # the sign of a singular matrix is zero, which is not negated: the `log` of a complex -0.0
+    # is -Inf - πi, not the -Inf + 0im of a dense factorization
+    return d, _isoddperm(F) && !iszero(s) ? -s : s
 end
 _isoddperm(F::SparseLU) = _isoddperm(getfield(F, :p)) ⊻ _isoddperm(getfield(F, :q))
 # whether the permutation `p` is odd: a cycle of even length is an odd permutation

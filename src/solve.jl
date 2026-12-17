@@ -733,17 +733,11 @@ function _symherm_detfactor(A::RealHermSymComplexHerm{<:Any,<:SparseMatrixCSC})
 end
 _symherm_detfactor(A::Symmetric{<:Complex,<:SparseMatrixCSC}) = _symherm_lu(A)
 # the LU factorization of the full matrix of `A`, by `lu`, or by `sparselu` where `lu` has no
-# default solver. `sparselu` cannot factorize a singular matrix, whose determinant `lu` gives
-# instead, from its LU factorization with partial pivoting in the natural column order.
+# default solver, which for a singular matrix keeps a zero pivot, so that its determinant is
+# zero
 function _symherm_lu(A)
     F = _symherm_full(A)
-    _julia_lu(F) || return lu(F; check = false)
-    try
-        return _sparselu(F)
-    catch e
-        e isa LinearAlgebra.SingularException || rethrow()
-        return lu(F; check = false)
-    end
+    return _julia_lu(F) ? _sparselu(F, nothing, :auto, true, false) : lu(F; check = false)
 end
 
 # The results have the types and the semantics of LinearAlgebra's, which takes `logabsdet`,

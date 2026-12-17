@@ -175,11 +175,17 @@ end
     @test F.L * F.U == A[F.p, F.q]
     singular = sparse([1 1; 1 1])
     @test_throws SingularException lu(singular; alg=GilbertPeierls())
-    @test_throws ArgumentError lu(A; alg=GilbertPeierls(), check=false)
+    # with `check = false`, a singular matrix keeps a zero pivot
+    G = lu(singular; alg=GilbertPeierls(), check=false)
+    @test !issuccess(G) && issuccess(G; allowsingular=true) && iszero(det(G))
+    @test_throws SingularException G \ [1, 2]
     # a keyword of another solver
     @test_throws "takes the keywords `check`" lu(A; alg=GilbertPeierls(), q=1:3)
     @static if COMPREHENSIVE
-        @test_throws ArgumentError lu(A; alg=GilbertPeierls(), allowsingular=true)
+        # a structurally singular matrix, factored in its natural column order
+        S = sparse([1//1 0; 2 0])
+        G = lu(S; alg=GilbertPeierls(), allowsingular=true)
+        @test !issuccess(G) && G.L * G.U == S[G.p, G.q]
         @test lu(A; alg=GilbertPeierls(), allowsingular=false, tol=1).p == F.p
     end
     @test_throws ArgumentError cholesky(view(A, :, 1:3); alg=GilbertPeierls())
