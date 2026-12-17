@@ -1497,11 +1497,13 @@ end
 # A `SparseLU` is a `SparseFactorization`, which takes `\`, `/`, `ldiv!` and `rdiv!` from these.
 # With a sparse right-hand side, `F` itself solves without making it dense; the adjoint and
 # transpose take the solve of any factorization, a block of dense columns at a time.
-function sparse_ldiv!(X::StridedVecOrMat{T}, F::SparseLU{T}, B::StridedVecOrMat{T}, op::Op) where {T,Op}
+# It solves in the eltype of `X` and `B`, which may be wider than that of `F`.
+function sparse_ldiv!(X::StridedVecOrMat{T}, F::SparseLU, B::StridedVecOrMat{T}, op::Op) where {T,Op}
     X === B || copyto!(X, B)
     return _ldiv_lu!(F, X, op === identity ? nothing : op)
 end
 sparse_ldiv(F::SparseLU, B::SparseMatrixCSC{S,Ti}, ::typeof(identity)) where {S,Ti} = _lusolve(F, B, S, Ti)
+_solvesinwider(::SparseLU) = true
 
 # X = F \ B for a sparse B. A block of the solution is nonzero when the column of B has
 # an entry in it or a nonzero later block has entries in its rows, and it is then full,
