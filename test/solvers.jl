@@ -209,6 +209,23 @@ end
     @test F32 \ b == MockQR{Float64,Int}(Float32.(D)) \ b
 end
 
+@testset "the Q of a QR and an LQ factorization, through sparse_qmul!" begin
+    D = [1.0 2 0; 0 3 1; 4 0 5; 1 1 1]
+    F = MockQR(sparse(D))
+    Q, Qd = F.Q, qr(D).Q
+    b, B = [1.0, 2, 3, 4], [1.0 2; 3 4; 5 6]
+    @test @inferred(Q * b) ≈ Qd * b
+    @test @inferred(Q' * (b * im)) ≈ Qd' * (b * im)
+    # the thin shapes and a sparse operand
+    @test Q * B ≈ Qd * B && B' * Q' ≈ B' * Qd'
+    @test (sparse([b 2b]') * Q)::Matrix ≈ [b 2b]' * Qd
+    @test_throws DimensionMismatch Q' * B
+    # the thin Q: columns for QR, rows for LQ
+    L, Ld = SparseArrays.SparseQ(F'), lq(D').Q
+    @test size(L) == size(Ld) && Matrix(L) ≈ Matrix(Ld) && Matrix(Q) ≈ Matrix(Qd)
+    @test L' * B ≈ Ld' * B && B' * L ≈ B' * Ld
+end
+
 @testset "refactorizing" begin
     D = [4.0 1 0; 2 3 1; 0 1 5]
     F = MockLU(sparse(D))
