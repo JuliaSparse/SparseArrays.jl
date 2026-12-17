@@ -24,7 +24,7 @@ import Base: Matrix, Vector
 import LinearAlgebra: mul!, ldiv!, rdiv!, cholesky, adjoint!, diag, eigen, dot,
     issymmetric, istril, istriu, ldlt, lu, qr, lq, rank, lu!, cholesky!, ldlt!, tr, transpose!, tril!, triu!, isdiag,
     cond, factorize, ishermitian, norm, opnorm, lmul!, rmul!, tril, triu,
-    matop_dest, copytrito!, nonzeroinds
+    matop_dest, copytrito!, nonzeroinds, bunchkaufman
 
 import Base: adjoint, argmin, argmax, Array, broadcast, circshift, circshift!, complex, Complex,
     conj, conj!, convert, copy, copy!, copyto!, count, diff, findall, findmax, findmin, findnext, findprev,
@@ -173,8 +173,9 @@ const SparseTriangular{Tv,Ti} = UpperOrLowerTriangular{Tv,<:SparseMatrixCSCOrVie
 const SparseOrTri{Tv,Ti} = Union{SparseMatrixCSCOrView{Tv,Ti}, SparseTriangular{Tv,Ti}}
 const SparseMatrixCSCSymmHerm{Tv,Ti} = HermOrSym{Tv,<:SparseMatrixCSCOrView{Tv,Ti}}
 
-# Any form of sparse matrix that `lu`, `cholesky`, `ldlt` and `qr` hand to a solver: a view, an
-# adjoint or transpose, or a `Symmetric` or `Hermitian` wrapper, and those with the matrix itself
+# Any form of sparse matrix that `lu`, `cholesky`, `ldlt`, `qr` and `bunchkaufman` hand to
+# a solver: a view, an adjoint or transpose, or a `Symmetric` or `Hermitian` wrapper, and
+# those with the matrix itself
 const SparseWrappedOrView{Tv} = Union{SparseMatrixCSCSubArray{Tv}, AdjOrTrans{Tv,<:SparseMatrixCSCOrSubArray},
                                       HermOrSym{Tv,<:SparseMatrixCSCOrSubArray}}
 const SparseMaybeWrappedOrView{Tv} = Union{AbstractSparseMatrixCSC{Tv}, SparseWrappedOrView{Tv}}

@@ -689,9 +689,11 @@ factorization safe: see "Reusing a factorization" on the Sparse Linear Solvers p
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
 
-`lu`, `cholesky`, `ldlt` and `qr` of a sparse matrix take the solver that computes the
-factorization as the keyword `alg`. Without it, they use the default solver for the element
-and index type of the matrix.
+`lu`, `cholesky`, `ldlt`, `qr` and `bunchkaufman` of a sparse matrix take the solver that
+computes the factorization as the keyword `alg`. Without it, they use the default solver for
+the element and index type of the matrix. `lu` and `qr` of a `Symmetric` or `Hermitian`
+matrix hand that wrapper to a solver that takes it, so that the solver can make use of the
+symmetry, and the full matrix to any other.
 
 A package provides a solver with a type and two methods. The type is a subtype of
 [`SparseArrays.SparseSolver`](@ref). [`SparseArrays.sparse_matrixtype`](@ref) says which
@@ -763,9 +765,10 @@ own, such as a number type, and none to these functions for a sparse matrix.
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
 
-A project chooses the default solver of `lu`, `cholesky`, `ldlt` or `qr` with a preference
-of SparseArrays: the name of a solver type, with its package, which is constructed with no
-arguments. This project computes `lu` with [`SparseArrays.GilbertPeierls`](@ref):
+A project chooses the default solver of `lu`, `cholesky`, `ldlt`, `qr` or `bunchkaufman`
+with a preference of SparseArrays: the name of a solver type, with its package, which is
+constructed with no arguments. This project computes `lu` with
+[`SparseArrays.GilbertPeierls`](@ref):
 
 ```toml
 [deps]

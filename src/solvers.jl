@@ -1,7 +1,8 @@
 # This file is a part of Julia. License is MIT: https://julialang.org/license
 
-# The interface that solvers plug into: `lu`, `cholesky`, `ldlt` and `qr` of a sparse matrix
-# take the solver that factorizes it as the keyword `alg`, and otherwise the default one.
+# The interface that solvers plug into: `lu`, `cholesky`, `ldlt`, `qr` and `bunchkaufman` of
+# a sparse matrix take the solver that factorizes it as the keyword `alg`, and otherwise the
+# default one.
 # SparseArrays owns these entry methods: they convert any form of sparse matrix to the one
 # that the solver asks for, so that a solver defines `sparse_matrixtype` and
 # `sparse_factorize` and no method of a LinearAlgebra function for a sparse matrix.
@@ -25,7 +26,7 @@
     SparseArrays.SparseSolver <: LinearAlgebra.Algorithm
 
 Supertype of the solvers that factorize a sparse matrix. A solver is passed as the keyword
-`alg` of `lu`, `cholesky`, `ldlt` or `qr`, as in
+`alg` of `lu`, `cholesky`, `ldlt`, `qr` or `bunchkaufman`, as in
 `lu(A; alg = SparseArrays.GilbertPeierls())`. A subtype defines
 [`SparseArrays.sparse_matrixtype`](@ref) and [`SparseArrays.sparse_factorize`](@ref).
 
@@ -45,14 +46,20 @@ abstract type SparseSolver <: LinearAlgebra.Algorithm end
     SparseArrays.sparse_matrixtype(f, alg::SparseArrays.SparseSolver, ::Type{MT})
 
 The type of matrix in which the solver `alg` computes the factorization `f`, one of `lu`,
-`cholesky`, `ldlt` and `qr`, of a matrix of type `MT`, or `nothing`, the default, if it does
-not factorize one. The matrix is converted to that type, which is how a solver that works in
-double precision takes a matrix of integers.
+`cholesky`, `ldlt`, `qr` and `bunchkaufman`, of a matrix of type `MT`, or `nothing`, the
+default, if it does not factorize one. The matrix is converted to that type, which is how a
+solver that works in double precision takes a matrix of integers.
 
-`MT` is a `SparseMatrixCSC{Tv,Ti}` for `lu` and `qr`. For `cholesky` and `ldlt` it is a
-`Hermitian{Tv,SparseMatrixCSC{Tv,Ti}}`, also for a real symmetric matrix, or for a complex
-symmetric one a `Symmetric{Tv,SparseMatrixCSC{Tv,Ti}}`. The result is the same wrapper, with
-the element and index types that the solver takes.
+`MT` is a `SparseMatrixCSC{Tv,Ti}` for `lu` and `qr`, or a wrapper, below. For `cholesky`,
+`ldlt` and `bunchkaufman` it is a `Hermitian{Tv,SparseMatrixCSC{Tv,Ti}}`, also for a real
+symmetric matrix, or for a complex symmetric one a `Symmetric{Tv,SparseMatrixCSC{Tv,Ti}}`.
+The result is the same wrapper, with the element and index types that the solver takes.
+
+`lu` and `qr` of a `Symmetric` or `Hermitian` matrix ask first for that wrapper, as for
+`ldlt`, so that a solver can make use of the symmetry, and with `nothing` for the
+`SparseMatrixCSC` of the full matrix. A method that returns `MT` for any `MT` is then handed
+the wrapper. `lu` of one of an abstract eltype asks only for the full matrix, whose values
+give the eltype.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
@@ -62,20 +69,24 @@ sparse_matrixtype(f, ::SparseSolver, ::Type) = nothing
 """
     SparseArrays.sparse_factorize(f, alg::SparseArrays.SparseSolver, A; kws...) -> F::Factorization
 
-Compute the factorization `f`, one of `lu`, `cholesky`, `ldlt` and `qr`, of `A` with the solver
-`alg`. The type of `A` is the one that [`SparseArrays.sparse_matrixtype`](@ref) returned. `A`
-may be the caller's own matrix, so the method must not change it, and must copy what it keeps.
+Compute the factorization `f`, one of `lu`, `cholesky`, `ldlt`, `qr` and `bunchkaufman`, of
+`A` with the solver `alg`. The type of `A` is the one that
+[`SparseArrays.sparse_matrixtype`](@ref) returned. `A` may be the caller's own matrix, so
+the method must not change it, and must copy what it keeps.
 
 The keywords are those of the call, without `alg`. A solver may take any, and gives those
 it shares with others the same name and meaning:
 
-* `check::Bool = true`, for `lu`, `cholesky` and `ldlt`: whether to throw when the
-  factorization fails. With `check = false`, `issuccess(F)` tells.
+* `check::Bool = true`, for `lu`, `cholesky`, `ldlt` and `bunchkaufman`: whether to throw
+  when the factorization fails. With `check = false`, `issuccess(F)` tells.
 * `allowsingular::Bool = false`, for `lu`, as for dense `lu`: whether a singular matrix
   whose factors are finite, with zeros on the diagonal of `U`, is a success. Then
   `check = true` does not throw for it, and `issuccess(F; allowsingular = true)` is `true`.
 * `q`, for `lu`, and `perm`, for `cholesky` and `ldlt`: a permutation vector, the
   fill-reducing order of the columns to use instead of the solver's own.
+* `rook::Bool`, for `bunchkaufman`, given as `true` only: rook pivoting, which
+  `bunchkaufman(A, true)` asks for. As for a dense matrix, the call takes `rook` only as
+  that positional argument.
 
 A solver throws an `ArgumentError` for a keyword that it does not take, naming those it
 takes, and for a value that it does not support, such as `check = false` from one that
@@ -96,10 +107,10 @@ _keywordlist(names) = join(map(n -> string('`', n, '`'), collect(names)), ", ", 
 """
     SparseArrays.sparse_solver_default(f, ::Type{MT})
 
-The solver that computes the factorization `f`, one of `lu`, `cholesky`, `ldlt` and `qr`, of a
-matrix of type `MT` when the call has no `alg`, or `nothing` if there is none. `MT` is as for
-[`SparseArrays.sparse_matrixtype`](@ref). A solver returned for a type that its
-`sparse_matrixtype` does not take is not used.
+The solver that computes the factorization `f`, one of `lu`, `cholesky`, `ldlt`, `qr` and
+`bunchkaufman`, of a matrix of type `MT` when the call has no `alg`, or `nothing` if there is
+none. `MT` is as for [`SparseArrays.sparse_matrixtype`](@ref). A solver returned for a type
+that its `sparse_matrixtype` does not take is not used.
 
 `\\`, `factorize`, `det`, `logdet`, `logabsdet`, `cond` and `rank` of a sparse matrix also use
 the default solvers, and call more on their factorizations than a solve:
@@ -166,7 +177,7 @@ _checks(kws) = get(kws, :check, true) !== false
 # again. Without one, each default is the constant `nothing`, and `_calldefaultsolver` is
 # `_defaultsolver`. A solver of SparseArrays is constructed then; one of another package is
 # a `_NamedSolver`, found among the loaded packages when it is first used.
-const _SOLVER_PREFERENCES = ("lu", "cholesky", "ldlt", "qr")
+const _SOLVER_PREFERENCES = ("lu", "cholesky", "ldlt", "qr", "bunchkaufman")
 
 mutable struct _NamedSolver
     const name::String
@@ -181,6 +192,7 @@ _preferredsolver(::typeof(lu)) = _PROJECT_SOLVERS.lu
 _preferredsolver(::typeof(cholesky)) = _PROJECT_SOLVERS.cholesky
 _preferredsolver(::typeof(ldlt)) = _PROJECT_SOLVERS.ldlt
 _preferredsolver(::typeof(qr)) = _PROJECT_SOLVERS.qr
+_preferredsolver(::typeof(bunchkaufman)) = _PROJECT_SOLVERS.bunchkaufman
 _takes(f, ::Nothing, ::Type) = nothing
 _takes(f::F, solver::SparseSolver, ::Type{MT}) where {F,MT} =
     sparse_matrixtype(f, solver, MT) === nothing ? nothing : solver
@@ -255,7 +267,8 @@ function _projectsolvers()
             @warn "SparseArrays has no preference $key; its preferences are $(join(_SOLVER_PREFERENCES, ", ")), each the name of a solver."
     end
     return (lu = _parsesolver(lu, prefs), cholesky = _parsesolver(cholesky, prefs),
-            ldlt = _parsesolver(ldlt, prefs), qr = _parsesolver(qr, prefs))
+            ldlt = _parsesolver(ldlt, prefs), qr = _parsesolver(qr, prefs),
+            bunchkaufman = _parsesolver(bunchkaufman, prefs))
 end
 function _parsesolver(f, prefs::Dict{String,Any})
     key = string(f)
@@ -277,10 +290,11 @@ _solvertype(f, A) = _solvertype(f, A, eltype(A), _solverindtype(A))
 _solvertype(f::typeof(lu), A) = _solvertype(f, A, _solvereltype(A), _solverindtype(A))
 _solvertype(::Union{typeof(lu),typeof(qr)}, A, ::Type{Tv}, ::Type{Ti}) where {Tv,Ti} =
     SparseMatrixCSC{Tv,Ti}
-# a complex `Symmetric` matrix has an `ldlt` of its own; its `cholesky` is that of the
-# `Hermitian` matrix it equals, if it is one
+# a complex `Symmetric` matrix has an `ldlt` and a `bunchkaufman` of its own; its `cholesky`
+# is that of the `Hermitian` matrix it equals, if it is one
 _solvertype(::typeof(cholesky), A, ::Type{Tv}, ::Type{Ti}) where {Tv,Ti} = Hermitian{Tv,SparseMatrixCSC{Tv,Ti}}
-_solvertype(::typeof(ldlt), A, ::Type{Tv}, ::Type{Ti}) where {Tv,Ti} =
+_solvertype(::Union{typeof(ldlt),typeof(bunchkaufman)}, A,
+            ::Type{Tv}, ::Type{Ti}) where {Tv,Ti} =
     A isa Symmetric && !(Tv <: Real) ? Symmetric{Tv,SparseMatrixCSC{Tv,Ti}} :
                                        Hermitian{Tv,SparseMatrixCSC{Tv,Ti}}
 
@@ -305,10 +319,21 @@ _solvermatrix(::Type{<:Hermitian{<:Any,MT}}, A::RealHermSymComplexHerm) where {M
 function _solvermatrix(::Type{<:Hermitian{<:Any,MT}}, A) where {MT}
     checksquare(A)
     S = _solvermatrix(MT, A)
-    ishermitian(S) || throw(ArgumentError("the sparse matrix is not symmetric or Hermitian. " *
-        "Wrap it in `Hermitian` to use only one of its triangles."))
+    ishermitian(S) || _thrownothermitian(A)
     return Hermitian(S, :L)
 end
+# which of `Symmetric` and `Hermitian` to wrap a matrix in is chosen by its type, so that
+# the result is inferred: a complex symmetric matrix that is not wrapped is not taken as one
+@noinline _thrownothermitian(A) = throw(ArgumentError(
+    eltype(A) <: Real ?
+        "the sparse matrix is not symmetric or Hermitian. " *
+        "Wrap it in `Hermitian` to use only one of its triangles." :
+    A isa Symmetric ?
+        "the complex `Symmetric` matrix is not Hermitian, as `cholesky` requires. " *
+        "Use `bunchkaufman` or `lu` for a complex symmetric matrix." :
+        "the sparse matrix is not Hermitian. Wrap it in `Hermitian` to use only one of " *
+        "its triangles, or a complex symmetric matrix in `Symmetric` for `ldlt` or " *
+        "`bunchkaufman`."))
 
 
 # ---- The entry methods ----
@@ -318,9 +343,17 @@ function _solverfactorize(f::F, alg::Union{Nothing,SparseSolver}, A; kws...) whe
     MT = _solvertype(f, A)
     solver = alg === nothing ? _calldefaultsolver(f, MT, _checks(kws)) : alg
     solver === nothing && return _unsolved(f, A; kws...)
-    T = sparse_matrixtype(f, solver, MT)
+    T = _matrixtype(f, solver, A, MT)
     T === nothing && _throwunsolvable(f, solver, A)
     return sparse_factorize(f, solver, _solvermatrix(T, A); kws...)
+end
+# the type that `solver` takes `A` in: for `lu` and `qr` of a `Symmetric` or `Hermitian`
+# matrix, the wrapper where the solver takes it, as for `ldlt`, and otherwise that of `MT`
+_matrixtype(f::F, solver, A, ::Type{MT}) where {F,MT} = sparse_matrixtype(f, solver, MT)
+function _matrixtype(f::Union{typeof(lu),typeof(qr)}, solver, A::HermOrSym,
+                     ::Type{MT}) where {Tv,Ti,MT<:SparseMatrixCSC{Tv,Ti}}
+    T = sparse_matrixtype(f, solver, _solvertype(ldlt, A, Tv, Ti))
+    return T === nothing ? sparse_matrixtype(f, solver, MT) : T
 end
 @noinline _throwunsolvable(f, solver, A) =
     throw(ArgumentError(lazy"$(typeof(solver)) does not compute the `$f` factorization of a $(typeof(A)). Convert the matrix to an element type that it takes, or pass another solver as `alg`."))
@@ -329,6 +362,15 @@ function lu(A::SparseWrappedOrView; kws...)
     S = SparseMatrixCSC(A)
     return lu(S; kws...)
 end
+# a solver may take a `Symmetric` or `Hermitian` matrix as it is, see `_matrixtype`. One of
+# an abstract eltype is copied to the full matrix once, whose values give the eltype.
+function lu(A::HermOrSym{<:Any,<:SparseMatrixCSCOrSubArray};
+            alg::Union{Nothing,SparseSolver} = nothing, kws...)
+    isconcretetype(eltype(A)) && return _solverfactorize(lu, alg, A; kws...)
+    S = SparseMatrixCSC(A)
+    return lu(S; alg, kws...)
+end
+_unsolved(::typeof(lu), A::HermOrSym; kws...) = _unsolved(lu, SparseMatrixCSC(A); kws...)
 cholesky(A::SparseMaybeWrappedOrView; alg::Union{Nothing,SparseSolver} = nothing, kws...) =
     _solverfactorize(cholesky, alg, A; kws...)
 # as specific as LinearAlgebra's method for any matrix of `Float16`
@@ -336,6 +378,16 @@ cholesky(A::SparseMaybeWrappedOrView{Float16}; alg::Union{Nothing,SparseSolver} 
     _solverfactorize(cholesky, alg, A; kws...)
 ldlt(A::SparseMaybeWrappedOrView; alg::Union{Nothing,SparseSolver} = nothing, kws...) =
     _solverfactorize(ldlt, alg, A; kws...)
+# LinearAlgebra's positional `rook` reaches a solver as the keyword `rook = true`; as for a
+# dense matrix, the call takes no keyword `rook`
+function bunchkaufman(A::SparseMaybeWrappedOrView, rook::Bool = false;
+                      alg::Union{Nothing,SparseSolver} = nothing, kws...)
+    haskey(kws, :rook) && _throwrookkeyword()
+    return rook ? _solverfactorize(bunchkaufman, alg, A; rook, kws...) :
+                  _solverfactorize(bunchkaufman, alg, A; kws...)
+end
+@noinline _throwrookkeyword() = throw(ArgumentError("`bunchkaufman` takes `rook` as its " *
+    "second argument, not as a keyword. Call `bunchkaufman(A, true)` for rook pivoting."))
 qr(A::SparseMaybeWrappedOrView; alg::Union{Nothing,SparseSolver} = nothing, kws...) =
     _solverfactorize(qr, alg, A; kws...)
 
@@ -382,6 +434,9 @@ function _unsolved(::typeof(ldlt), A::Union{SparseMatrixCSCSubArray,AdjOrTrans};
     S = SparseMatrixCSC(A)
     return ldlt(S; kws...)
 end
+_unsolved(::typeof(bunchkaufman), A; rook::Bool = false, kws...) =
+    LinearAlgebra.bunchkaufman!(LinearAlgebra.bkcopy_oftype(A,
+        LinearAlgebra._bktype(LinearAlgebra._valeltype(A))), rook; kws...)
 _unsolved(::typeof(ldlt), A; kws...) =
     throw(ArgumentError(lazy"no solver computes the `ldlt` factorization of a $(typeof(A)). SuiteSparse.jl has one for real and complex matrices of floating-point numbers."))
 _unsolved(::typeof(ldlt), A::Symmetric{<:Complex}; kws...) =
@@ -736,9 +791,10 @@ end
 Compute the factorization `f`, one of `lu`, `cholesky` and `ldlt`, of `A` in `F`, reusing its
 memory and, where the solver can, its analysis of the pattern of the matrix that `F`
 factorized. `lu!(F, A)`, `cholesky!(F, A)` and `ldlt!(F, A)` call this for any form of sparse
-matrix `A`, converted as for [`SparseArrays.sparse_matrixtype`](@ref) to a `SparseMatrixCSC`,
-or for `cholesky` and `ldlt` a `Hermitian` or complex `Symmetric` of one, with the element and
-index types of `A`. `A` may be the caller's own matrix, so the method must not change it.
+matrix `A`, converted with the element and index types of `A` to a `SparseMatrixCSC`, or for
+`cholesky` and `ldlt` a `Hermitian` or complex `Symmetric` of one. `lu!` hands over the full
+matrix also for a `Symmetric` or `Hermitian` `A`, even where `lu` handed the solver the
+wrapper. `A` may be the caller's own matrix, so the method must not change it.
 
 The keywords are those of the call: `check`, and for `lu` `allowsingular`, `q` and for
 `cholesky` and `ldlt` `perm`, as for [`SparseArrays.sparse_factorize`](@ref), and
