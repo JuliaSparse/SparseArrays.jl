@@ -20,7 +20,9 @@
 # `_sparse_*` helpers convert its factor and solution; `_factorization_ldiv` and
 # `_factorization_rdiv` are `\` and `/` of a factorization and a sparse right-hand side;
 # `_symherm_ldiv` is `\` for a `Symmetric` or `Hermitian` matrix, and `_hermitian_ldiv` its
-# method for one that the default solver of `cholesky` takes; `_lu_fallback` is `lu` for a matrix that no solver takes; `_symherm_det`, `_symherm_logdet`
+# method for one that the default solver of `cholesky` takes, with `_hermitian_factorize` and
+# `_symherm_factorize` the factorizations `factorize` returns for them; `_lu_fallback` is `lu`
+# for a matrix that no solver takes; `_symherm_det`, `_symherm_logdet`
 # and `_symherm_logabsdet` are `det`, `logdet` and `logabsdet` of a `Symmetric` or `Hermitian`
 # matrix that the default solvers take, and `_symherm_bysolver` chooses them;
 # `_rdiv_factorization!` is `rdiv!` with a factorization of a solver, or its adjoint or transpose.
@@ -637,37 +639,32 @@ function factorize(A::AbstractSparseMatrixCSC)
                         _julia_lu(A) ? square : A -> factorize(Hermitian(A)), square, qr, lq)
 end
 
-# A Hermitian matrix of floats: its Cholesky factorization when it is positive definite, its
-# LDLᵀ factorization when that succeeds, and otherwise its LU factorization. Without a
-# default solver of `cholesky`, it is factorized as `\` solves it, as below.
-function factorize(A::RealHermSymComplexHerm{<:Union{Float32,Float64},<:AbstractSparseMatrixCSC})
-    _defaultsolver(cholesky, _solvertype(cholesky, A)) === nothing && return _symherm_factorize(A)
+# A `Symmetric` or `Hermitian` sparse matrix is factorized as `\` solves it: by
+# `_hermitian_factorize` where `\` takes `_hermitian_ldiv`, and otherwise as its full sparse
+# matrix. LinearAlgebra's method would factorize it by its generic Bunch-Kaufman, which reads
+# and writes the sparse matrix element by element, in O(n³) time, or by `lu` of the wrapper,
+# which neither CHOLMOD nor the block triangular form of `sparselu` takes. A diagonal matrix
+# gives a `Diagonal`, as `factorize` of a diagonal sparse matrix does.
+function factorize(A::HermOrSym{<:Any,<:SparseMatrixCSCOrSubArray})
+    isdiag(A) && return LinearAlgebra._factorize(A)
+    S = _symherm_csc(A, eltype(A))
+    return _cholesky_solves(S) ? _hermitian_factorize(S) : _symherm_factorize(S)
+end
+# the factorization that `_hermitian_ldiv` solves with: the Cholesky factorization when `A` is
+# positive definite, its LDLᵀ factorization when that succeeds, and otherwise the LU
+# factorization of the full matrix
+function _hermitian_factorize(A::HermOrSym{<:Any,<:AbstractSparseMatrixCSC})
     F = cholesky(A; check = false)
     LinearAlgebra.issuccess(F) && return F
     ldlt!(F, A; check = false)
     LinearAlgebra.issuccess(F) && return F
     # an indefinite matrix may need pivoting, which only the LU does, as in `\`
-    return lu(A)
-end
-
-# Any other `Symmetric` or `Hermitian` sparse matrix. Where `sqrt` of its eltype is a BLAS
-# float, as for integers, rationals and complex symmetric matrices, LinearAlgebra's method
-# factorizes one that is not diagonal by its generic Bunch-Kaufman, which reads and writes the
-# sparse matrix element by element, in O(n³) time. Those are factorized as `\` solves them: a
-# view of a matrix that the method above takes as a copy of it, and any other as its full
-# sparse matrix. LinearAlgebra's method keeps the rest, which it factorizes by the sparse `lu`.
-function factorize(A::HermOrSym{<:Any,<:SparseMatrixCSCOrSubArray})
-    typeof(sqrt(oneunit(eltype(A)))) <: BlasFloat && !isdiag(A) || return LinearAlgebra._factorize(A)
-    S = _symherm_csc(A, eltype(A))
-    S isa RealHermSymComplexHerm{<:Union{Float32,Float64}} && return factorize(S)
-    return _symherm_factorize(S)
+    return lu(_symherm_full(A))
 end
 # the factorization of the full matrix of `A`, as `\` takes it for one that no solver factorizes
-# by `cholesky`: a diagonal, or the LU factorization by `lu`, or by `sparselu` where `lu` has
-# no default solver
+# by `cholesky`: the LU factorization by `lu`, or by `sparselu` where `lu` has no default solver
 function _symherm_factorize(A::HermOrSym{<:Any,<:AbstractSparseMatrixCSC})
     F = _symherm_full(A)
-    isdiag(F) && return Diagonal(diag(F))
     return _julia_lu(F) ? _sparselu(F) : lu(F)
 end
 

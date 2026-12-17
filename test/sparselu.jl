@@ -434,6 +434,10 @@ end
         @test mismatch(B / op(F), Matrix(B) / op(Matrix(A)); approx=true, Ti=Int) === nothing
     end
     @static if COMPREHENSIVE
+        # a `Hermitian` matrix is factorized as `\` solves it, by `sparselu` (#1295)
+        H = Hermitian(A + A')
+        @test factorize(H) isa SparseLU{T}
+        @test factorize(H) \ x ≈ Matrix(H) \ x
         @test mismatch(F.L * F.U, Matrix(A)[F.p, :]) === nothing
         @test A' \ (A' * x) == x
         @test transpose(A) \ (transpose(A) * x) == x
