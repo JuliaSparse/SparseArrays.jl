@@ -242,7 +242,7 @@ singular matrix, which `lu(A; alg = SparseArrays.GilbertPeierls(), check = false
 has a zero on the diagonal of `U`: `issuccess(F)` is `false`, its determinant is zero, and a
 solve with it throws a `SingularException`.
 """
-struct SparseLU{Tv,Ti<:Integer} <: Factorization{Tv}
+struct SparseLU{Tv,Ti<:Integer} <: SparseFactorization{Tv,Ti}
     # unit lower triangular and block diagonal, with the diagonal stored
     lower::SparseMatrixCSC{Tv,Ti}
     # block upper triangular: the U factors of the diagonal blocks, and above them the
@@ -265,12 +265,20 @@ struct SparseLU{Tv,Ti<:Integer} <: Factorization{Tv}
 end
 
 Base.size(F::SparseLU) = size(getfield(F, :lower))
-Base.size(F::SparseLU, d::Integer) = size(getfield(F, :lower), d)
 LinearAlgebra.issuccess(F::SparseLU; allowsingular::Bool = false) = getfield(F, :info) == 0 || allowsingular
 # a solve divides by every pivot, so it needs a nonsingular factorization, as a dense one does;
 # it names the column of `A` with the zero pivot, as `sparselu` does
 _checknonsingular(F::SparseLU) = (info = getfield(F, :info)) == 0 ||
     throw(LinearAlgebra.SingularException(Int(getfield(F, :q)[info])))
+LinearAlgebra.aliasparts(F::SparseLU) = (nonzeros(getfield(F, :lower)), nonzeros(getfield(F, :upper)))
+# the factorization in a wider eltype, with which `F \ B` solves for a `B` of that eltype
+LinearAlgebra.Factorization{T}(F::SparseLU{T}) where {T} = F
+function LinearAlgebra.Factorization{T}(F::SparseLU{<:Any,Ti}) where {T,Ti}
+    return SparseLU{T,Ti}(convert(SparseMatrixCSC{T,Ti}, getfield(F, :lower)),
+        convert(SparseMatrixCSC{T,Ti}, getfield(F, :upper)), getfield(F, :p), getfield(F, :q),
+        getfield(F, :pinv), getfield(F, :blockptr), getfield(F, :blockof), getfield(F, :solveptr),
+        getfield(F, :graphptr), getfield(F, :graphadj), getfield(F, :info))
+end
 
 function Base.getproperty(F::SparseLU{Tv,Ti}, s::Symbol) where {Tv,Ti}
     if s === :L
@@ -1480,28 +1488,22 @@ function _ldiv_lu!(F::SparseLU, B::StridedVecOrMat, op)
     n = size(F, 1)
     size(B, 1) == n ||
         throw(DimensionMismatch(lazy"the factorization has $n rows, but the right-hand side has $(size(B, 1))"))
-    # B is written a column at a time, so a solution it cannot hold throws before the first
-    eltype(B) <: Real && !(promote_type(eltype(F), eltype(B)) <: Real) &&
-        throw(ArgumentError(string("a real right-hand side of eltype ", eltype(B), " cannot hold the ",
-            "solution with a factorization of eltype ", eltype(F), "; use a complex right-hand side")))
     y = Vector{eltype(B)}(undef, n)
     for c in axes(B, 2)
         op === nothing ? _lusolve!(view(B, :, c), F, y) : _lusolve!(view(B, :, c), F, y, op)
     end
     return B
 end
-ldiv!(F::SparseLU, B::StridedVecOrMat) = _ldiv_lu!(F, B, nothing)
-ldiv!(F::AdjointFactorization{<:Any,<:SparseLU}, B::StridedVecOrMat) = _ldiv_lu!(parent(F), B, adjoint)
-ldiv!(F::TransposeFactorization{<:Any,<:SparseLU}, B::StridedVecOrMat) = _ldiv_lu!(parent(F), B, transpose)
-
-# With a sparse right-hand side, the adjoint and transpose solve as with a dense one, and
-# their solution is stored sparse, as that of `F \ B` is.
-function \(F::Union{AdjointFactorization{<:Any,<:SparseLU{<:Any,Ti}},TransposeFactorization{<:Any,<:SparseLU{<:Any,Ti}}},
-           B::SparseSolveRHS) where {Ti}
-    Bm = _rhs_matrix(B)
-    X = F \ Matrix(Bm)
-    return _rhs_shape(_sparse_solution(X, eltype(X), promote_type(Ti, _rhs_indtype(Bm))), B)
+# A `SparseLU` is a `SparseFactorization`, which takes `\`, `/`, `ldiv!` and `rdiv!` from these.
+# With a sparse right-hand side, `F` itself solves without making it dense; the adjoint and
+# transpose take the solve of any factorization, a block of dense columns at a time.
+# It solves in the eltype of `X` and `B`, which may be wider than that of `F`.
+function sparse_ldiv!(X::StridedVecOrMat{T}, F::SparseLU, B::StridedVecOrMat{T}, op::Op) where {T,Op}
+    X === B || copyto!(X, B)
+    return _ldiv_lu!(F, X, op === identity ? nothing : op)
 end
+sparse_ldiv(F::SparseLU, B::SparseMatrixCSC{S,Ti}, ::typeof(identity)) where {S,Ti} = _lusolve(F, B, S, Ti)
+_solvesinwider(::SparseLU) = true
 
 # X = F \ B for a sparse B. A block of the solution is nonzero when the column of B has
 # an entry in it or a nonzero later block has entries in its rows, and it is then full,
@@ -1642,11 +1644,6 @@ _rhs_matrix(b::SparseVectorPartialView) = _rhs_matrix(SparseVector(b))
 _rhs_shape(X::SparseMatrixCSC, B::AbstractMatrix) = X
 _rhs_shape(X::SparseMatrixCSC, b::AbstractVector) = SparseVector(size(X, 1), rowvals(X), nonzeros(X))
 
-function \(F::SparseLU{<:Any,Ti}, B::SparseSolveRHS) where {Ti}
-    Bm = _rhs_matrix(B)
-    return _rhs_shape(_lusolve(F, Bm, _solve_eltype(eltype(F), eltype(Bm)),
-                               promote_type(Ti, _rhs_indtype(Bm))), B)
-end
 
 
 ## Determinant
