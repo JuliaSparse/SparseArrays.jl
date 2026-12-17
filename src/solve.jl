@@ -684,8 +684,8 @@ end
 
 # LinearAlgebra takes these of a `Symmetric` or `Hermitian` matrix from its Bunch-Kaufman
 # factorization, which reads every element of a sparse matrix, or from `lu` of the wrapper,
-# which neither the solvers nor the block triangular form of `sparselu` takes. A matrix of a
-# concrete eltype takes the factorization that `\` takes instead, in its floating-point type.
+# which only `GenericSparseLU` takes. A matrix of a concrete eltype takes the factorization
+# that `\` takes instead, in its floating-point type.
 # Where that type has a default solver for `lu`, with the index type of `A` or with `Int`,
 # that is the Cholesky factorization when `A` is positive definite, and otherwise the LU
 # factorization of the full matrix; a complex symmetric matrix, which is not Hermitian, takes

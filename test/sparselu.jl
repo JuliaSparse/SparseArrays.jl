@@ -440,6 +440,13 @@ end
     F = lu(A)
     @test F isa SparseLU{T,Int}
     @test mismatch(F.L * F.U, Matrix(A)[F.p, F.q]) === nothing
+    # so does `lu` of every form of such a matrix, of a `Hermitian` one too, whose `lu`
+    # LinearAlgebra's dense method computed; a rectangular one has no LU factorization here
+    @test lu(view(A, :, :)) isa SparseLU{T,Int} && lu(A') isa SparseLU{T,Int}
+    A16 = SparseMatrixCSC{T,Int16}(A)
+    @test lu(A16) isa SparseLU{T,Int16}
+    @test lu(Hermitian(A + A')) isa SparseLU{T}
+    @test_throws DimensionMismatch lu(A[:, 1:3])
     x = T.(1:4)
     @test factorize(A) isa SparseLU{T}
     @test (A \ (A * x))::Vector{T} ≈ x
@@ -454,10 +461,6 @@ end
         H = Hermitian(A + A')
         @test factorize(H) isa SparseLU{T}
         @test factorize(H) \ x ≈ Matrix(H) \ x
-        # also of a `Hermitian` matrix, whose `lu` LinearAlgebra's dense method computed
-        @test lu(H) isa SparseLU{T}
-        # a rectangular one has no LU factorization in SparseArrays
-        @test_throws DimensionMismatch lu(A[:, 1:3])
         @test A' \ (A' * x) == x
         @test transpose(A) \ (transpose(A) * x) == x
         @test det(F) == det(Matrix(A))

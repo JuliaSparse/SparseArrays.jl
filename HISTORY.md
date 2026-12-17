@@ -99,8 +99,10 @@ A \ Array(B)  # Matrix{Float64}, as in v1.14
   UMFPACK. On builds without the GPL libraries, `factorize` of a square sparse matrix
   returns a `SparseArrays.SparseLU` instead of a `LinearAlgebra.LU` ([#999]).
 * `lu` of a `Symmetric` or `Hermitian` sparse matrix that no solver takes, such as one of
-  `BigFloat`, returns a `SparseArrays.SparseLU` instead of a `LinearAlgebra.LU`, which
-  LinearAlgebra's dense algorithm computed on the sparse storage ([#1304]).
+  `BigFloat`, returns a `SparseArrays.SparseLU`. v1.14 threw for it; v1.13 and earlier
+  returned a `LinearAlgebra.LU` from LinearAlgebra's dense algorithm on the sparse storage.
+  A `SparseLU` also permutes the columns, `F.L * F.U == A[F.p, F.q]`, and has no `F.P` or
+  `F.factors` ([#1304]).
 * `det` of a `Float32` sparse matrix is a `Float32`, and is `Inf` beyond its range. Use
   `logabsdet(A)` or `det(Float64.(A))` there ([#1271]).
 

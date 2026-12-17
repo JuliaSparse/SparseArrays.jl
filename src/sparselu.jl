@@ -17,7 +17,6 @@
 # Sections, in order:
 # - Triangular solve with a sparse right-hand side
 # - LU factorization
-# - LU factorization with partial pivoting in the natural column order
 # - Fill-reducing ordering of the diagonal blocks
 # - Solves with the factorization
 # - Determinant
@@ -667,8 +666,6 @@ function _columnbuffers(A::AbstractSparseMatrixCSC{Tv}) where {Tv}
     end
     return Vector{Int}(undef, 2maxcol), Vector{Tv}(undef, 2maxcol), Vector{Int}(undef, maxcol)
 end
-
-## LU factorization with partial pivoting in the natural column order
 
 ## Fill-reducing ordering of the diagonal blocks
 
