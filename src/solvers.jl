@@ -98,7 +98,8 @@ _keywordlist(names) = join(map(n -> string('`', n, '`'), collect(names)), ", ", 
 
 The solver that computes the factorization `f`, one of `lu`, `cholesky`, `ldlt` and `qr`, of a
 matrix of type `MT` when the call has no `alg`, or `nothing` if there is none. `MT` is as for
-[`SparseArrays.solver_matrixtype`](@ref).
+[`SparseArrays.solver_matrixtype`](@ref). A solver returned for a type that its
+`solver_matrixtype` does not take is not used.
 
 `\\`, `factorize`, `det`, `logdet`, `logabsdet`, `cond` and `rank` of a sparse matrix also use
 the default solvers, and call more on their factorizations than a solve:
@@ -130,9 +131,11 @@ default_solver(f, ::Type) = nothing
 # The solver that `f` of a matrix of type `MT` takes when the call has no `alg`: SuiteSparse.jl's
 # default solver, or else one of SparseArrays' own, or `nothing`. Every caller that needs the
 # default asks here, so that the order is decided in one place, and a solver of SparseArrays
-# never competes with a method of SuiteSparse.jl's by how specific its signature is.
+# never competes with a method of SuiteSparse.jl's by how specific its signature is. A default
+# solver that does not take `MT` is passed over, so that a matrix that it cannot factorize
+# takes the route it takes without SuiteSparse.jl.
 function _defaultsolver(f::F, ::Type{MT}) where {F,MT}
-    solver = default_solver(f, MT)
+    solver = _takes(f, default_solver(f, MT), MT)
     return solver === nothing ? _builtinsolver(f, MT) : solver
 end
 # The default solvers of SparseArrays, after SuiteSparse.jl's: none yet. Without a solver,
@@ -358,8 +361,19 @@ function _unsolved(::typeof(cholesky), A, p::Vararg{Any,N}; kws...) where {N}
     eltype(A) === Float16 || return F
     return F isa Cholesky ? Cholesky{Float16}(F) : F isa CholeskyPivoted ? CholeskyPivoted{Float16}(F) : F
 end
-_unsolved(::typeof(qr), A, p::Vararg{Any,N}; kws...) where {N} =
-    LinearAlgebra._qr(LinearAlgebra.copy_similar(A, LinearAlgebra._qreltype(A)), p...; kws...)
+# LinearAlgebra's `qr` takes no keywords: one is a solver's, such as `tol` or `ordering`
+function _unsolved(::typeof(qr), A, p::Vararg{Any,N}; kws...) where {N}
+    isempty(kws) || _throwunsolvedkeywords(qr, A, kws)
+    return LinearAlgebra._qr(LinearAlgebra.copy_similar(A, LinearAlgebra._qreltype(A)), p...)
+end
+@noinline _throwunsolvedkeywords(f, A, kws) =
+    throw(ArgumentError(LazyString("no solver computes the `", f, "` factorization of a ", typeof(A),
+        ", which LinearAlgebra's method computes without keywords, not ", _keywordlist(keys(kws)),
+        ". Call `", f, "` without keywords, or ", _solveralternative(), ".")))
+# the alternative that an error offers for a matrix that no solver takes
+_solveralternative() = _suitesparse_loaded() ?
+    "convert the matrix to an element and index type that a solver takes" :
+    "load SuiteSparse.jl and convert the matrix to an element and index type that its solvers take"
 _unsolved(::typeof(lu), A, p::LinearAlgebra.PivotingStrategy; kws...) =
     LinearAlgebra._lu(LinearAlgebra._lucopy(A, LinearAlgebra.lutype(LinearAlgebra._valeltype(A))), p; kws...)
 function _unsolved(::typeof(ldlt), A::Union{SparseMatrixCSCSubArray,AdjOrTrans}; kws...)
@@ -418,7 +432,10 @@ end
 # method for any matrix
 _qrsolves(alg::SparseSolver, A) = true
 _qrsolves(::Nothing, A) = _calldefaultsolver(qr, _solvertype(qr, A), true) !== nothing
-_unsolvedlq(A; kws...) = LinearAlgebra.lq!(LinearAlgebra.copy_similar(A, LinearAlgebra.lq_eltype(eltype(A))); kws...)
+function _unsolvedlq(A; kws...)
+    isempty(kws) || _throwunsolvedkeywords(lq, A, kws)
+    return LinearAlgebra.lq!(LinearAlgebra.copy_similar(A, LinearAlgebra.lq_eltype(eltype(A))))
+end
 
 
 # ---- Solving with a factorization ----
