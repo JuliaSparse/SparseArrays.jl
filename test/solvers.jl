@@ -124,6 +124,7 @@ end
     @test lowrankdowndate!(lowrankupdate!(G, c), c) === G && G \ c ≈ D \ c
     @test_throws "cannot be updated" lowrankupdate!(MockQR(sparse(D)), c)
     @test_throws DimensionMismatch lowrankupdate(F, ones(2))
+    @test_throws "a vector or a matrix" lowrankupdate!(F, ones(3, 1, 1))
     @static if COMPREHENSIVE
         # a copy in a wider eltype for a wider `C`; a `C` that does not convert leaves `G`
         F32 = MockLU(sparse(Float32.(D)))

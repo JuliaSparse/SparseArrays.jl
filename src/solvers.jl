@@ -872,9 +872,11 @@ factorization of the modified matrix.
 method also defines, or `LinearAlgebra.Factorization{S}(F)` for a `C` whose eltype widens that
 of `F` to a wider floating-point eltype `S`, as `\\` widens `F`.
 
-A solver defines it for a factorization that it can update; without a method, these calls
-throw an `ArgumentError`. SparseArrays never calls it while another task uses `F`; a user must
-not either. [`SparseArrays.sparse_lowrankdowndate!`](@ref) is the downdate.
+A solver defines it for a factorization that it can update. Without a method,
+`lowrankupdate!(F, C)` throws an `ArgumentError`; `lowrankupdate(F, C)` first copies `F`, so it
+throws that error too, or a `MethodError` for a factorization that defines no `copy`.
+SparseArrays never calls it while another task uses `F`; a user must not either.
+[`SparseArrays.sparse_lowrankdowndate!`](@ref) is the downdate.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
@@ -894,9 +896,9 @@ documents what `F` is then: a factorization that represents an indefinite matrix
 LDLᵀ one, may stay valid, and one that cannot represent the result throws or leaves
 `issuccess(F) == false`.
 
-A solver defines it for a factorization that it can downdate; without a method, these calls
-throw an `ArgumentError`. SparseArrays never calls it while another task uses `F`; a user must
-not either.
+A solver defines it for a factorization that it can downdate; without a method, the calls
+throw as for [`SparseArrays.sparse_lowrankupdate!`](@ref). SparseArrays never calls it while
+another task uses `F`; a user must not either.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
@@ -919,6 +921,8 @@ function _lowrankmodify(hook!::H, F::SparseFactorization{T}, C::AbstractArray) w
     return _lowrankmodify!(hook!, G, C)
 end
 function _lowrankcheck(F, C)
+    ndims(C) <= 2 ||
+        throw(ArgumentError(lazy"a low-rank update takes a vector or a matrix `C`, not a $(typeof(C))"))
     require_one_based_indexing(C)
     n = checksquare(F)
     size(C, 1) == n ||
@@ -929,7 +933,7 @@ end
 # for a vector a matrix of one column
 _lowrankmatrix(::Type{M}, C::AbstractMatrix) where {M} = convert(M, C)
 _lowrankmatrix(::Type{M}, C::AbstractSparseVector) where {M} = M(C)
-_lowrankmatrix(::Type{M}, C::AbstractArray) where {M} = convert(M, reshape(C, size(C, 1), :))
+_lowrankmatrix(::Type{M}, C::AbstractVector) where {M} = convert(M, reshape(C, :, 1))
 
 # `C::AbstractArray`, not `AbstractVecOrMat`, so that a solver's own methods for any array
 # are more specific than these rather than ambiguous with them
