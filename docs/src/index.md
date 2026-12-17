@@ -762,9 +762,10 @@ support. [`SparseArrays.sparse_factorize`](@ref) and
 
 SparseArrays takes no lock around a solve, so several tasks can solve with one factorization
 at once: a solve only reads the factorization, and keeps its scratch space in the call or in
-a workspace passed as a keyword. A solve writes its workspace, so each task makes its own with
-`sparse_workspace`: tasks that share one get wrong results, without an error. A refactorization writes it, and neither SparseArrays nor a
-user runs one while another task uses the factorization.
+a workspace passed as a keyword. A refactorization writes the factorization, and neither
+SparseArrays nor a user runs one while another task uses it. A solve writes its workspace,
+so each task makes its own with `sparse_workspace`: tasks that share one get wrong results,
+without an error.
 
 `\`, `factorize`, `det`, `logdet` and `logabsdet` of a sparse matrix choose the factorization
 from its structure, and compute it with the default solver: a Hermitian matrix of

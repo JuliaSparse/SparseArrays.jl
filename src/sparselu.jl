@@ -235,12 +235,13 @@ satisfy `F.L * F.U ≈ A[F.p, F.q]`, where `A[F.p, F.q]` is block upper triangul
 is block diagonal.
 
 `F \\ B`, `F' \\ B` and `transpose(F) \\ B` solve with `A`, its adjoint and its transpose,
-and return a sparse solution when `B` is sparse. `ldiv!(F, B)` solves in place for a
-dense `B`, and `ldiv!(x, F, b; workspace)` with the workspace that
-[`SparseArrays.sparse_workspace`](@ref)`(F)` returns solves without allocating. `det(F)`, `logdet(F)` and `logabsdet(F)` are those of `A`. A factorization of a
-singular matrix, which `lu(A; alg = SparseArrays.GenericSparseLU(), check = false)` returns,
-has a zero on the diagonal of `U`: `issuccess(F)` is `false`, its determinant is zero, and a
-solve with it throws a `SingularException`.
+and return a sparse solution when `B` is sparse. `ldiv!(F, B)` solves in place for a dense
+`B`, and `ldiv!(x, F, b; workspace)` with the workspace that
+[`SparseArrays.sparse_workspace`](@ref)`(F)` returns solves without allocating. `det(F)`,
+`logdet(F)` and `logabsdet(F)` are those of `A`. A factorization of a singular matrix, which
+`lu(A; alg = SparseArrays.GenericSparseLU(), check = false)` returns, has a zero on the
+diagonal of `U`: `issuccess(F)` is `false`, its determinant is zero, and a solve with it
+throws a `SingularException`.
 """
 struct SparseLU{Tv,Ti<:Integer} <: SparseFactorization{Tv,Ti}
     # unit lower triangular and block diagonal, with the diagonal stored

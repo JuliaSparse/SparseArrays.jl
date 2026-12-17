@@ -532,11 +532,12 @@ floating-point eltype `S` than `F`, such as a `B` of `Float64` and a factorizati
 factorization. A subtype in a narrower eltype than `Float64` or `ComplexF64` defines that
 conversion.
 
-SparseArrays takes no lock around a solve, so several tasks can solve with one factorization at
-once, and then call `sparse_ldiv!`, `size` and `Factorization{S}(F)` on it at the same time.
-These only read `F`: a solve keeps its scratch space in the call, or in a workspace passed as a
-keyword, which each task makes its own with [`SparseArrays.sparse_workspace`](@ref). `sparse_refactorize!` writes `F`, and SparseArrays never calls it while another task
-uses `F`; a user must not either.
+SparseArrays takes no lock around a solve, so several tasks can solve with one factorization
+at once, and then call `sparse_ldiv!`, `size` and `Factorization{S}(F)` on it at the same
+time. These only read `F`: a solve keeps its scratch space in the call, or in a workspace
+passed as a keyword, which each task makes its own with
+[`SparseArrays.sparse_workspace`](@ref). `sparse_refactorize!` writes `F`, and SparseArrays
+never calls it while another task uses `F`; a user must not either.
 
 A factorization from a default solver supports more, which
 [`SparseArrays.sparse_solver_default`](@ref) lists.
