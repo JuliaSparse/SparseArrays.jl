@@ -307,6 +307,8 @@ function sparse_rhs()
     Y = N \ sparse(reshape(Vector(c), 4, 1))
     bad += check(Y isa SparseMatrixCSC{Float64,Int} && near(Y, reshape(x, 4, 1)))
     bad += check(near(N' \ sparsevec([1, 2, 3, 4], [4.0, 10.0, 6.0, 4.0], 4), x))
+    w = zeros(4)
+    bad += check(near(ldiv!(w, F, Vector(c); workspace = SparseArrays.sparse_workspace(F)), x))
     return bad
 end
 
@@ -346,6 +348,8 @@ function solver_interface()
     bad += check(Y isa SparseMatrixCSC{Float64,Int} && near(Y, reshape([0.0, 0.0, 2.0], 3, 1)))
     z = copy(x)
     bad += check(ldiv!(F, z) === z && near(z, [1.0, 1.0, 2.0]))
+    z = copy(x)
+    bad += check(ldiv!(F, z; workspace = SparseArrays.sparse_workspace(F)) === z && near(z, [1.0, 1.0, 2.0]))
     H = Hermitian(sparse(BigFloat[4 1 0; 1 3 1; 0 1 5]))
     b = BigFloat[5, 5, 6]
     bad += check(near(H \ b, [1, 1, 1]) && near(factorize(H) \ b, [1, 1, 1]))

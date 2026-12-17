@@ -41,6 +41,9 @@ end
     # the adjoint and the transpose, with a dense and a sparse right-hand side
     @test F' \ b ≈ D' \ b
     @test transpose(F) \ b ≈ transpose(D) \ b
+    # one workspace serves `F` and its adjoint
+    ws = SparseArrays.sparse_workspace(F)
+    @test ldiv!(similar(b), F, b; workspace = ws) ≈ D \ b && ldiv!(F', copy(b); workspace = ws) ≈ D' \ b
     B = sparse([1, 4, 9, 15, 2, 11], [1, 1, 2, 3, 4, 4], T.(1:6), n, 4)
     @test mismatch(F \ B, D \ Matrix(B); approx=true) === nothing
     @test mismatch(F' \ B, D' \ Matrix(B); approx=true) === nothing
