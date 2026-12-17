@@ -17,6 +17,7 @@
 # - The entry methods
 # - `lq`, through `qr`
 # - Solving with a factorization
+# - Workspaces
 # - Determinants
 # - Rank and the reciprocal condition number
 # - Refactorizing
@@ -531,11 +532,12 @@ floating-point eltype `S` than `F`, such as a `B` of `Float64` and a factorizati
 factorization. A subtype in a narrower eltype than `Float64` or `ComplexF64` defines that
 conversion.
 
-SparseArrays takes no lock around a solve, so several tasks can solve with one factorization at
-once, and then call `sparse_ldiv!`, `size` and `Factorization{S}(F)` on it at the same time.
-These only read `F`: a solve keeps its scratch space in the call, or in a workspace passed as a
-keyword. `sparse_refactorize!` writes `F`, and SparseArrays never calls it while another task
-uses `F`; a user must not either.
+SparseArrays takes no lock around a solve, so several tasks can solve with one factorization
+at once, and then call `sparse_ldiv!`, `size` and `Factorization{S}(F)` on it at the same
+time. These only read `F`: a solve keeps its scratch space in the call, or in a workspace
+passed as a keyword, which each task makes its own with
+[`SparseArrays.sparse_workspace`](@ref). `sparse_refactorize!` writes `F`, and SparseArrays
+never calls it while another task uses `F`; a user must not either.
 
 A factorization from a default solver supports more, which
 [`SparseArrays.sparse_solver_default`](@ref) lists.
@@ -556,8 +558,10 @@ rows and `X` has `size(op(A), 2)`. Both are in the layout of LAPACK: their colum
 stride, and each starts at least as many elements after the one before as the array has
 rows. For a square `A` they are either the same array, to solve in place, or do not overlap;
 for a rectangular one they do not overlap. The keywords are those of the user's call of
-`ldiv!`, such as a workspace. The output of that call shares no memory with `F` or with
-them, as `LinearAlgebra.deepmightalias` tells, so `F` and a workspace define
+`ldiv!` or `rdiv!`, such as `workspace`, the one that
+[`SparseArrays.sparse_workspace`](@ref) gives for `F`, which is passed only when it is not
+`nothing`. The output of that call shares no memory with `F` or with them, as
+`LinearAlgebra.deepmightalias` tells, so `F` and a workspace define
 `LinearAlgebra.aliasparts` for the arrays they hold.
 
 A right-hand side of another element type is converted to `T` first, and `F` to a wider
@@ -611,6 +615,8 @@ function sparse_ldiv(F::SparseFactorization{T}, B::SparseMatrixCSC{T,Ti}, op::Op
     Y = Matrix{T}(undef, m, w)
     X = m == n ? Y : Matrix{T}(undef, n, w)
     Bp = getcolptr(B); Bi = rowvals(B); Bx = nonzeros(B)
+    # one workspace for every block
+    wskw = _workspacekw(sparse_workspace(F))
     for j0 in 1:w:k
         c = min(w, k - j0 + 1)
         Yc = view(Y, :, 1:c)
@@ -619,7 +625,7 @@ function sparse_ldiv(F::SparseFactorization{T}, B::SparseMatrixCSC{T,Ti}, op::Op
             Yc[Bi[p], jj] = Bx[p]
         end
         Xc = m == n ? Yc : view(X, :, 1:c)
-        sparse_ldiv!(Xc, F, Yc, op)
+        sparse_ldiv!(Xc, F, Yc, op; wskw...)
         # the entries of the block are counted, so that the solution grows once for each
         nzc = count(!iszero, Xc)
         nzc < typemax(Ti) - nz || _throw_solution_overflow(Ti)
@@ -672,7 +678,10 @@ _solvable(::Type{T}, X) where {T} = false
 _solvable(::Type{T}, X::StridedVecOrMat{T}) where {T} =
     (size(X, 1) <= 1 || stride(X, 1) == 1) && (size(X, 2) <= 1 || stride(X, 2) >= size(X, 1))
 
-function _solverldiv!(X::AbstractVecOrMat, F::SparseFactorizationOrWrapped, B::AbstractVecOrMat; kws...)
+function _solverldiv!(X::AbstractVecOrMat, F::SparseFactorizationOrWrapped, B::AbstractVecOrMat;
+                      workspace = nothing, kws...)
+    # a workspace is for `F` in its own eltype, and `F` converted to a wider one takes none
+    kws = (; _workspacekw(_converts(F, eltype(X)) ? nothing : workspace)..., kws...)
     G, op = _solveop(_ldivfactor(F, eltype(X)))
     # the eltype of the arrays that `sparse_ldiv!` is handed
     T = _ldiveltype(G, eltype(X))
@@ -731,10 +740,8 @@ function _ldiveltype(::Type{T}, ::Type{S}) where {T,S}
 end
 # The factorization that solves in that eltype: `F` converted to it, unless its `sparse_ldiv!`
 # takes arrays of any eltype, which then saves a copy of the factors at every solve.
-function _ldivfactor(F, ::Type{S}) where {S}
-    R = _ldiveltype(F, S)
-    return R === eltype(F) || _solvesinwider(F) ? F : Factorization{R}(F)
-end
+_ldivfactor(F, ::Type{S}) where {S} = _converts(F, S) ? Factorization{_ldiveltype(F, S)}(F) : F
+_converts(F, ::Type{S}) where {S} = !(_ldiveltype(F, S) === eltype(F) || _solvesinwider(F))
 _solvesinwider(F) = false
 _solvesinwider(F::Union{AdjointFactorization,TransposeFactorization}) = _solvesinwider(parent(F))
 
@@ -776,7 +783,7 @@ ldiv!(X::AbstractMatrix, F::SparseFactorizationOrWrapped, B::AbstractMatrix; kws
     _solverldiv!(X, F, B; kws...)
 ldiv!(X::AbstractVecOrMat, F::SparseFactorizationOrWrapped, B::AbstractVecOrMat; kws...) =
     _solverldiv!(X, F, B; kws...)
-rdiv!(B::AbstractMatrix, F::SparseFactorizationOrWrapped) = _rdiv_factorization!(B, F)
+rdiv!(B::AbstractMatrix, F::SparseFactorizationOrWrapped; kws...) = _rdiv_factorization!(B, F; kws...)
 # `\` and `/` for each form of factorization, as specific as LinearAlgebra's methods for it,
 # for a complex right-hand side of a real factorization among them
 for W in (:(SparseFactorization{T}), :(AdjointFactorization{T,<:SparseFactorization}),
@@ -797,6 +804,60 @@ end
     _solverrdiv(B, F)
 /(B::Transpose{Complex{T},Vector{Complex{T}}}, F::TransposeFactorization{T,<:SparseFactorization}) where {T<:BlasReal} =
     _solverrdiv(B, F)
+
+
+# ---- Workspaces ----
+
+"""
+    SparseArrays.sparse_workspace(F) -> workspace
+
+The scratch space with which `ldiv!(X, F, B; workspace)`, `ldiv!(F, B; workspace)` and
+`rdiv!(B, F; workspace)` solve without allocating, for a
+[`SparseArrays.SparseFactorization`](@ref) `F`, its adjoint or its transpose, or `nothing`
+for a factorization that needs none. One workspace serves `F`, `F'` and `transpose(F)`, `F`
+after it is refactorized with `lu!`, `cholesky!` or `ldlt!`, and any other factorization of
+the same type, element type and index type, growing on its first solve with a larger one.
+
+A solve with a dense `X` and `B` of the element type of `F`, whose columns have unit stride,
+then allocates nothing for most solvers. Another `X` or `B` is solved through a copy, which
+allocates, and where the solution has a wider element type than `F`, such as `Float64` for a
+`Float32` factorization, `F` is converted to it and the workspace is not used.
+
+```julia
+F = lu(A)
+ws = SparseArrays.sparse_workspace(F)
+for b in eachcol(B)
+    ldiv!(x, F, b; workspace = ws)
+end
+```
+
+A solve writes its workspace, so tasks that solve with one `F` at the same time each make
+their own: one workspace shared by two of them gives wrong results, without an error.
+
+```julia
+@sync for cols in Iterators.partition(axes(B, 2), cld(size(B, 2), Threads.nthreads()))
+    Threads.@spawn begin
+        ws = SparseArrays.sparse_workspace(F)
+        for j in cols
+            ldiv!(view(X, :, j), F, view(B, :, j); workspace = ws)
+        end
+    end
+end
+```
+
+A solver defines a method for its factorization, which only reads `F`, and its
+[`SparseArrays.sparse_ldiv!`](@ref) takes the workspace as the keyword `workspace`. Without
+a method it is `nothing`, and `sparse_ldiv!` is passed no `workspace` then.
+
+!!! warning "Experimental"
+    The interface for solvers is new in Julia 1.15 and may still change.
+"""
+sparse_workspace(F::SparseFactorization) = nothing
+sparse_workspace(F::Union{AdjointFactorization{<:Any,<:SparseFactorization},
+                          TransposeFactorization{<:Any,<:SparseFactorization}}) = sparse_workspace(parent(F))
+# the keywords that hand a workspace to `sparse_ldiv!`: none for `nothing`
+_workspacekw(::Nothing) = (;)
+_workspacekw(ws) = (; workspace = ws)
 
 
 # ---- Determinants ----

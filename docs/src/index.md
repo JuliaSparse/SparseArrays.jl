@@ -746,6 +746,11 @@ sparse matrix. One with the solver's own estimate of the reciprocal condition nu
 [`SparseArrays.sparse_rcond`](@ref), which gives [`SparseArrays.rcond`](@ref). A `cholesky`
 factorization defines `LinearAlgebra.isposdef`, as `Cholesky` and `CHOLMOD.Factor` do,
 which `isposdef` of a sparse matrix calls.
+A factorization
+that solves with scratch space defines [`SparseArrays.sparse_workspace`](@ref), and its
+`sparse_ldiv!` takes that space as the keyword `workspace`: `ldiv!(x, F, b; workspace)` and
+`rdiv!(B, F; workspace)` with `workspace = SparseArrays.sparse_workspace(F)` then solve
+without allocating.
 
 The keywords of the call, without `alg`, go to the solver, which may take any. Solvers give
 the ones they share the same meaning: `check`, and for `lu` `allowsingular`, as for dense
@@ -757,8 +762,10 @@ support. [`SparseArrays.sparse_factorize`](@ref) and
 
 SparseArrays takes no lock around a solve, so several tasks can solve with one factorization
 at once: a solve only reads the factorization, and keeps its scratch space in the call or in
-a workspace passed as a keyword. A refactorization writes it, and neither SparseArrays nor a
-user runs one while another task uses the factorization.
+a workspace passed as a keyword. A refactorization writes the factorization, and neither
+SparseArrays nor a user runs one while another task uses it. A solve writes its workspace,
+so each task makes its own with `sparse_workspace`: tasks that share one get wrong results,
+without an error.
 
 `\`, `factorize`, `det`, `logdet` and `logabsdet` of a sparse matrix choose the factorization
 from its structure, and compute it with the default solver: a Hermitian matrix of
@@ -959,6 +966,7 @@ SparseArrays.sparse_det
 SparseArrays.sparse_rank
 SparseArrays.sparse_rcond
 SparseArrays.rcond
+SparseArrays.sparse_workspace
 SparseArrays.GenericSparseLU
 SparseArrays.SparseOrdering
 SparseArrays.SymmetricOrdering

@@ -104,6 +104,10 @@ end
         @test ldiv!(view(X, 1:2:5, :), G, B) ≈ M \ B
         @test B' / G ≈ B' / M
         @test rdiv!(copy(B'), G) ≈ B' / M
+        # a factorization without a workspace has `nothing`, which `sparse_ldiv!` is not passed
+        ws = SparseArrays.sparse_workspace(G)
+        @test ws === nothing && ldiv!(zeros(3), G, b; workspace = ws) ≈ M \ b
+        @test rdiv!(copy(B'), G; workspace = ws) ≈ B' / M
         x = G \ sparse(b)
         @test x isa SparseVector{Float64,Int} && x ≈ M \ b
         @test sparse(B') / G isa SparseMatrixCSC && sparse(B') / G ≈ B' / M

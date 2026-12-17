@@ -235,11 +235,13 @@ satisfy `F.L * F.U ≈ A[F.p, F.q]`, where `A[F.p, F.q]` is block upper triangul
 is block diagonal.
 
 `F \\ B`, `F' \\ B` and `transpose(F) \\ B` solve with `A`, its adjoint and its transpose,
-and return a sparse solution when `B` is sparse. `ldiv!(F, B)` solves in place for a
-dense `B`. `det(F)`, `logdet(F)` and `logabsdet(F)` are those of `A`. A factorization of a
-singular matrix, which `lu(A; alg = SparseArrays.GenericSparseLU(), check = false)` returns,
-has a zero on the diagonal of `U`: `issuccess(F)` is `false`, its determinant is zero, and a
-solve with it throws a `SingularException`.
+and return a sparse solution when `B` is sparse. `ldiv!(F, B)` solves in place for a dense
+`B`, and `ldiv!(x, F, b; workspace)` with the workspace that
+[`SparseArrays.sparse_workspace`](@ref)`(F)` returns solves without allocating. `det(F)`,
+`logdet(F)` and `logabsdet(F)` are those of `A`. A factorization of a singular matrix, which
+`lu(A; alg = SparseArrays.GenericSparseLU(), check = false)` returns, has a zero on the
+diagonal of `U`: `issuccess(F)` is `false`, its determinant is zero, and a solve with it
+throws a `SingularException`.
 """
 struct SparseLU{Tv,Ti<:Integer} <: SparseFactorization{Tv,Ti}
     # unit lower triangular and block diagonal, with the diagonal stored
@@ -1422,14 +1424,24 @@ function _lusolve!(b::AbstractVector, F::SparseLU, y::Vector, op::Op) where {Op}
     return b
 end
 
+# The workspace of a `SparseLU` holds the vector that a solve in the eltype of `F` permutes
+# the right-hand side into; a solve in a wider eltype allocates its own.
+struct _SparseLUWorkspace{T}
+    y::Vector{T}
+end
+LinearAlgebra.aliasparts(ws::_SparseLUWorkspace) = (ws.y,)
+sparse_workspace(F::SparseLU{Tv}) where {Tv} = _SparseLUWorkspace(Vector{Tv}(undef, size(F, 1)))
+_lu_scratch(ws::_SparseLUWorkspace{T}, ::Type{T}, n) where {T} = resize!(ws.y, n)
+_lu_scratch(ws, ::Type{T}, n) where {T} = Vector{T}(undef, n)
+
 # `op` is `nothing` for F itself
-function _ldiv_lu!(F::SparseLU, B::StridedVecOrMat, op)
+function _ldiv_lu!(F::SparseLU, B::StridedVecOrMat, op, workspace = nothing)
     require_one_based_indexing(B)
     _checknonsingular(F)
     n = size(F, 1)
     size(B, 1) == n ||
         throw(DimensionMismatch(lazy"the factorization has $n rows, but the right-hand side has $(size(B, 1))"))
-    y = Vector{eltype(B)}(undef, n)
+    y = _lu_scratch(workspace, eltype(B), n)
     for c in axes(B, 2)
         op === nothing ? _lusolve!(view(B, :, c), F, y) : _lusolve!(view(B, :, c), F, y, op)
     end
@@ -1439,9 +1451,10 @@ end
 # With a sparse right-hand side, `F` itself solves without making it dense; the adjoint and
 # transpose take the solve of any factorization, a block of dense columns at a time.
 # It solves in the eltype of `X` and `B`, which may be wider than that of `F`.
-function sparse_ldiv!(X::StridedVecOrMat{T}, F::SparseLU, B::StridedVecOrMat{T}, op::Op) where {T,Op}
+function sparse_ldiv!(X::StridedVecOrMat{T}, F::SparseLU, B::StridedVecOrMat{T}, op::Op;
+                      workspace::Union{Nothing,_SparseLUWorkspace} = nothing) where {T,Op}
     X === B || copyto!(X, B)
-    return _ldiv_lu!(F, X, op === identity ? nothing : op)
+    return _ldiv_lu!(F, X, op === identity ? nothing : op, workspace)
 end
 sparse_ldiv(F::SparseLU, B::SparseMatrixCSC{S,Ti}, ::typeof(identity)) where {S,Ti} = _lusolve(F, B, S, Ti)
 _solvesinwider(::SparseLU) = true

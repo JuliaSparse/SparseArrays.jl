@@ -766,15 +766,16 @@ end
 # `X * G = B` for a factorization `G`, `F`, `F'` or `transpose(F)`, is solved in place as
 # `op(G) * op(X) = op(B)`, with the `op`, `adjoint` or `transpose`, that unwraps `B`, or else
 # `G`, so that neither side is wrapped twice and the solvers' in-place `ldiv!` takes both.
-function _rdiv_factorization!(B::AbstractMatrix, G::Factorization)
+# The keywords, such as a workspace, go to `ldiv!`.
+function _rdiv_factorization!(B::AbstractMatrix, G::Factorization; kws...)
     if B isa Adjoint
-        _ldiv_unwrapped!(adjoint(G), parent(B))
+        _ldiv_unwrapped!(adjoint(G), parent(B); kws...)
     elseif B isa Transpose
-        _ldiv_unwrapped!(transpose(G), parent(B))
+        _ldiv_unwrapped!(transpose(G), parent(B); kws...)
     elseif G isa AdjointFactorization
-        _ldiv_unwrapped!(parent(G), adjoint(B))
+        _ldiv_unwrapped!(parent(G), adjoint(B); kws...)
     else
-        _ldiv_unwrapped!(transpose(G), transpose(B))
+        _ldiv_unwrapped!(transpose(G), transpose(B); kws...)
     end
     return B
 end
@@ -782,6 +783,6 @@ end
 # solver takes: `conj(F) * Y = P` is `F * conj(Y) = conj(P)`, solved in a copy so that a solve
 # that throws leaves `P` untouched.
 _ldiv_unwrapped!(H::Union{AdjointFactorization{<:Any,<:TransposeFactorization},
-                          TransposeFactorization{<:Any,<:AdjointFactorization}}, P) =
-    copyto!(P, conj!(ldiv!(parent(parent(H)), conj(P))))
-_ldiv_unwrapped!(H, P) = ldiv!(H, P)
+                          TransposeFactorization{<:Any,<:AdjointFactorization}}, P; kws...) =
+    copyto!(P, conj!(ldiv!(parent(parent(H)), conj(P); kws...)))
+_ldiv_unwrapped!(H, P; kws...) = ldiv!(H, P; kws...)
