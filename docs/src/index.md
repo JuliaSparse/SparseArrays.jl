@@ -939,6 +939,7 @@ SparseArrays.sparse_factorize
 SparseArrays.sparse_solver_default
 SparseArrays.SparseFactorization
 SparseArrays.sparse_ldiv!
+SparseArrays.sparse_ldiv
 SparseArrays.sparse_refactorize!
 SparseArrays.GilbertPeierls
 SparseArrays.SparseOrdering

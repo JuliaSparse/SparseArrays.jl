@@ -42,7 +42,7 @@ export AbstractSparseArray, AbstractSparseMatrix, AbstractSparseVector, Abstract
 
 public sparse!, spzeros!, sparselu, SparseLU, BTFPermutation,
     SparseSolver, GilbertPeierls, sparse_matrixtype, sparse_factorize,
-    sparse_solver_default, SparseFactorization, sparse_ldiv!, sparse_refactorize!,
+    sparse_solver_default, SparseFactorization, sparse_ldiv!, sparse_ldiv, sparse_refactorize!,
     SparseOrdering, SymmetricOrdering, ColumnOrdering, ordering_permute!, default_ordering
 
 # helper function needed in sparsematrix, sparsevector and higherorderfns

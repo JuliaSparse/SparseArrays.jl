@@ -108,6 +108,10 @@ end
     # columns that overlap or run backwards are solved in a copy
     X = zeros(3, 2)
     @test ldiv!(view(X, :, 2:-1:1), F, B) ≈ D \ B && X ≈ (D \ B)[:, [2, 1]]
+    # a sparse right-hand side of more columns than a dense block holds, with an empty column
+    S = sparse([1, 3, 2, 3], [1, 1, 66, 70], [1.0, 2.0, 3.0, 4.0], 3, 70)
+    X = F \ S
+    @test X isa SparseMatrixCSC{Float64,Int} && X ≈ D \ Matrix(S) && nnz(X) == count(!iszero, D \ Matrix(S))
     @static if COMPREHENSIVE
         Dc = D + [0 im 0; 0 0 0; 2im 0 0]
         Fc = MockLU(sparse(Dc))
@@ -142,6 +146,11 @@ end
         @test_throws DimensionMismatch G \ zeros(size(M, 2))
     end
     @test_throws "the solution has size (3,)" ldiv!(zeros(4), F, ones(4))
+    @static if COMPREHENSIVE
+        # the least-squares solution for each of more columns than a dense block holds
+        S = sparse([1, 4, 2], [1, 66, 70], [1.0, 2.0, 3.0], 4, 70)
+        @test F \ S isa SparseMatrixCSC{Float64,Int} && F \ S ≈ D \ Matrix(S)
+    end
     # a factorization in `Float32` solves for a `Float64` right-hand side in `Float64`
     F32 = MockQR(sparse(Float32.(D)))
     b = [1.0, 2, 3, 4]

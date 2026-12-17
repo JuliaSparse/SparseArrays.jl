@@ -193,6 +193,9 @@ end
     S = blockdiag(fill(sparse([4.0 1; 2 3]), 100)...)
     b = sparsevec([5, 6], [1.0, 2.0], 200)
     @test mismatch(sparselu(S) \ b, Matrix(S) \ Vector(b); approx=true) === nothing
+    # `F \ B` for a sparse `B` takes the sparse solve of `SparseLU`, not that of any factorization
+    @test which(SparseArrays.sparse_ldiv, Tuple{SparseLU{Float64,Int},SparseMatrixCSC{Float64,Int},typeof(identity)}).sig <:
+        Tuple{Any,SparseLU,Any,Any}
 end
 
 @testset "sparselu: pruning changes the work, not the factors" begin
@@ -246,9 +249,10 @@ end
     @test_throws DimensionMismatch sparse(1.0I, 3, 3) \ spzeros(4, 2)
     @test_throws DimensionMismatch LowerTriangular(sparse(1.0I, 3, 3)) \ spzeros(4)
     @test_throws DimensionMismatch ldiv!(sparselu(sparse(1.0I, 3, 3)), ones(4))
-    # a real right-hand side cannot hold a complex solution, and is left as it was
+    # a real right-hand side cannot hold a complex solution, as for a dense factorization, and
+    # is left as it was
     Bre = [1.0 2; 0 1]
-    @test_throws ArgumentError ldiv!(sparselu(sparse(ComplexF64[1 0; 0 im])), Bre)
+    @test_throws InexactError ldiv!(sparselu(sparse(ComplexF64[1 0; 0 im])), Bre)
     @test Bre == [1.0 2; 0 1]
 end
 

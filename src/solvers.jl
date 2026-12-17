@@ -450,7 +450,9 @@ element type `T` and index type `Ti`, that a solver returns. A subtype defines `
 [`SparseArrays.sparse_ldiv!`](@ref), and gets from it `ldiv!`, `\\` and `/` for the
 factorization, its adjoint and its transpose, with a dense or a sparse right-hand side of any
 element type, and for a square matrix `ldiv!(F, B)` and `rdiv!(B, F)`, which solve in place.
-One that can be refactorized defines [`SparseArrays.sparse_refactorize!`](@ref).
+One that solves with a sparse right-hand side without making it dense defines
+[`SparseArrays.sparse_ldiv`](@ref), and one that can be refactorized
+[`SparseArrays.sparse_refactorize!`](@ref).
 
 `F \\ B` and `B / F`, for a dense `B` whose solution has a wider floating-point eltype `S`
 than `F`, such as a `B` of `Float64` and a factorization in `Float32`, first convert `F` with
@@ -499,6 +501,79 @@ function sparse_ldiv! end
 
 const SparseFactorizationOrWrapped{T} = Union{SparseFactorization{T},
     AdjointFactorization{T,<:SparseFactorization}, TransposeFactorization{T,<:SparseFactorization}}
+
+"""
+    SparseArrays.sparse_ldiv(F::SparseArrays.SparseFactorization, B::SparseMatrixCSC{S,Ti}, op) -> X::SparseMatrixCSC{S,Ti}
+
+The sparse solution `X` of `op(A) * X = B` for a sparse `B`, as
+[`SparseArrays.sparse_ldiv!`](@ref) defines the solution for a dense one. `F \\ B`, `F' \\ B`,
+`B / F` and their transposes call it, with a sparse vector as a matrix of one column. `S` is
+the eltype of the solution, which is that of `F` unless the right-hand side is complex for a
+real `F`, or needs a wider floating-point type, and `Ti` is the index type of the solution.
+`X` stores the nonzero entries of the solution only.
+
+The method for any factorization solves a block of columns at a time with `sparse_ldiv!`,
+with each block made dense, for an `S` that is the eltype of `F`, and makes the whole
+right-hand side dense for any other `S`. A solver that can solve with a sparse right-hand side
+without making it dense defines a method for its factorization, which may be for some `op`
+or `S` only.
+
+!!! warning "Experimental"
+    The interface for solvers is new in Julia 1.15 and may still change.
+"""
+function sparse_ldiv(F::SparseFactorization{T}, B::SparseMatrixCSC{T,Ti}, op::Op) where {T,Ti,Op}
+    m, n = op === identity ? size(F) : reverse(size(F))
+    size(B, 1) == m ||
+        throw(DimensionMismatch(lazy"the factorization solves for $m rows, but the right-hand side has $(size(B, 1))"))
+    k = size(B, 2)
+    colptr = Vector{Ti}(undef, k + 1)
+    colptr[1] = 1
+    rowval = Ti[]
+    nzval = T[]
+    # a block of columns at a time, so that the dense right-hand side and solution take
+    # m and n times the width of a block, not of `B`
+    w = min(k, _SPARSE_LDIV_BLOCK)
+    Y = Matrix{T}(undef, m, w)
+    X = m == n ? Y : Matrix{T}(undef, n, w)
+    Bp = getcolptr(B); Bi = rowvals(B); Bx = nonzeros(B)
+    for j0 in 1:w:k
+        c = min(w, k - j0 + 1)
+        Yc = view(Y, :, 1:c)
+        fill!(Yc, zero(T))
+        for jj in 1:c, p in Bp[j0 + jj - 1]:(Bp[j0 + jj] - 1)
+            Yc[Bi[p], jj] = Bx[p]
+        end
+        Xc = m == n ? Yc : view(X, :, 1:c)
+        sparse_ldiv!(Xc, F, Yc, op)
+        for jj in 1:c
+            for i in 1:n
+                x = Xc[i, jj]
+                if !iszero(x)
+                    length(rowval) < typemax(Ti) - 1 || _throw_solution_overflow(Ti)
+                    push!(rowval, i)
+                    push!(nzval, x)
+                end
+            end
+            colptr[j0 + jj] = length(rowval) + 1
+        end
+    end
+    return SparseMatrixCSC{T,Ti}(n, k, colptr, rowval, nzval)
+end
+# a solution of another eltype through the dense solve
+sparse_ldiv(F::SparseFactorization, B::SparseMatrixCSC{S,Ti}, op::Op) where {S,Ti,Op} =
+    _sparse_solution(op(F) \ Matrix(B), S, Ti)
+const _SPARSE_LDIV_BLOCK = 64
+
+# `F \ B` for a sparse `B`, through `sparse_ldiv`, or for an abstract eltype through the dense
+# solve, as for any factorization
+function _solversparsediv(F::SparseFactorizationOrWrapped, B::SparseSolveRHS)
+    _sparse_rhs_eltypes(F, B) || return F \ Array(B)
+    G, op = _solveop(F)
+    Bm = _rhs_matrix(B)
+    S = _solve_eltype(eltype(G), eltype(Bm))
+    Ti = promote_type(_factorindtype(G), _rhs_indtype(Bm))
+    return _rhs_shape(sparse_ldiv(G, convert(SparseMatrixCSC{S,Ti}, Bm), op)::SparseMatrixCSC{S,Ti}, B)
+end
 
 Base.transpose(F::SparseFactorization) = TransposeFactorization(F)
 # as LinearAlgebra unwraps `transpose(F')` of a real `F`
@@ -613,7 +688,7 @@ for W in (:(SparseFactorization{T}), :(AdjointFactorization{T,<:SparseFactorizat
     @eval begin
         \(F::$W, B::AbstractVecOrMat) where {T} = _solverdiv(F, B)
         \(F::$W, B::VecOrMat{Complex{T}}) where {T<:BlasReal} = _solverdiv(F, B)
-        \(F::$W, B::SparseSolveRHS) where {T} = _factorization_ldiv(F, B)
+        \(F::$W, B::SparseSolveRHS) where {T} = _solversparsediv(F, B)
         /(B::AbstractMatrix, F::$W) where {T} = _solverrdiv(B, F)
         /(B::Union{Matrix{Complex{T}},AdjOrTrans{Complex{T},Vector{Complex{T}}}}, F::$W) where {T<:BlasReal} =
             _solverrdiv(B, F)
