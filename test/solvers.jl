@@ -4,7 +4,7 @@ module SolverTests
 
 using Test
 using SparseArrays
-using SparseArrays: GilbertPeierls, SparseLU, fixed, sparse_matrixtype, sparse_solver_default, sparselu
+using SparseArrays: GenericSparseLU, SparseLU, fixed, sparse_matrixtype, sparse_solver_default, sparselu
 using LinearAlgebra
 include("testhelpers.jl")
 
@@ -216,7 +216,7 @@ end
         A = w(SparseMatrixCSC{T,Ti}(sparse(T.(D))))
         B = b(T, Ti)
         @test @inferred(A \ B) ≈ Matrix(A) \ Array(B)
-        j == 1 && @test @inferred(lu(A)) isa LU{T}
+        j == 1 && @test @inferred(lu(A)) isa SparseLU{T}
         j == 1 && A isa Union{Hermitian,Symmetric} && @test @inferred(det(A)) ≈ det(D)
     end
     # the factorizations, their adjoints and transposes, with each right-hand side
@@ -235,37 +235,37 @@ end
 end
 end
 
-@testset "GilbertPeierls" begin
+@testset "GenericSparseLU" begin
     A = sparse([2//1 0 1; 4 1 0; 0 0 5])
-    F = @inferred lu(A; alg=GilbertPeierls(), tol=1)
+    F = @inferred lu(A; alg=GenericSparseLU(), tol=1)
     @test F isa SparseLU{Rational{Int},Int} && F.p == sparselu(A; tol=1).p
     @test F.L * F.U == A[F.p, F.q]
     singular = sparse([1 1; 1 1])
-    @test_throws SingularException lu(singular; alg=GilbertPeierls())
+    @test_throws SingularException lu(singular; alg=GenericSparseLU())
     # with `check = false`, a singular matrix keeps a zero pivot
-    G = lu(singular; alg=GilbertPeierls(), check=false)
+    G = lu(singular; alg=GenericSparseLU(), check=false)
     @test !issuccess(G) && issuccess(G; allowsingular=true) && iszero(det(G))
     @test_throws SingularException G \ [1, 2]
     # a structurally singular matrix fails even where rounding leaves its pivots nonzero
     S = sparse([0.6 0.7 0.1; 0.2 0 0; 0.7 0 0])
-    @test_throws SingularException(3) lu(S; alg=GilbertPeierls())
-    @test !issuccess(lu(S; alg=GilbertPeierls(), check=false))
+    @test_throws SingularException(3) lu(S; alg=GenericSparseLU())
+    @test !issuccess(lu(S; alg=GenericSparseLU(), check=false))
     # a keyword of another solver
-    @test_throws "takes the keywords `check`" lu(A; alg=GilbertPeierls(), q=1:3)
+    @test_throws "takes the keywords `check`" lu(A; alg=GenericSparseLU(), q=1:3)
     @static if COMPREHENSIVE
         # a structurally singular matrix, factored as one block, names the same unmatched
         # column whether `lu` or a solve throws
         S = sparse([0//1 0 0; 1 -1 1; 0 0 1])
-        G = lu(S; alg=GilbertPeierls(), allowsingular=true)
+        G = lu(S; alg=GenericSparseLU(), allowsingular=true)
         @test !issuccess(G) && G.L * G.U == S[G.p, G.q]
-        @test_throws SingularException(1) lu(S; alg=GilbertPeierls())
+        @test_throws SingularException(1) lu(S; alg=GenericSparseLU())
         @test_throws SingularException(1) G \ [1, 2, 3]
         # the sign of a singular determinant is a positive zero, as for a dense `LU`
         Z = sparse(Complex{Rational{Int}}[-1 0; 0 0])
-        @test logdet(lu(Z; alg=GilbertPeierls(), check=false)) === log(complex(0.0))
-        @test lu(A; alg=GilbertPeierls(), allowsingular=false, tol=1).p == F.p
+        @test logdet(lu(Z; alg=GenericSparseLU(), check=false)) === log(complex(0.0))
+        @test lu(A; alg=GenericSparseLU(), allowsingular=false, tol=1).p == F.p
     end
-    @test_throws ArgumentError cholesky(view(A, :, 1:3); alg=GilbertPeierls())
+    @test_throws ArgumentError cholesky(view(A, :, 1:3); alg=GenericSparseLU())
 end
 
 # The preferences are read as SparseArrays is precompiled, so these test the reading of one
@@ -273,25 +273,25 @@ end
 @testset "a project's default solver" begin
     prefs(p...) = Dict{String,Any}(p...)
     @test SparseArrays._parsesolver(lu, prefs()) === nothing
-    @test SparseArrays._parsesolver(lu, prefs("lu" => "SparseArrays.GilbertPeierls")) === GilbertPeierls()
+    @test SparseArrays._parsesolver(lu, prefs("lu" => "SparseArrays.GenericSparseLU")) === GenericSparseLU()
     # another package's solver is found among the loaded packages when it is first used
     s = SparseArrays._parsesolver(lu, prefs("lu" => "NotLoaded.Solver"))
     @test_throws "NotLoaded is not loaded" SparseArrays._resolve(lu, s)
-    s = SparseArrays._NamedSolver("SparseArrays.GilbertPeierls", [:SparseArrays, :GilbertPeierls], nothing)
-    @test SparseArrays._resolve(lu, s) === GilbertPeierls()
+    s = SparseArrays._NamedSolver("SparseArrays.GenericSparseLU", [:SparseArrays, :GenericSparseLU], nothing)
+    @test SparseArrays._resolve(lu, s) === GenericSparseLU()
     # it is the default only for the matrices it takes
-    @test SparseArrays._takes(lu, GilbertPeierls(), SparseMatrixCSC{Float64,Int}) === GilbertPeierls()
-    @test SparseArrays._takes(lu, GilbertPeierls(), SparseMatrixCSC{Any,Int}) === nothing
+    @test SparseArrays._takes(lu, GenericSparseLU(), SparseMatrixCSC{Float64,Int}) === GenericSparseLU()
+    @test SparseArrays._takes(lu, GenericSparseLU(), SparseMatrixCSC{Any,Int}) === nothing
     @static if COMPREHENSIVE
-        for (key, name, msg) in (("lu", "GilbertPeierls", "must name a solver type with its module"),
+        for (key, name, msg) in (("lu", "GenericSparseLU", "must name a solver type with its module"),
                                  ("lu", 1, "must name a solver type with its module"),
                                  ("lu", "SparseArrays.NoSolver", "has no NoSolver"),
                                  ("lu", "SparseArrays.SparseLU", "is not a solver"),
-                                 ("cholesky", "SparseArrays.GilbertPeierls", "does not compute the `cholesky`"))
+                                 ("cholesky", "SparseArrays.GenericSparseLU", "does not compute the `cholesky`"))
             f = key == "lu" ? lu : cholesky
             @test_throws msg SparseArrays._parsesolver(f, prefs(key => name))
         end
-        s = SparseArrays._NamedSolver("SparseArrays.GilbertPeierls", [:SparseArrays, :GilbertPeierls], nothing)
+        s = SparseArrays._NamedSolver("SparseArrays.GenericSparseLU", [:SparseArrays, :GenericSparseLU], nothing)
         @test_throws "does not compute the `qr`" SparseArrays._resolve(qr, s)
     end
 end

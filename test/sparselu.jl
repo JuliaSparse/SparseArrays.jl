@@ -90,7 +90,7 @@ end
     A = sparse([1:n; fill(1, n - 1); 2:n], [1:n; 2:n; fill(1, n - 1)], [fill(4.0, n); fill(1.0, 2n - 2)])
     b = collect(1.0:n)
     for ord in (MockSymmetricOrdering(3n, true), MockSymmetricOrdering(missing, true), MockColumnOrdering())
-        F = lu(A; alg = SparseArrays.GilbertPeierls(), ordering = ord)
+        F = lu(A; alg = SparseArrays.GenericSparseLU(), ordering = ord)
         @test F.q == n:-1:1 && nnz(F.L) == 2n - 1 && F \ b ≈ Matrix(A) \ b
     end
     # a failed ordering keeps the natural order
@@ -432,15 +432,22 @@ end
 end
 
 @testset "lu of an eltype that no solver takes, $T" for T in (DualNumber, (@static COMPREHENSIVE ? (BigFloat, Complex{BigFloat}) : ())...)
-    # A = P'LU in exact arithmetic, with the first pivot below the diagonal and fill-in
+    # A[p, q] = LU in exact arithmetic, with the first pivot below the diagonal and fill-in
     # that cancels; the derivative of a `DualNumber` entry is its row
     M = [0 1 2.5 1; 4 2 0 1; 1 0.5 1 4.75; 2 3 1 0.5]
     A = sparse(T <: DualNumber ? DualNumber.(M, [i * !iszero(M[i, j]) for i in 1:4, j in 1:4]) : T.(M))
+    # `lu`, `\` and `factorize` take `GenericSparseLU`, which is `sparselu`
     F = lu(A)
-    @test F isa LU{T,SparseMatrixCSC{T,Int}}
-    @test F.p == [2, 4, 1, 3]
+    @test F isa SparseLU{T,Int}
+    @test mismatch(F.L * F.U, Matrix(A)[F.p, F.q]) === nothing
+    # so does `lu` of every form of such a matrix, of a `Hermitian` one too, whose `lu`
+    # LinearAlgebra's dense method computed; a rectangular one has no LU factorization here
+    @test lu(view(A, :, :)) isa SparseLU{T,Int} && lu(A') isa SparseLU{T,Int}
+    A16 = SparseMatrixCSC{T,Int16}(A)
+    @test lu(A16) isa SparseLU{T,Int16}
+    @test lu(Hermitian(A + A')) isa SparseLU{T}
+    @test_throws DimensionMismatch lu(A[:, 1:3])
     x = T.(1:4)
-    # `\` and `factorize` take `sparselu`, which orders the matrix to reduce fill
     @test factorize(A) isa SparseLU{T}
     @test (A \ (A * x))::Vector{T} ≈ x
     # a sparse right-hand side has a sparse solution, as with the solvers
@@ -454,7 +461,6 @@ end
         H = Hermitian(A + A')
         @test factorize(H) isa SparseLU{T}
         @test factorize(H) \ x ≈ Matrix(H) \ x
-        @test mismatch(F.L * F.U, Matrix(A)[F.p, :]) === nothing
         @test A' \ (A' * x) == x
         @test transpose(A) \ (transpose(A) * x) == x
         @test det(F) == det(Matrix(A))
@@ -468,22 +474,20 @@ end
         @test_throws SingularException(2) lu(S)
         @test !issuccess(lu(S; check = false))
         @test S == sparse(T[1 1; 1 1])
-        # the keywords of UMFPACK are not taken, and the error lists its types only where
-        # it is the default solver
-        @test_throws ArgumentError lu(A; q = [1, 2, 3, 4])
-        umfpack = nameof(typeof(SparseArrays.sparse_solver_default(lu, SparseMatrixCSC{Float64,Int}))) === :UMFPACKSolver
-        @test_throws (umfpack ? "with `Int32` or `Int64` indices" : "which come with SuiteSparse.jl") lu(A; q = [1, 2, 3, 4])
+        # the keywords of UMFPACK are not taken
+        @test_throws "`GenericSparseLU` takes the keywords" lu(A; q = [1, 2, 3, 4])
         # an abstract eltype takes the eltype of its values
         N = SparseMatrixCSC{Number}(A)
-        @test lu(N) isa LU{T}
+        @test lu(N) isa SparseLU{T}
         # a number without `float` takes the same route
         O = sparse(OpCount.(M))
-        @test lu(O) isa LU{OpCount{Float64}}
+        @test lu(O) isa SparseLU{OpCount{Float64}}
         @test getfield.(O \ OpCount.(1.0:4.0), :x) ≈ M \ (1:4)
-        # the factors of `lu` together are counted by the index type too
-        arrow = sparse([1:12; fill(1, 11); 2:12], [1:12; 2:12; fill(1, 11)], T.([fill(4, 12); fill(1, 22)]))
+        # the factors of `lu` are counted by the index type too: an arrow, in its natural
+        # order, fills in completely, past what `Int8` counts in `L`
+        arrow = sparse([1:16; fill(1, 15); 2:16], [1:16; 2:16; fill(1, 15)], T.([fill(4, 16); fill(1, 30)]))
         A8 = SparseMatrixCSC{T,Int8}(arrow)
-        @test_throws ArgumentError lu(A8)
+        @test_throws ArgumentError lu(A8; ordering = :natural)
     end
 end
 
@@ -501,8 +505,8 @@ end
     @test getfield.(x, :v) ≈ x0
     @test getfield.(x, :d) ≈ -(A0 \ x0)
     F = lu(A)
-    @test F isa LU{DualNumber,SparseMatrixCSC{DualNumber,Int}}
-    @test nnz(F.factors) == nnz(A)
+    @test F isa SparseLU{DualNumber,Int}
+    @test nnz(F.L) + nnz(F.U) == nnz(A) + n
 end
 
 end # module SparseLUTests

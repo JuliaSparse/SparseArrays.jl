@@ -27,7 +27,7 @@
 
 Supertype of the solvers that factorize a sparse matrix. A solver is passed as the keyword
 `alg` of `lu`, `cholesky`, `ldlt`, `qr` or `bunchkaufman`, as in
-`lu(A; alg = SparseArrays.GilbertPeierls())`. A subtype defines
+`lu(A; alg = SparseArrays.GenericSparseLU())`. A subtype defines
 [`SparseArrays.sparse_matrixtype`](@ref) and [`SparseArrays.sparse_factorize`](@ref).
 
 The keywords of the call, such as `check`, are the options of that one factorization, and
@@ -151,9 +151,14 @@ function _defaultsolver(f::F, ::Type{MT}) where {F,MT}
     solver = _takes(f, sparse_solver_default(f, MT), MT)
     return solver === nothing ? _builtinsolver(f, MT) : solver
 end
-# The default solvers of SparseArrays, after SuiteSparse.jl's: none yet. Without a solver,
-# `lu` computes a `LinearAlgebra.LU` in Julia, and `\` and `factorize` take `sparselu`.
+# The default solvers of SparseArrays, after SuiteSparse.jl's: `GenericSparseLU` for `lu`. A
+# matrix that it is the default for takes `sparselu` in `\`, `factorize` and `det`, and
+# LinearAlgebra's method for a pivoting strategy.
 _builtinsolver(f, ::Type) = nothing
+_builtinsolver(::typeof(lu), ::Type{<:SparseMatrixCSC}) = GenericSparseLU()
+# whether `f` of a matrix of type `MT` has no default solver other than `GenericSparseLU`
+_genericdefault(f::F, ::Type{MT}) where {F,MT} =
+    (s = _defaultsolver(f, MT); s === nothing || s isa GenericSparseLU)
 
 # The solver that a call of `f` without `alg` takes for a matrix of type `MT`: the project's
 # default solver, if it takes `MT` and the call throws when the factorization fails, or else
@@ -171,7 +176,7 @@ _checks(kws) = get(kws, :check, true) !== false
 # ---- The project's default solvers ----
 
 # A project chooses the default solver of a factorization with a preference of SparseArrays,
-# such as `lu = "SparseArrays.GilbertPeierls"` under `[preferences.SparseArrays]` in its
+# such as `lu = "SparseArrays.GenericSparseLU"` under `[preferences.SparseArrays]` in its
 # `Project.toml` or `LocalPreferences.toml`. The preferences are read as SparseArrays is
 # precompiled, which Julia records, as Preferences.jl does, so that changing one compiles it
 # again. Without one, each default is the constant `nothing`, and `_calldefaultsolver` is
@@ -370,7 +375,6 @@ function lu(A::HermOrSym{<:Any,<:SparseMatrixCSCOrSubArray};
     S = SparseMatrixCSC(A)
     return lu(S; alg, kws...)
 end
-_unsolved(::typeof(lu), A::HermOrSym; kws...) = _unsolved(lu, SparseMatrixCSC(A); kws...)
 cholesky(A::SparseMaybeWrappedOrView; alg::Union{Nothing,SparseSolver} = nothing, kws...) =
     _solverfactorize(cholesky, alg, A; kws...)
 # as specific as LinearAlgebra's method for any matrix of `Float16`
@@ -403,7 +407,7 @@ lu(A::Union{AbstractSparseMatrixCSC,SparseMatrixCSCSubArray,AdjOrTrans{<:Any,<:S
    p::LinearAlgebra.PivotingStrategy; kws...) = _pivoted(lu, A, p; kws...)
 qr(A::SparseMaybeWrappedOrView, p::LinearAlgebra.PivotingStrategy; kws...) = _pivoted(qr, A, p; kws...)
 function _pivoted(f::F, A, p; kws...) where {F}
-    _defaultsolver(f, _solvertype(f, A)) === nothing || _throwpivoting(f)
+    _genericdefault(f, _solvertype(f, A)) || _throwpivoting(f)
     return _unsolved(f, A, p; kws...)
 end
 @noinline _throwpivoting(f) = error(lazy"Pivoting strategies are not supported by the sparse `$f`. Call `$f` without one, or with the solver's keywords.")

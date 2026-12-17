@@ -10,14 +10,13 @@
 #
 # Names: `_sptrisolve` is the triangular solve with a sparse right-hand side; `_gplu!` factors
 # the diagonal blocks a column at a time into a `GPState`, `_sparselu` orders and factors a
-# matrix into a `SparseLU`, and `_generic_lu` factors one into LinearAlgebra's `LU` for `lu`;
+# matrix into a `SparseLU`;
 # `_lusolve!` solves with a `SparseLU` in place for a dense right-hand side and `_lusolve`
 # into a new sparse solution for a sparse one.
 #
 # Sections, in order:
 # - Triangular solve with a sparse right-hand side
 # - LU factorization
-# - LU factorization with partial pivoting in the natural column order
 # - Fill-reducing ordering of the diagonal blocks
 # - Solves with the factorization
 # - Determinant
@@ -238,7 +237,7 @@ is block diagonal.
 `F \\ B`, `F' \\ B` and `transpose(F) \\ B` solve with `A`, its adjoint and its transpose,
 and return a sparse solution when `B` is sparse. `ldiv!(F, B)` solves in place for a
 dense `B`. `det(F)`, `logdet(F)` and `logabsdet(F)` are those of `A`. A factorization of a
-singular matrix, which `lu(A; alg = SparseArrays.GilbertPeierls(), check = false)` returns,
+singular matrix, which `lu(A; alg = SparseArrays.GenericSparseLU(), check = false)` returns,
 has a zero on the diagonal of `U`: `issuccess(F)` is `false`, its determinant is zero, and a
 solve with it throws a `SingularException`.
 """
@@ -668,68 +667,6 @@ function _columnbuffers(A::AbstractSparseMatrixCSC{Tv}) where {Tv}
     return Vector{Int}(undef, 2maxcol), Vector{Tv}(undef, 2maxcol), Vector{Int}(undef, maxcol)
 end
 
-## LU factorization with partial pivoting in the natural column order
-
-# The LU factorization with partial pivoting of a sparse matrix that no solver takes, in its
-# eltype's own arithmetic, for `lu`: `A` factored as one block in its natural column order
-# with `tol = 1`. The columns are not reordered to reduce fill-in, so that the factors fit the
-# `LU` of LinearAlgebra, laid out as LAPACK's are, with the same pivot and `info` types as its
-# generic `lu`, in the eltype `T`. `check` and `allowsingular` are those of LinearAlgebra's
-# `lu`.
-function _generic_lu(A::AbstractSparseMatrixCSC{<:Any,Ti}, ::Type{T}; check::Bool = true,
-                     allowsingular::Bool = false) where {Ti,T}
-    m, n = size(A)
-    mn = min(m, n)
-    S = GPState{T,Ti}(m, n, nnz(A))
-    crow, cval, perm = _columnbuffers(A)
-    _gplu!(S, A, collect(1:m), [1, n + 1], 1, [0], [1.0], true, collect(1:n), crow, cval, perm,
-          check && !allowsingular)
-    L, U, pinv = _gpfinish!(S)
-    Li = rowvals(L); Lx = nonzeros(L); Ui = rowvals(U); Ux = nonzeros(U)
-    # the first zero pivot; the diagonal entry is the last of its column of U
-    info = 0
-    @inbounds for k in 1:mn
-        if _iszero(Ux[last(nzrange(U, k))])
-            info = k
-            break
-        end
-    end
-    # `ipiv` gives the pivot rows as the row swaps that LAPACK records, and those swaps place
-    # the rows that a tall `A` leaves without a pivot
-    prow = Vector{Int}(undef, m)
-    @inbounds for i in 1:m
-        prow[pinv[i]] = i
-    end
-    rowperm, pos = collect(1:m), collect(1:m)
-    ipiv = Vector{LinearAlgebra.BlasInt}(undef, mn)
-    @inbounds for k in 1:mn
-        r = prow[k]
-        j = pos[r]
-        ipiv[k] = j
-        s = rowperm[k]
-        rowperm[k], rowperm[j] = r, s
-        pos[r], pos[s] = k, j
-    end
-    # U and the strict lower triangle of L, whose diagonal is the first entry of a column
-    nU = length(Ui)
-    nz = nU + length(Li) - mn
-    nz < typemax(Ti) || _throw_factor_overflow(Ti)
-    rows = Vector{Ti}(undef, nz)
-    cols = Vector{Ti}(undef, nz)
-    vals = Vector{T}(undef, nz)
-    @inbounds for k in 1:n, p in nzrange(U, k)
-        rows[p], cols[p], vals[p] = Ui[p], k, Ux[p]
-    end
-    t = nU
-    @inbounds for k in 1:mn, p in (first(nzrange(L, k)) + 1):last(nzrange(L, k))
-        t += 1
-        r = Int(Li[p])
-        rows[t], cols[t], vals[t] = r <= mn ? r : pos[prow[r]], k, Lx[p]
-    end
-    factors = sparse(rows, cols, vals, m, n)
-    return LU{T,typeof(factors),typeof(ipiv)}(factors, ipiv, convert(LinearAlgebra.BlasInt, info))
-end
-
 ## Fill-reducing ordering of the diagonal blocks
 
 
@@ -772,7 +709,7 @@ Supertype of the fill-reducing orderings that sparse solvers written in Julia ta
 subtypes [`SparseArrays.SymmetricOrdering`](@ref) or [`SparseArrays.ColumnOrdering`](@ref),
 and defines [`SparseArrays.ordering_permute!`](@ref); its fields can hold options. A solver
 that takes an ordering from its caller takes it as the keyword `ordering`, as `sparselu` and
-`lu(A; alg = SparseArrays.GilbertPeierls())` do.
+`lu(A; alg = SparseArrays.GenericSparseLU())` do.
 
 !!! warning "Experimental"
     The interface for orderings is new in Julia 1.15 and may still change.
@@ -1213,16 +1150,18 @@ sparselu(A::SparseMatrixCSCView; tol::Union{Real,Nothing} = nothing,
     sparselu(SparseMatrixCSC(A); tol, ordering, prune)
 
 """
-    SparseArrays.GilbertPeierls()
+    SparseArrays.GenericSparseLU()
 
-The solver behind [`SparseArrays.sparselu`](@ref), for the keyword `alg` of `lu`:
-`lu(A; alg = SparseArrays.GilbertPeierls())` returns the [`SparseArrays.SparseLU`](@ref) that
-`sparselu(A)` does, and takes its keywords and `check` and `allowsingular`. It factorizes a
-square matrix of any concrete element type with division. With `check = false` or
-`allowsingular = true`, a singular matrix gives a factorization with a zero on the diagonal
-of `U` rather than an error; a structurally singular one is then factored as one block,
-ordered to reduce fill as a block is, and fails even where rounding leaves its pivots
-nonzero.
+SparseArrays' solver of `lu`, written in Julia for a square matrix of any concrete element
+type with division, and the default solver of `lu` for a matrix that no other solver takes,
+such as one of `BigFloat`, of dual numbers or with `Int16` indices, also wrapped in
+`Symmetric` or `Hermitian`. `lu(A; alg = SparseArrays.GenericSparseLU())` returns the
+[`SparseArrays.SparseLU`](@ref) that [`SparseArrays.sparselu`](@ref)`(A)` does, and takes its
+keywords and `check` and `allowsingular`. With `check = false` or `allowsingular = true`, a
+singular matrix gives a factorization with a zero on the diagonal of `U` rather than an
+error; a structurally singular one is then factored as one block, ordered to reduce fill as a
+block is, and fails even where rounding leaves its pivots nonzero. A rectangular matrix
+throws a `DimensionMismatch`; `qr` factorizes one.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
@@ -1231,19 +1170,21 @@ nonzero.
 ```jldoctest
 julia> A = sparse([2//1 0 1; 4 1 0; 0 0 5]);
 
-julia> F = lu(A; alg = SparseArrays.GilbertPeierls());
+julia> F = lu(A; alg = SparseArrays.GenericSparseLU());
 
 julia> F.L * F.U == A[F.p, F.q]
 true
 ```
 """
-struct GilbertPeierls <: SparseSolver end
-sparse_matrixtype(::typeof(lu), ::GilbertPeierls, ::Type{MT}) where {MT<:SparseMatrixCSC} =
+struct GenericSparseLU <: SparseSolver end
+sparse_matrixtype(::typeof(lu), ::GenericSparseLU, ::Type{MT}) where {MT<:SparseMatrixCSC} =
     isconcretetype(eltype(MT)) ? MT : nothing
-function sparse_factorize(f::typeof(lu), alg::GilbertPeierls, A::SparseMatrixCSC; check::Bool = true,
+function sparse_factorize(f::typeof(lu), alg::GenericSparseLU, A::SparseMatrixCSC; check::Bool = true,
                           allowsingular::Bool = false, tol::Union{Real,Nothing} = nothing,
                           ordering::Union{Symbol,Function,SparseOrdering} = :auto, prune::Bool = true, kws...)
     isempty(kws) || _throwsolverkeywords(f, alg, kws, (:check, :allowsingular, :tol, :ordering, :prune))
+    m, n = size(A)
+    m == n || throw(DimensionMismatch(lazy"`GenericSparseLU` factorizes a square matrix, not a $m×$n one; `qr` factorizes a rectangular one"))
     check && !allowsingular && return sparselu(A; tol, ordering, prune)
     # `allowsingular` makes a singular matrix a success, so `check` throws for none
     return _checkedsparselu(A, tol, ordering, prune, false)
