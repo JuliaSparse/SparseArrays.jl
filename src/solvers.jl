@@ -50,14 +50,15 @@ The type of matrix in which the solver `alg` computes the factorization `f`, one
 default, if it does not factorize one. The matrix is converted to that type, which is how a
 solver that works in double precision takes a matrix of integers.
 
-`MT` is a `SparseMatrixCSC{Tv,Ti}` for `lu` and `qr`. For `cholesky`, `ldlt` and
-`bunchkaufman` it is a `Hermitian{Tv,SparseMatrixCSC{Tv,Ti}}`, also for a real symmetric
-matrix, or for a complex symmetric one a `Symmetric{Tv,SparseMatrixCSC{Tv,Ti}}`. The result
-is the same wrapper, with the element and index types that the solver takes.
+`MT` is a `SparseMatrixCSC{Tv,Ti}` for `lu` and `qr`, or a wrapper, below. For `cholesky`,
+`ldlt` and `bunchkaufman` it is a `Hermitian{Tv,SparseMatrixCSC{Tv,Ti}}`, also for a real
+symmetric matrix, or for a complex symmetric one a `Symmetric{Tv,SparseMatrixCSC{Tv,Ti}}`.
+The result is the same wrapper, with the element and index types that the solver takes.
 
 `lu` and `qr` of a `Symmetric` or `Hermitian` matrix ask first for that wrapper, as for
 `ldlt`, so that a solver can make use of the symmetry, and with `nothing` for the
-`SparseMatrixCSC` of the full matrix.
+`SparseMatrixCSC` of the full matrix. A method that returns `MT` for any `MT` is then handed
+the wrapper.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
