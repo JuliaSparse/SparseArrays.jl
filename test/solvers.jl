@@ -23,6 +23,18 @@ include("testhelpers.jl")
     end
     F = @inferred qr(view(A, 1:2, :); alg=MockSolver())
     @test F.f === qr && F.A isa S && F.A == D[1:2, :]
+    # `lu` of a `Symmetric` or `Hermitian` matrix takes the wrapper where the solver does
+    F = @inferred lu(Symmetric(A); alg=MockSymmetricSolver())
+    @test F.A isa Hermitian{Float64,S} && F.A == D
+    @test lu(A; alg=MockSymmetricSolver()).A isa S
+    @test lu(Symmetric(A); alg=MockSolver()).A isa S
+    # `bunchkaufman` takes a solver too, and its positional `rook` as a keyword
+    F = @inferred bunchkaufman(Symmetric(A); alg=MockSolver())
+    @test F.f === bunchkaufman && F.A isa Hermitian{Float64,S} && F.kws === (;)
+    @test bunchkaufman(Symmetric(A), true; alg=MockSolver()).kws === (; rook=true)
+    # without a solver, LinearAlgebra's method computes it
+    B = Symmetric(sparse(BigFloat.(D)))
+    @test bunchkaufman(B) isa BunchKaufman{BigFloat} && bunchkaufman(B) \ [1, 2, 3] ≈ D \ [1, 2, 3]
     # `lq` is the adjoint of the `qr` factorization of the adjoint
     W = sparse(D[1:2, :])
     for M in (W, copy(W')', transpose(copy(transpose(W))))

@@ -10,7 +10,7 @@ export COMPREHENSIVE, STD_ELTYPES, itypes, core_itypes, eachvalue, pairwise,
     same_pattern, exact_equal, WrappedSparseVector, OpCount, mulcount, eqcount,
     opcount_sparse, CountedReads, hasunionlocal, quaternion_type, SimpleSMatrix,
     NonCSCSparse, LegacyCSC, ConcatArray, KeysVector, AllBut, MockTropical, Variable, Expression, Meters,
-    DualNumber, MockSolver, MockFactorization, MockLU, MockQR, MockSymmetricOrdering, MockColumnOrdering,
+    DualNumber, MockSolver, MockSymmetricSolver, MockFactorization, MockLU, MockQR, MockSymmetricOrdering, MockColumnOrdering,
     OneSided, Tagged, CustomType, UndefElt, Positive,
     check_trisolve, check_scalar_broadcast, allocated_bytes,
     show_plain, show_contents,
@@ -311,7 +311,7 @@ struct MockFactorization{T,F,M<:AbstractMatrix{T},K} <: LinearAlgebra.Factorizat
 end
 SparseArrays.sparse_matrixtype(::Union{typeof(LinearAlgebra.lu),typeof(LinearAlgebra.qr)}, ::MockSolver,
     ::Type{<:SparseMatrixCSC{<:Real,Ti}}) where {Ti} = SparseMatrixCSC{Float64,Ti}
-SparseArrays.sparse_matrixtype(::Union{typeof(LinearAlgebra.cholesky),typeof(LinearAlgebra.ldlt)}, ::MockSolver,
+SparseArrays.sparse_matrixtype(::Union{typeof(LinearAlgebra.cholesky),typeof(LinearAlgebra.ldlt),typeof(LinearAlgebra.bunchkaufman)}, ::MockSolver,
     ::Type{<:LinearAlgebra.Hermitian{<:Real,<:SparseMatrixCSC{<:Any,Ti}}}) where {Ti} =
     LinearAlgebra.Hermitian{Float64,SparseMatrixCSC{Float64,Ti}}
 SparseArrays.sparse_factorize(f, ::MockSolver, A; kws...) =
@@ -319,6 +319,17 @@ SparseArrays.sparse_factorize(f, ::MockSolver, A; kws...) =
 # A default solver, of the eltype that the tests own, that does not take the matrices it is
 # the default for, as SPQR's default for `qr` does not take `BigFloat`
 SparseArrays.sparse_solver_default(::typeof(LinearAlgebra.qr), ::Type{<:SparseMatrixCSC{Meters}}) = MockSolver()
+
+# A solver whose `lu` takes a `Symmetric` or `Hermitian` real matrix as it is, and any other
+# real matrix as the full one
+struct MockSymmetricSolver <: SparseArrays.SparseSolver end
+SparseArrays.sparse_matrixtype(::typeof(LinearAlgebra.lu), ::MockSymmetricSolver,
+    ::Type{<:LinearAlgebra.Hermitian{<:Real,<:SparseMatrixCSC{<:Any,Ti}}}) where {Ti} =
+    LinearAlgebra.Hermitian{Float64,SparseMatrixCSC{Float64,Ti}}
+SparseArrays.sparse_matrixtype(::typeof(LinearAlgebra.lu), ::MockSymmetricSolver,
+    ::Type{<:SparseMatrixCSC{<:Real,Ti}}) where {Ti} = SparseMatrixCSC{Float64,Ti}
+SparseArrays.sparse_factorize(f, ::MockSymmetricSolver, A; kws...) =
+    MockFactorization{Float64,typeof(f),typeof(A),typeof(values(kws))}(f, A, values(kws))
 
 # A factorization that solves through `SparseArrays.sparse_ldiv!` with a dense `lu`, and
 # checks that it is handed the arrays that the interface promises.
