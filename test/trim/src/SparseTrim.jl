@@ -310,6 +310,48 @@ function sparse_rhs()
     return bad
 end
 
+# A solver of another package, passed as `alg`: it factorizes a diagonal matrix, without
+# BLAS, and its factorization solves through `SparseArrays.solver_solve!`, from which
+# SparseArrays gives it `\`, `/` and `ldiv!` with every kind of right-hand side
+struct DiagonalSolver <: SparseArrays.SparseSolver end
+struct DiagonalFactorization{T,Ti} <: SparseArrays.SparseFactorization{T,Ti}
+    d::Vector{T}
+end
+SparseArrays.solver_matrixtype(::typeof(lu), ::DiagonalSolver, ::Type{<:SparseMatrixCSC{<:Real,Ti}}) where {Ti} =
+    SparseMatrixCSC{Float64,Ti}
+SparseArrays.solver_factorize(::typeof(lu), ::DiagonalSolver, A::SparseMatrixCSC{T,Ti}; kws...) where {T,Ti} =
+    DiagonalFactorization{T,Ti}(Vector(diag(A)))
+Base.size(F::DiagonalFactorization) = (length(F.d), length(F.d))
+LinearAlgebra.aliasparts(F::DiagonalFactorization) = (F.d,)
+function SparseArrays.solver_solve!(X::StridedVecOrMat{T}, F::DiagonalFactorization{T}, B::StridedVecOrMat{T}, op) where {T}
+    for j in axes(B, 2), i in axes(B, 1)
+        X[i, j] = B[i, j] / F.d[i]
+    end
+    return X
+end
+
+# the routes of a solve that SparseArrays builds on a solver's factorization, and `\` and
+# `factorize` of a `Hermitian` matrix whose eltype no solver takes
+function solver_interface()
+    A = sparse([1, 2, 3], [1, 2, 3], [2.0, 4.0, 5.0], 3, 3)
+    F = lu(A; alg = DiagonalSolver())
+    x = [2.0, 4.0, 10.0]
+    bad = 0
+    bad += check(F isa DiagonalFactorization{Float64,Int} && near(F \ x, [1.0, 1.0, 2.0]))
+    bad += check(near(F' \ x, [1.0, 1.0, 2.0]) && near(transpose(F) \ [2, 4, 10], [1.0, 1.0, 2.0]))
+    bad += check(near(F \ [x x], [1.0 1.0; 1.0 1.0; 2.0 2.0]) && near(x' / F, [1.0 1.0 2.0]))
+    y = F \ sparsevec([3], [10.0], 3)
+    bad += check(y isa SparseVector{Float64,Int} && near(y, [0.0, 0.0, 2.0]))
+    Y = F \ sparse([3], [1], [10.0], 3, 1)
+    bad += check(Y isa SparseMatrixCSC{Float64,Int} && near(Y, reshape([0.0, 0.0, 2.0], 3, 1)))
+    z = copy(x)
+    bad += check(ldiv!(F, z) === z && near(z, [1.0, 1.0, 2.0]))
+    H = Hermitian(sparse(BigFloat[4 1 0; 1 3 1; 0 1 5]))
+    b = BigFloat[5, 5, 6]
+    bad += check(near(H \ b, [1, 1, 1]) && near(factorize(H) \ b, [1, 1, 1]))
+    return bad
+end
+
 function inplace()
     A = sparse([1, 2, 3, 3], [1, 2, 1, 3], [2.0, 3.0, 4.0, 5.0], 3, 3)
     x = [1.0, 1.0, 1.0]
@@ -415,7 +457,7 @@ end
 function @main(args::Vector{String})::Cint
     bad = dense_cat() + sparse_cat() + construction() + indexing() + algebra() +
         structure() + transposing() + vectors() + eltypes() + wrappers() + triangular() + inplace() +
-        kernels() + search() + reshaping() + broadcasting() + equality() + sparse_rhs()
+        kernels() + search() + reshaping() + broadcasting() + equality() + sparse_rhs() + solver_interface()
     println(Core.stdout, bad == 0 ? "ok" : "$bad checks failed")
     return bad == 0 ? 0 : 1
 end

@@ -168,6 +168,41 @@ end
     @test det(Symmetric(sparse(Dc))) ≈ det(Dc)
 end
 
+@static if COMPREHENSIVE
+# The result types of the routes through the solvers are inferred, for every form of matrix
+# and right-hand side: every pair of a wrapper and a right-hand side, with the eltypes that
+# no solver takes and both index types in turn
+@testset "inferred over wrappers, right-hand sides and factorizations" begin
+    D = [4.0 1 0; 1 3 1; 0 1 5]
+    eltis = ((BigFloat, Int), (DualNumber, Int32), (BigFloat, Int32), (DualNumber, Int))
+    wrappers = (identity, M -> view(M, :, 1:3), adjoint, Hermitian, Symmetric, fixed)
+    rhs = ((T, Ti) -> T.([1.0, 2, 3]), (T, Ti) -> T.([1.0 2; 3 4; 5 6]),
+           (T, Ti) -> SparseVector{T,Ti}(sparsevec(T.([1.0, 0, 3]))),
+           (T, Ti) -> SparseMatrixCSC{T,Ti}(sparse(T.([1.0 0; 0 4; 5 0]))))
+    for (i, w) in enumerate(wrappers), (j, b) in enumerate(rhs)
+        T, Ti = eltis[mod1(i + j, 4)]
+        A = w(SparseMatrixCSC{T,Ti}(sparse(T.(D))))
+        B = b(T, Ti)
+        @test @inferred(A \ B) ≈ Matrix(A) \ Array(B)
+        j == 1 && @test @inferred(lu(A)) isa LU{T}
+        j == 1 && A isa Union{Hermitian,Symmetric} && @test @inferred(det(A)) ≈ det(D)
+    end
+    # the factorizations, their adjoints and transposes, with each right-hand side
+    for (i, F) in enumerate((A -> lu(A), sparselu, A -> MockLU(convert(SparseMatrixCSC{Float64}, A)))),
+            (k, op) in enumerate((identity, adjoint, transpose)), (j, b) in enumerate(rhs)
+        T, Ti = i == 3 ? (Float64, eltis[mod1(k + j, 4)][2]) : eltis[mod1(i + k + j, 4)]
+        G = op(F(SparseMatrixCSC{T,Ti}(sparse(T.(D)))))
+        B = b(T, Ti)
+        @test @inferred(G \ B) ≈ op(D) \ Array(B)
+    end
+    # a solver passed as `alg`
+    for (i, w) in enumerate(wrappers), f in (lu, qr)
+        A = w(SparseMatrixCSC{Float64,eltis[mod1(i, 4)][2]}(sparse(D)))
+        @test @inferred(f(A; alg=MockSolver())) isa MockFactorization
+    end
+end
+end
+
 @testset "GilbertPeierls" begin
     A = sparse([2//1 0 1; 4 1 0; 0 0 5])
     F = @inferred lu(A; alg=GilbertPeierls(), tol=1)
