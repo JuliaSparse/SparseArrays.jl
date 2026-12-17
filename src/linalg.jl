@@ -903,12 +903,16 @@ function _opnormestinv(A::AbstractSparseMatrixCSC{T}, F, t::Integer) where T
         return false
     end
 
+    # the random ±1 columns come from a fixed seed, so that an estimate does not change from
+    # one call to the next, nor depend on, or advance, the global random state
+    rng = Xoshiro(0x2a)
+
     # Generate the block matrix
     X = Matrix{Ti}(undef, n, t)
     @inbounds X[1:n,1] .= 1
     @inbounds for j = 2:t
         while true
-            rand!(view(X,1:n,j), (-1, 1))
+            rand!(rng, view(X,1:n,j), (-1, 1))
             yaux = X[1:n,j]' * X[1:n,1:j-1]
             if !_any_abs_eq(yaux,n)
                 break
@@ -969,7 +973,7 @@ function _opnormestinv(A::AbstractSparseMatrixCSC{T}, F, t::Integer) where T
                         end
                     end
                     if repeated
-                        rand!(view(S,1:n,j), (-1, 1))
+                        rand!(rng, view(S,1:n,j), (-1, 1))
                     else
                         break
                     end
