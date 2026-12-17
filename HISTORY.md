@@ -56,7 +56,9 @@ Changes on `main` that no release branch has yet.
   `\` and `factorize` use it for a square matrix that UMFPACK and CHOLMOD do not take, such
   as one of `BigFloat` or of dual numbers, which overflowed the stack or threw, and on
   builds without them for every square matrix; `lu` of such a matrix returns a
-  `LinearAlgebra.LU` from the same code ([#999]).
+  `LinearAlgebra.LU` from the same code. `qr`, `lq`, `factorize` and `\` of a rectangular
+  matrix that SPQR does not take, such as one of `BigFloat` or with `Int16` indices, use
+  LinearAlgebra's generic QR factorization, which threw ([#999], [#1299]).
 * **New:** Sparse `lu` takes `allowsingular`, as dense `lu` does, for every element type:
   with `allowsingular = true` a singular matrix is not an error, and
   `issuccess(F; allowsingular = true)` is `true` for it. A keyword that the solver of `lu`,
@@ -1043,6 +1045,7 @@ Released with Julia v1.0.0 on 2018-08-08. SuiteSparse 4.4.5.
 [#1294]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1294
 [#1296]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1296
 [#1297]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1297
+[#1299]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1299
 [JuliaLang/julia#24980]: https://github.com/JuliaLang/julia/pull/24980
 [JuliaLang/julia#28242]: https://github.com/JuliaLang/julia/pull/28242
 [JuliaLang/julia#28469]: https://github.com/JuliaLang/julia/pull/28469
