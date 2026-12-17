@@ -372,6 +372,8 @@ end
     @test ldiv!(zeros(size(A, 1)), F32, b64) == F32 \ b64
     # which `SparseLU` solves in that precision without converting its factors
     @test SparseArrays._ldivfactor(F32', Float64) === F32'
+    # nor rounds a right-hand side of a wider eltype to its own, which would overflow
+    @test all(isfinite, F32' \ (big"1e50" .* b64))
     # a right-hand side with no columns, through the blocked solve of the adjoint
     @test size(F32' \ spzeros(Float32, Int32, size(A, 1), 0)) == (size(A, 1), 0)
     @test mismatch(A \ SparseMatrixCSC{ComplexF64,Int32}(B), D \ Matrix(B); Tv=ComplexF64, Ti=Int, approx=true) === nothing
