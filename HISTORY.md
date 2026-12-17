@@ -82,6 +82,11 @@ Changes on `main` that no release branch has yet.
   ([#1278], [#1279], [#1290], [#1303], [#1304], [#1307]).
 * **New:** `rank` of a sparse matrix takes `atol` and `rtol`, as dense `rank` does, with a
   tolerance measured on the norms of columns rather than on singular values ([#1309]).
+* **Changed:** `rank` and `cond` of a view, an adjoint or transpose, or a `Symmetric` or
+  `Hermitian` sparse matrix work as for the sparse matrix, where `rank` and `cond(A', 1)`
+  threw. `cond(A, 1)` and `cond(A, Inf)` of a view or a `Symmetric` or `Hermitian` sparse
+  matrix are the estimate of sparse `cond`, which can fall below the exact value, instead
+  of the exact value from a dense inverse ([#1310]).
 
 ### Upgrading from v1.14
 
@@ -111,6 +116,9 @@ A \ Array(B)  # Matrix{Float64}, as in v1.14
   `logabsdet(A)` or `det(Float64.(A))` there ([#1271]).
 * `rank` of a sparse matrix and of its `qr` factorization returns an `Int`, as dense `rank`
   does. It returned the index type of the matrix, such as `Int32` ([#1307]).
+* `cond(A, 1)` and `cond(A, Inf)` of a view or a `Symmetric` or `Hermitian` sparse matrix are
+  the estimate of sparse `cond`, which can fall below the exact value. Use
+  `cond(Matrix(A), p)` for the exact value ([#1310]).
 
 ## Julia v1.14
 
@@ -1064,6 +1072,7 @@ Released with Julia v1.0.0 on 2018-08-08. SuiteSparse 4.4.5.
 [#1304]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1304
 [#1307]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1307
 [#1309]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1309
+[#1310]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1310
 [JuliaLang/julia#24980]: https://github.com/JuliaLang/julia/pull/24980
 [JuliaLang/julia#28242]: https://github.com/JuliaLang/julia/pull/28242
 [JuliaLang/julia#28469]: https://github.com/JuliaLang/julia/pull/28469
