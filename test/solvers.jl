@@ -98,7 +98,9 @@ end
     X = ones(2)
     @test_throws DimensionMismatch ldiv!(X, F, [1.0, 2.0])
     @test X == ones(2)
-    @test_throws DimensionMismatch ldiv!(ones(3), F, ones(3, 1))
+    @test_throws DimensionMismatch ldiv!(ones(3), F, ones(3, 2))
+    # a vector holds the solution of a matrix of one column
+    @test ldiv!(zeros(3), F, reshape([1.0, 0, 2], 3, 1)) ≈ D \ [1, 0, 2]
     factors = copy(F.lu.factors)
     @test_throws ArgumentError ldiv!(F, transpose(view(F.lu.factors, 1:1, :)))
     @test F.lu.factors == factors

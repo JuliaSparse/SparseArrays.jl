@@ -599,13 +599,15 @@ function _solverldiv!(X::AbstractVecOrMat, F::SparseFactorizationOrWrapped, B::A
     m, n = size(F)
     size(B, 1) == m ||
         throw(DimensionMismatch(lazy"$(nameof(typeof(G))) is $m×$n, but the right-hand side has $(size(B, 1)) rows"))
+    # as for a dense factorization, a vector and a matrix of one column hold the same solution
     sizeX = B isa AbstractVector ? (n,) : (n, size(B, 2))
-    size(X) == sizeX ||
+    size(X, 1) == n && size(X, 2) == size(B, 2) ||
         throw(DimensionMismatch(lazy"the output has size $(size(X)), but the solution has size $sizeX"))
     # the solve writes X while it reads F and the keywords, such as a workspace, through every path
     LinearAlgebra.checkaliasing(X, G)
     foreach(v -> LinearAlgebra.checkaliasing(X, v), values(kws))
-    if _solvable(T, X) && _solvable(T, B)
+    # a solver is handed a vector or a matrix for both; another output is written from a copy
+    if _solvable(T, X) && _solvable(T, B) && ndims(X) == ndims(B)
         # copy rather than unalias: unaliasing a view copies its whole parent
         X !== B && Base.mightalias(X, B) && (B = copy(B))
         sparse_ldiv!(X, G, B, op; kws...)
