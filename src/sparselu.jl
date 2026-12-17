@@ -1212,8 +1212,8 @@ The solver behind [`SparseArrays.sparselu`](@ref), for the keyword `alg` of `lu`
 `sparselu(A)` does, and takes its keywords and `check` and `allowsingular`. It factorizes a
 square matrix of any concrete element type with division. With `check = false` or
 `allowsingular = true`, a singular matrix gives a factorization with a zero on the diagonal
-of `U` rather than an error; a structurally singular one is then factored in its natural
-column order.
+of `U` rather than an error; a structurally singular one is then factored as one block,
+ordered to reduce fill as a block is.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
