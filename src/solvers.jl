@@ -17,6 +17,7 @@
 # - The entry methods
 # - `lq`, through `qr`
 # - Solving with a factorization
+# - Determinants
 # - Refactorizing
 
 
@@ -510,8 +511,12 @@ element type `T` and index type `Ti`, that a solver returns. A subtype defines `
 factorization, its adjoint and its transpose, with a dense or a sparse right-hand side of any
 element type, and for a square matrix `ldiv!(F, B)` and `rdiv!(B, F)`, which solve in place.
 One that solves with a sparse right-hand side without making it dense defines
-[`SparseArrays.sparse_ldiv`](@ref), and one that can be refactorized
-[`SparseArrays.sparse_refactorize!`](@ref).
+[`SparseArrays.sparse_ldiv`](@ref), one that can be refactorized
+[`SparseArrays.sparse_refactorize!`](@ref), and one of a square matrix that computes its
+determinant [`SparseArrays.sparse_logabsdet`](@ref), which gives `det`, `logdet` and
+`logabsdet` of the factorization, its adjoint and its transpose. A subtype defines
+`LinearAlgebra.issuccess` for a factorization that can fail; SparseArrays defines it for the
+adjoint and the transpose.
 
 `F \\ B`, `B / F` and `ldiv!(X, F, B)`, for a dense `B` whose solution or `X` has a wider
 floating-point eltype `S` than `F`, such as a `B` of `Float64` and a factorization in
@@ -785,6 +790,64 @@ end
     _solverrdiv(B, F)
 /(B::Transpose{Complex{T},Vector{Complex{T}}}, F::TransposeFactorization{T,<:SparseFactorization}) where {T<:BlasReal} =
     _solverrdiv(B, F)
+
+
+# ---- Determinants ----
+
+"""
+    SparseArrays.sparse_logabsdet(F::SparseArrays.SparseFactorization{T}) -> (d, s)
+
+The logarithm of the absolute value of the determinant of the square matrix `A` that `F`
+factorizes, and its sign, as `logabsdet(A)` gives them: `d` is real, and `s` has the
+eltype `T`, or its real type for a solver whose determinants are real. `logabsdet`, `det`
+and `logdet` of `F`, `F'` and `transpose(F)` call it, and with it
+[`SparseArrays.sparse_det`](@ref). A solver defines it to give its factorization
+determinants; without a method, these throw an `ArgumentError`.
+
+For a factorization that failed, where `issuccess(F)` is `false`, a solver returns what
+LinearAlgebra's factorization of the same kind returns, such as `(-Inf, 0)` for a singular
+LU factorization, or throws as it throws.
+
+Several tasks can call it with one `F` at the same time, so it only reads `F`.
+
+!!! warning "Experimental"
+    The interface for solvers is new in Julia 1.15 and may still change.
+"""
+sparse_logabsdet(F::SparseFactorization) =
+    throw(ArgumentError(lazy"a $(typeof(F)) does not compute its determinant"))
+
+"""
+    SparseArrays.sparse_det(F::SparseArrays.SparseFactorization) -> d
+
+The determinant of the square matrix `A` that `F` factorizes, which `det` of `F`, `F'` and
+`transpose(F)` returns. The method for any factorization is `exp(d) * s` from
+[`SparseArrays.sparse_logabsdet`](@ref), as LinearAlgebra computes `det` of any
+factorization; it is `Inf` or zero where the determinant is beyond the range of its type,
+and it rounds. A solver defines it where it computes the determinant another way, such as
+the product of the pivots, which is exact for a rational eltype.
+
+!!! warning "Experimental"
+    The interface for solvers is new in Julia 1.15 and may still change.
+"""
+sparse_det(F::SparseFactorization) = ((d, s) = sparse_logabsdet(F); exp(d) * s)
+
+# the determinant of the adjoint is the conjugate, and that of the transpose the same;
+# LinearAlgebra's `logdet` of any factorization takes `logabsdet`
+function LinearAlgebra.logabsdet(F::SparseFactorizationOrWrapped)
+    G, op = _solveop(F)
+    checksquare(G)
+    d, s = sparse_logabsdet(G)
+    return d, op === adjoint ? conj(s) : s
+end
+function LinearAlgebra.det(F::SparseFactorizationOrWrapped)
+    G, op = _solveop(F)
+    checksquare(G)
+    d = sparse_det(G)
+    return op === adjoint ? conj(d) : d
+end
+LinearAlgebra.issuccess(F::Union{AdjointFactorization{<:Any,<:SparseFactorization},
+                                 TransposeFactorization{<:Any,<:SparseFactorization}}; kws...) =
+    issuccess(parent(F); kws...)
 
 
 # ---- Refactorizing ----
