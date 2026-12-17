@@ -20,6 +20,7 @@
 # - LU factorization with partial pivoting in the natural column order
 # - Fill-reducing ordering of the diagonal blocks
 # - Solves with the factorization
+# - Determinant
 
 # Sort the row indices of every column of `A` in place. Insertion sort costs the square of
 # the length of each column that is out of order; transposing twice costs O(nnz + m + n)
@@ -236,7 +237,7 @@ is block diagonal.
 
 `F \\ B`, `F' \\ B` and `transpose(F) \\ B` solve with `A`, its adjoint and its transpose,
 and return a sparse solution when `B` is sparse. `ldiv!(F, B)` solves in place for a
-dense `B`.
+dense `B`. `det(F)`, `logdet(F)` and `logabsdet(F)` are those of `A`.
 """
 struct SparseLU{Tv,Ti<:Integer} <: Factorization{Tv}
     # unit lower triangular and block diagonal, with the diagonal stored
@@ -1600,4 +1601,50 @@ function \(F::SparseLU{<:Any,Ti}, B::SparseSolveRHS) where {Ti}
     Bm = _rhs_matrix(B)
     return _rhs_shape(_lusolve(F, Bm, _solve_eltype(eltype(F), eltype(Bm)),
                                promote_type(Ti, _rhs_indtype(Bm))), B)
+end
+
+
+## Determinant
+
+# A[p, q] = L * U, with L unit lower triangular, so det(A) is the product of the diagonal of
+# U, the last entry of each of its columns, times the signs of `p` and `q`. These follow
+# LinearAlgebra's for `LU`; a `SparseLU` is never singular.
+function LinearAlgebra.det(F::SparseLU{Tv}) where {Tv}
+    upper = getfield(F, :upper)
+    Ux = nonzeros(upper)
+    d = one(Tv)
+    @inbounds for j in axes(upper, 2)
+        d *= Ux[last(nzrange(upper, j))]
+    end
+    return _isoddperm(F) ? -d : d
+end
+function LinearAlgebra.logabsdet(F::SparseLU{Tv}) where {Tv}
+    upper = getfield(F, :upper)
+    Ux = nonzeros(upper)
+    s = one(Tv)
+    d = zero(real(Tv))
+    @inbounds for j in axes(upper, 2)
+        u = Ux[last(nzrange(upper, j))]
+        s *= sign(u)
+        d += log(abs(u))
+    end
+    return d, (_isoddperm(F) ? -one(real(Tv)) : one(real(Tv))) * s
+end
+_isoddperm(F::SparseLU) = _isoddperm(getfield(F, :p)) ⊻ _isoddperm(getfield(F, :q))
+# whether the permutation `p` is odd: a cycle of even length is an odd permutation
+function _isoddperm(p::Vector{<:Integer})
+    seen = falses(length(p))
+    odd = false
+    @inbounds for i in eachindex(p)
+        seen[i] && continue
+        len = 0
+        j = i
+        while !seen[j]
+            seen[j] = true
+            j = Int(p[j])
+            len += 1
+        end
+        odd ⊻= iseven(len)
+    end
+    return odd
 end

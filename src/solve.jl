@@ -24,7 +24,7 @@
 # `_symherm_factorize` the factorizations `factorize` returns for them; `_lu_fallback` is `lu`
 # for a matrix that no solver takes; `_symherm_det`, `_symherm_logdet`
 # and `_symherm_logabsdet` are `det`, `logdet` and `logabsdet` of a `Symmetric` or `Hermitian`
-# matrix that the default solvers take, and `_symherm_bysolver` chooses them;
+# matrix, and `_symherm_bysolver` chooses them;
 # `_rdiv_factorization!` is `rdiv!` with a factorization of a solver, or its adjoint or transpose.
 #
 # Sections, in order:
@@ -693,13 +693,15 @@ end
 # ---- `det`, `logdet` and `logabsdet` of a Hermitian matrix ----
 
 # LinearAlgebra takes these of a `Symmetric` or `Hermitian` matrix from its Bunch-Kaufman
-# factorization, which reads every element of a sparse matrix. Where the floating-point type of
-# `A` has a default solver for `lu`, with the index type of `A` or with `Int`, they take the
-# factorization that `\` takes instead: the Cholesky factorization when `A` is positive
-# definite and `cholesky` has a default solver, and otherwise the LU factorization of the full
-# matrix. A complex symmetric matrix, which is
-# not Hermitian, takes the LU factorization. Any other matrix keeps LinearAlgebra's
-# factorization.
+# factorization, which reads every element of a sparse matrix, or from `lu` of the wrapper,
+# which neither the solvers nor the block triangular form of `sparselu` takes. A matrix of a
+# concrete eltype takes the factorization that `\` takes instead, in its floating-point type.
+# Where that type has a default solver for `lu`, with the index type of `A` or with `Int`,
+# that is the Cholesky factorization when `A` is positive definite, and otherwise the LU
+# factorization of the full matrix; a complex symmetric matrix, which is not Hermitian, takes
+# the LU factorization. Without one, it is the LU factorization of the full matrix by
+# `sparselu`, whose `det` is the product of its pivots, as that of LinearAlgebra's `LU`. A
+# matrix of an abstract eltype keeps LinearAlgebra's factorization.
 for (f, g) in ((:det, :_symherm_det), (:logdet, :_symherm_logdet), (:logabsdet, :_symherm_logabsdet))
     @eval begin
         LinearAlgebra.$f(A::RealHermSymComplexHerm{<:Real,<:SparseMatrixCSCOrSubArray}) = _symherm_bysolver($g, $f, A)
@@ -710,7 +712,10 @@ function _symherm_bysolver(g::G, f::F, A) where {G,F}
     _lu_solves(eltype(A), _solverindtype(A)) && return g(_symherm_csc(A, float(eltype(A))))
     # an index type that the default solver does not take is widened to `Int`
     _lu_solves(eltype(A), Int) && return g(_symherm_csc(A, float(eltype(A)), Int))
-    # LinearAlgebra's methods, which take the real part for a Hermitian matrix
+    # Without one, LinearAlgebra's methods of the LU factorization that `\` takes, or for an
+    # abstract eltype of LinearAlgebra's factorization, with the real part for a Hermitian matrix
+    eltype(A) <: Number && isconcretetype(eltype(A)) &&
+        return _symherm_real(A, f(_symherm_lu(_symherm_csc(A, float(eltype(A))))))
     return _symherm_real(A, f(LinearAlgebra._factorize(A; check = false)))
 end
 # Whether `lu` has a default solver for a matrix of `float(T)` with indices of type `Ti`. The
@@ -727,7 +732,19 @@ function _symherm_detfactor(A::RealHermSymComplexHerm{<:Any,<:SparseMatrixCSC})
     return _symherm_lu(A)
 end
 _symherm_detfactor(A::Symmetric{<:Complex,<:SparseMatrixCSC}) = _symherm_lu(A)
-_symherm_lu(A) = lu(_symherm_full(A); check = false)
+# the LU factorization of the full matrix of `A`, by `lu`, or by `sparselu` where `lu` has no
+# default solver. `sparselu` cannot factorize a singular matrix, whose determinant `lu` gives
+# instead, from its LU factorization with partial pivoting in the natural column order.
+function _symherm_lu(A)
+    F = _symherm_full(A)
+    _julia_lu(F) || return lu(F; check = false)
+    try
+        return _sparselu(F)
+    catch e
+        e isa LinearAlgebra.SingularException || rethrow()
+        return lu(F; check = false)
+    end
+end
 
 # The results have the types and the semantics of LinearAlgebra's, which takes `logabsdet`,
 # `logdet` and `det` of its factorization in the floating-point type of `A`, and the real part
