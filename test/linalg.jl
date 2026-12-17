@@ -404,6 +404,8 @@ end
     @static if COMPREHENSIVE
     # substitution keeps the result eltype of the right-hand side
     D = sparse([2.0 0; 0 3])
+    # a diagonal `Hermitian` matrix is not factorized by a solver either (#1295)
+    @test factorize(Hermitian(D)) isa Diagonal{Float64}
     for S in (D, sparse([2.0 0; 1 3]))
         @test (S \ Any[1.0, 2.0])::Vector{Any} ≈ Matrix(S) \ [1.0, 2.0]
     end
