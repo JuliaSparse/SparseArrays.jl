@@ -104,6 +104,10 @@ end
         @test ldiv!(view(X, 1:2:5, :), G, B) ≈ M \ B
         @test B' / G ≈ B' / M
         @test rdiv!(copy(B'), G) ≈ B' / M
+        # a factorization without a workspace has `nothing`, which `sparse_ldiv!` is not passed
+        ws = SparseArrays.sparse_workspace(G)
+        @test ws === nothing && ldiv!(zeros(3), G, b; workspace = ws) ≈ M \ b
+        @test rdiv!(copy(B'), G; workspace = ws) ≈ B' / M
         x = G \ sparse(b)
         @test x isa SparseVector{Float64,Int} && x ≈ M \ b
         @test sparse(B') / G isa SparseMatrixCSC && sparse(B') / G ≈ B' / M
@@ -117,6 +121,12 @@ end
     end
     @test logdet(F') ≈ logdet(D) && issuccess(F') && issuccess(transpose(F))
     @test_throws "does not compute its determinant" det(MockQR(sparse(D)))
+    # the rank from `sparse_rank`, and the solver's estimate from `sparse_rcond`
+    G = MockQR(SparseMatrixCSC{Float64,Int32}([1.0 2; 2 4; 0 1e-20]))
+    @test @inferred(rank(G)) === rank(G') === rank(transpose(G)) === 1
+    @test_throws "does not reveal the rank" rank(F')
+    @test @inferred(SparseArrays.rcond(F)) === SparseArrays.rcond(transpose(F)) ≈ 2.5 / 4.6
+    @test_throws "no estimate of the reciprocal condition number" SparseArrays.rcond(G')
     # low-rank updates, from `sparse_lowrankupdate!` and `sparse_lowrankdowndate!`
     c = [1.0, 0, 2]
     @test @inferred(lowrankupdate(F, sparse([c c]))) \ c ≈ (D + 2c * c') \ c

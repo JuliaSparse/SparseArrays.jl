@@ -739,8 +739,17 @@ matrix with the same pattern, it defines [`SparseArrays.sparse_refactorize!`](@r
 determinants, it defines [`SparseArrays.sparse_logabsdet`](@ref), and
 [`SparseArrays.sparse_det`](@ref) where it computes the determinant otherwise than from its
 logarithm: SparseArrays gives `det`, `logdet` and `logabsdet` of the factorization, its
-adjoint and its transpose, and `issuccess` of the adjoint and transpose.
-To update the factorization of a Hermitian matrix by a low-rank modification, it defines
+adjoint and its transpose, and `issuccess` of the adjoint and transpose. A factorization
+that reveals the rank, such as that of `qr`, defines [`SparseArrays.sparse_rank`](@ref),
+which gives `rank` of the factorization, its adjoint and its transpose, and `rank` of a
+sparse matrix. One with the solver's own estimate of the reciprocal condition number defines
+[`SparseArrays.sparse_rcond`](@ref), which gives [`SparseArrays.rcond`](@ref). A `cholesky`
+factorization defines `LinearAlgebra.isposdef`, as `Cholesky` and `CHOLMOD.Factor` do,
+which `isposdef` of a sparse matrix calls. A factorization that solves with scratch space
+defines [`SparseArrays.sparse_workspace`](@ref), and its `sparse_ldiv!` takes that space as
+the keyword `workspace`: `ldiv!(x, F, b; workspace)` and `rdiv!(B, F; workspace)` with
+`workspace = SparseArrays.sparse_workspace(F)` then solve without allocating. To update the
+factorization of a Hermitian matrix by a low-rank modification, it defines
 [`SparseArrays.sparse_lowrankupdate!`](@ref), [`SparseArrays.sparse_lowrankdowndate!`](@ref)
 and `copy`: SparseArrays gives `lowrankupdate!`, `lowrankdowndate!`, `lowrankupdate` and
 `lowrankdowndate`, with any vector or matrix.
@@ -755,8 +764,10 @@ support. [`SparseArrays.sparse_factorize`](@ref) and
 
 SparseArrays takes no lock around a solve, so several tasks can solve with one factorization
 at once: a solve only reads the factorization, and keeps its scratch space in the call or in
-a workspace passed as a keyword. A refactorization writes it, and neither SparseArrays nor a
-user runs one while another task uses the factorization.
+a workspace passed as a keyword. A refactorization writes the factorization, and neither
+SparseArrays nor a user runs one while another task uses it. A solve writes its workspace,
+so each task makes its own with `sparse_workspace`: tasks that share one get wrong results,
+without an error.
 
 `\`, `factorize`, `det`, `logdet` and `logabsdet` of a sparse matrix choose the factorization
 from its structure, and compute it with the default solver: a Hermitian matrix of
@@ -954,6 +965,10 @@ SparseArrays.sparse_ldiv
 SparseArrays.sparse_refactorize!
 SparseArrays.sparse_logabsdet
 SparseArrays.sparse_det
+SparseArrays.sparse_rank
+SparseArrays.sparse_rcond
+SparseArrays.rcond
+SparseArrays.sparse_workspace
 SparseArrays.sparse_lowrankupdate!
 SparseArrays.sparse_lowrankdowndate!
 SparseArrays.GenericSparseLU

@@ -797,32 +797,55 @@ function _leading_ritz(α::Vector{Float64}, β::Vector{Float64}, k::Integer)
 end
 
 """
-    rank(S::AbstractSparseMatrixCSC; tol) -> Integer
+    rank(S::AbstractSparseMatrixCSC; atol = 0, rtol, tol) -> Int
 
 Return the numerical rank of the sparse matrix `S`, computed as `rank(qr(S; tol))`, with the
 default solver of `qr`. A column whose norm falls to `tol` or below during the factorization
-is treated as zero. By default `tol` is `20 * (m + n) * eps() * maximum(norm, eachcol(S))`
-for an `m×n` matrix `S`, the default of SPQR, which SuiteSparse.jl provides.
+is treated as zero. As for a dense matrix, `tol` is `max(atol, rtol * σ)`, but `σ` is
+`maximum(norm, eachcol(S))` rather than the largest singular value, which lies between `σ`
+and `sqrt(n) * σ` for an `m×n` matrix `S`: the tolerance is approximate, and applies to the
+norms of columns, not to singular values. By default `rtol` is `20 * (m + n) * eps()` when
+`atol` is zero, the default of SPQR, which SuiteSparse.jl provides, and zero otherwise. The
+keyword `tol` gives the tolerance itself, and cannot be combined with `atol` or `rtol`.
+A view, an adjoint or transpose, or a `Symmetric` or `Hermitian` wrapper of a sparse matrix
+is first copied to a `SparseMatrixCSC`.
 
 # Examples
 ```jldoctest
 julia> A = sparse([1.0 1; 1 1; 1 1 + 1e-10]);
 
-julia> rank(A), rank(A; tol = 1e-8)
-(2, 1)
+julia> rank(A), rank(A; tol = 1e-8), rank(A; rtol = 1e-8)
+(2, 1, 1)
 ```
 """
-function rank(S::AbstractSparseMatrixCSC; tol = _ranktol(S))
+function rank(S::AbstractSparseMatrixCSC; tol = nothing, atol::Union{Real,Nothing} = nothing,
+              rtol::Union{Real,Nothing} = nothing)
+    tol = _ranktol(S, tol, atol, rtol)
     _qrsolves(nothing, S) || _throwrankunsolved(S)
-    return rank(qr(S; tol))
+    return Int(rank(qr(S; tol)))
 end
 @noinline _throwrankunsolved(S) =
     throw(ArgumentError(LazyString("no solver computes, for a ", typeof(S), ", the rank-revealing ",
         "`qr` factorization with a tolerance `tol` that `rank` of a sparse matrix takes. ",
         "Call `rank(Matrix(S))`, or ", _solveralternative(), ".")))
 
-_ranktol(A::AbstractSparseMatrixCSC) =
-    20*sum(size(A))*eps()*maximum((norm(view(A, :, i)) for i in axes(A, 2)); init=0.0)
+# the tolerance `tol` of `qr` from the keywords of `rank`; `nothing` for a keyword not given
+function _ranktol(A::AbstractSparseMatrixCSC, tol, atol, rtol)
+    if tol !== nothing
+        atol === rtol === nothing ||
+            throw(ArgumentError(lazy"`rank` of a $(typeof(A)) takes either `tol` or `atol` and `rtol`, not both: pass `tol` alone, or `atol` and `rtol` alone"))
+        return tol
+    end
+    a = something(atol, 0)
+    r = something(rtol, iszero(a) ? 20 * sum(size(A)) * eps() : 0)
+    # no column norm is computed for a relative tolerance of zero, where an infinite one
+    # would make the tolerance NaN
+    σ = iszero(r) ? 0.0 : maximum((norm(view(A, :, i)) for i in axes(A, 2)); init=0.0)
+    return max(a, r * σ)
+end
+
+# a view, an adjoint or transpose, or a `Symmetric` or `Hermitian` wrapper, through one copy
+rank(A::SparseWrappedOrView; kws...) = rank(SparseMatrixCSC(A); kws...)
 
 # cond
 """
@@ -841,6 +864,9 @@ A singular matrix gives `Inf` when its factorization meets an exactly zero pivot
 can hide that zero, and the result is then finite but very large. The sparse LU pivots in
 another order than the dense one, so `cond(A, p)` can be finite where `cond(Array(A), p)`
 is `Inf`.
+
+A view, an adjoint or transpose, or a `Symmetric` or `Hermitian` wrapper of a sparse matrix
+is first copied to a `SparseMatrixCSC`.
 """
 function cond(A::AbstractSparseMatrixCSC, p::Real=2)
     # the type of dense `cond`, whichever precision the factorization of `A` works in
@@ -864,6 +890,9 @@ function cond(A::AbstractSparseMatrixCSC, p::Real=2)
         throw(ArgumentError("second argument must be either 1 or Inf, got $p"))
     end
 end
+
+# a view, an adjoint or transpose, or a `Symmetric` or `Hermitian` wrapper, through one copy
+cond(A::SparseWrappedOrView, p::Real=2) = cond(SparseMatrixCSC(A), p)
 
 # `factorize` throws for a singular LU or Hermitian factorization, but leaves a triangular
 # or diagonal one to the solve
@@ -903,12 +932,16 @@ function _opnormestinv(A::AbstractSparseMatrixCSC{T}, F, t::Integer) where T
         return false
     end
 
+    # the random ±1 columns come from a fixed seed, so that an estimate does not change from
+    # one call to the next, nor depend on, or advance, the global random state
+    rng = Xoshiro(0x2a)
+
     # Generate the block matrix
     X = Matrix{Ti}(undef, n, t)
     @inbounds X[1:n,1] .= 1
     @inbounds for j = 2:t
         while true
-            rand!(view(X,1:n,j), (-1, 1))
+            rand!(rng, view(X,1:n,j), (-1, 1))
             yaux = X[1:n,j]' * X[1:n,1:j-1]
             if !_any_abs_eq(yaux,n)
                 break
@@ -969,7 +1002,7 @@ function _opnormestinv(A::AbstractSparseMatrixCSC{T}, F, t::Integer) where T
                         end
                     end
                     if repeated
-                        rand!(view(S,1:n,j), (-1, 1))
+                        rand!(rng, view(S,1:n,j), (-1, 1))
                     else
                         break
                     end
