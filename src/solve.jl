@@ -365,12 +365,17 @@ function _sparse_ldiv(op::F, A::AbstractSparseMatrixCSC, B::AbstractVecOrMat,
     solversolve = X -> _sparse_solversolve(op, X, A, B)
     julia = _julia_lu(A)
     square = julia ? A -> solve(_sparselu(A)) : A -> solversolve(lu(A))
+    # `hermitian = false` is the full matrix of a `Symmetric` or `Hermitian` one, which is
+    # square, so that its solve compiles no route of a rectangular one, which may not trim
+    tall = hermitian ? A -> solversolve(qr(_qr_matrix(A, B))) : _unreachable_rectangular
+    wide = hermitian ? A -> _sparse_wide_ldiv(op, A, B) : _unreachable_rectangular
     return _bystructure(A, A -> solve(Diagonal(diag(A))), A -> solve(LowerTriangular(A)),
                         A -> solve(UpperTriangular(A)),
                         hermitian && !julia ? A -> solve(Hermitian(A)) : square,
-                        square, A -> solversolve(qr(_qr_matrix(A, B))),
-                        A -> _sparse_wide_ldiv(op, A, B))
+                        square, tall, wide)
 end
+@noinline _unreachable_rectangular(A) =
+    throw(DimensionMismatch(lazy"a Symmetric or Hermitian matrix is square, not $(size(A, 1))×$(size(A, 2))"))
 _sparse_wide_ldiv(::typeof(identity), A, B) = _sparse_solversolve(identity, lq(_qr_matrix(A, B)), A, B)
 _sparse_wide_ldiv(op, A, B) = _sparse_solversolve(identity, qr(op(_qr_matrix(A, B))), A, B)
 
