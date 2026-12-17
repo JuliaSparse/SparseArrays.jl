@@ -445,11 +445,11 @@ end
         @test transpose(A) \ (transpose(A) * x) == x
         @test det(F) == det(Matrix(A))
         S = sparse(T[1 1; 1 1])
-        # the determinant of a `Hermitian` matrix takes `sparselu`, and `lu` for a singular one
+        # the determinant of a `Hermitian` matrix takes `sparselu`, singular or not
         H = Hermitian(A + A')
         @test SparseArrays._symherm_lu(H) isa SparseLU{T}
         @test det(H) ≈ det(Matrix(H))
-        @test SparseArrays._symherm_lu(Hermitian(S)) isa LU{T}
+        @test SparseArrays._symherm_lu(Hermitian(S)) isa SparseLU{T}
         @test iszero(det(Hermitian(S)))
         @test_throws SingularException(2) lu(S)
         @test !issuccess(lu(S; check = false))
