@@ -57,8 +57,8 @@ Changes on `main` that no release branch has yet.
   as one of `BigFloat` or of dual numbers, which overflowed the stack or threw, and on
   builds without them for every square matrix; `lu` of such a matrix returns a
   `LinearAlgebra.LU` from the same code. `qr`, `lq`, `factorize` and `\` of a rectangular
-  matrix that SPQR does not take, such as one of `BigFloat` or with `Int16` indices, use
-  LinearAlgebra's generic QR factorization, which threw ([#999], [#1299]).
+  matrix that SPQR does not take, such as one of `BigFloat`, use LinearAlgebra's generic QR
+  factorization, which threw ([#999], [#1299]).
 * **New:** Sparse `lu` takes `allowsingular`, as dense `lu` does, for every element type:
   with `allowsingular = true` a singular matrix is not an error, and
   `issuccess(F; allowsingular = true)` is `true` for it. A keyword that the solver of `lu`,
