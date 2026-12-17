@@ -1213,7 +1213,8 @@ The solver behind [`SparseArrays.sparselu`](@ref), for the keyword `alg` of `lu`
 square matrix of any concrete element type with division. With `check = false` or
 `allowsingular = true`, a singular matrix gives a factorization with a zero on the diagonal
 of `U` rather than an error; a structurally singular one is then factored as one block,
-ordered to reduce fill as a block is.
+ordered to reduce fill as a block is, and fails even where rounding leaves its pivots
+nonzero.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
@@ -1240,14 +1241,19 @@ function solver_factorize(f::typeof(lu), alg::GilbertPeierls, A::SparseMatrixCSC
     return _checkedsparselu(A, tol, ordering, prune, false)
 end
 
-# A structurally singular matrix, which has no block triangular form, is factored as one
-# block, ordered as a block is. With `check = false`, a singular matrix keeps a zero pivot;
-# otherwise the first zero pivot throws, naming its column of `A`, as a solve does.
+# A structurally singular matrix, which has no block triangular form, throws before any
+# arithmetic, naming a column that the matching leaves unmatched. With `check = false` it is
+# factored as one block, ordered as a block is, and fails at that column whatever its pivots
+# round to, so a solve names it too. Another singular matrix fails at its first zero pivot:
+# with `check = false` it keeps the zero, and otherwise it throws, naming its column of `A`,
+# as a solve does.
 function _sparselu(A::AbstractSparseMatrixCSC{TvA,Ti}, tol::Union{Float64,Nothing}, ordering::O,
                    prune::Bool, check::Bool = true) where {TvA,Ti,O}
     n = size(A, 2)
     Tv = typeof(oneunit(TvA) / oneunit(TvA))
     p, q, k = _peelrows(A)
+    # the column of A that the matching leaves unmatched, if any
+    structural = 0
     if k == 0
         # a permuted triangular matrix is its own U factor, in n blocks of one
         upper = convert(SparseMatrixCSC{Tv,Ti}, permute(A, p, q))
@@ -1264,6 +1270,8 @@ function _sparselu(A::AbstractSparseMatrixCSC{TvA,Ti}, tol::Union{Float64,Nothin
             pc, qc, bpc, _, _, _, _, colmatch = _btfperm(A[p[1:k], q[1:k]])
             unmatched = findfirst(iszero, colmatch)
             if unmatched !== nothing
+                structural = Int(q[unmatched])
+                check && throw(LinearAlgebra.SingularException(structural))
                 p, q, bp = collect(1:n), collect(1:n), [1, n + 1]
             else
                 p[1:k] = p[pc]
@@ -1274,6 +1282,8 @@ function _sparselu(A::AbstractSparseMatrixCSC{TvA,Ti}, tol::Union{Float64,Nothin
             p, q, bp, _, _, _, _, colmatch = _btfperm(A)
             unmatched = findfirst(iszero, colmatch)
             if unmatched !== nothing
+                structural = unmatched
+                check && throw(LinearAlgebra.SingularException(structural))
                 p, q, bp = collect(1:n), collect(1:n), [1, n + 1]
             end
         end
@@ -1305,15 +1315,18 @@ function _sparselu(A::AbstractSparseMatrixCSC{TvA,Ti}, tol::Union{Float64,Nothin
             pfinal[pinv[i]] = p[i]
         end
     end
-    return _sparselu(lower, upper, pfinal, convert(Vector{Ti}, q), bp)
+    return _sparselu(lower, upper, pfinal, convert(Vector{Ti}, q), bp, structural)
 end
 # the factorization object, from the factors, the permutations and the block boundaries
 #
 # Every array of the object is in the index type `Ti` of the factors. Its largest entries,
 # n + 1 in `blockptr` and `solveptr` and the number of block edges plus one in `graphptr`,
 # are at most the column pointers of `lower` and `upper` end with, which fit.
+#
+# A structurally singular matrix fails at the position of its unmatched column `structural`
+# in `q`, which rounding can leave with a nonzero pivot; another fails at its first zero pivot.
 function _sparselu(lower::SparseMatrixCSC{Tv,Ti}, upper::SparseMatrixCSC{Tv,Ti}, p::Vector{Ti},
-                   q::Vector{Ti}, bp::Vector{Int}) where {Tv,Ti}
+                   q::Vector{Ti}, bp::Vector{Int}, structural::Int = 0) where {Tv,Ti}
     n = size(upper, 2)
     Ui = rowvals(upper)
     rowpos = Vector{Ti}(undef, n)
@@ -1360,12 +1373,10 @@ function _sparselu(lower::SparseMatrixCSC{Tv,Ti}, upper::SparseMatrixCSC{Tv,Ti},
     graphptr[nb + 1] = length(graphadj) + 1
     # the pivot of column j is its last entry in U
     Ux = nonzeros(upper)
-    info = 0
+    info = structural == 0 ? 0 : findfirst(==(structural), q)::Int
     @inbounds for j in 1:n
-        if _iszero(Ux[last(nzrange(upper, j))])
-            info = j
-            break
-        end
+        info == 0 || break
+        _iszero(Ux[last(nzrange(upper, j))]) && (info = j)
     end
     return SparseLU{Tv,Ti}(lower, upper, p, q, rowpos, convert(Vector{Ti}, bp), blockof,
                            solveptr, graphptr, graphadj, info)
