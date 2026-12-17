@@ -224,6 +224,16 @@ end
     L, Ld = SparseArrays.SparseQ(F'), lq(D').Q
     @test size(L) == size(Ld) && Matrix(L) ≈ Matrix(Ld) && Matrix(Q) ≈ Matrix(Qd)
     @test L' * B ≈ Ld' * B && B' * L ≈ B' * Ld
+    # a call that throws leaves its operand as it was: one that cannot hold the product, and
+    # a product that does not convert to the eltype of the operand in its second column
+    Dg = Diagonal([1.0, 2, 3, 4])
+    @test_throws MethodError lmul!(Q, Dg)
+    @test_throws MethodError rmul!(Dg, Q)
+    @test Dg == Diagonal([1.0, 2, 3, 4])
+    P = MockQR(sparse([0.0 1 0 0; 1 0 0 0; 0 0 1 1; 0 0 1 -1])).Q
+    C = Complex{Int}[1 0; 2 0; 0 1; 0 0]
+    @test_throws InexactError lmul!(P, C)
+    @test C == Complex{Int}[1 0; 2 0; 0 1; 0 0]
 end
 
 @testset "refactorizing" begin

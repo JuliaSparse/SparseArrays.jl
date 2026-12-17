@@ -1155,8 +1155,11 @@ function Matrix{S}(Q::SparseQ) where {S}
     return _qop(Q)[2] === identity ? lmul!(Q, Matrix{S}(I, m, w)) : rmul!(Matrix{S}(I, w, m), Q)
 end
 
-lmul!(Q::SparseQOrAdj, B::AbstractVecOrMat) = _qlmul!(Q, B)
-rmul!(B::AbstractVecOrMat, Q::SparseQOrAdj) = _qrmul!(B, Q)
+# the operands that `lmul!` and `rmul!` overwrite: they can hold any product, so that a call
+# throws, as for one of a structured matrix, before it writes
+const _QWritable = Union{StridedVecOrMat, AdjOrTrans{<:Any,<:StridedVecOrMat}, SparseMatrixCSC, SparseVector}
+lmul!(Q::SparseQOrAdj, B::_QWritable) = _qlmul!(Q, B)
+rmul!(B::_QWritable, Q::SparseQOrAdj) = _qrmul!(B, Q)
 
 # `op(Q) * B` in `B`, of any eltype and layout, through `sparse_qmul!`, with the eltypes of
 # `_solverldiv!`
@@ -1179,6 +1182,10 @@ function _qlmul!(Q::SparseQOrAdj, B::AbstractVecOrMat)
             Y[i, k + j] = imag(B[i, j])
         end
         sparse_qmul!(Y, G, op)
+        # the product is checked to convert before `B` is written
+        for j in 1:k, i in 1:m
+            convert(eltype(B), complex(Y[i, j], Y[i, k + j]))
+        end
         for j in 1:k, i in 1:m
             B[i, j] = complex(Y[i, j], Y[i, k + j])
         end
@@ -1199,23 +1206,17 @@ function _qrmul!(B::AbstractVecOrMat, Q::SparseQOrAdj)
     size(B, 2) == m ||
         throw(DimensionMismatch(lazy"Q is $m×$m, but the operand has $(size(B, 2)) columns"))
     LinearAlgebra.checkaliasing(B, _qop(Q)[1])
-    Y = _qlmul!(Q', _adjointcopy(eltype(B), B, m))
-    for j in axes(Y, 2), i in axes(Y, 1)
-        B[j, i] = adjoint(Y[i, j])
-    end
+    # `_qlmul!` checks that the product converts to the eltype of `B`
+    Y = _qlmul!(Q', _adjointcopy(eltype(B), _columns(B), m))
+    adjoint!(_columns(B), Y)
     return B
 end
-# `B'` with eltype `S`, and zero rows below those of `B'` up to `m`
-function _adjointcopy(::Type{S}, B::AbstractVecOrMat, m) where {S}
+# `B'` with eltype `S`, and zero rows below those of `B'` up to `m`, by the blocked transpose
+# of LinearAlgebra
+function _adjointcopy(::Type{S}, B::AbstractMatrix, m) where {S}
     Y = Matrix{S}(undef, m, size(B, 1))
-    for j in axes(B, 1)
-        for i in axes(B, 2)
-            Y[i, j] = adjoint(B[j, i])
-        end
-        for i in size(B, 2)+1:m
-            Y[i, j] = zero(S)
-        end
-    end
+    adjoint!(view(Y, 1:size(B, 2), :), B)
+    fill!(view(Y, size(B, 2)+1:m, :), zero(S))
     return Y
 end
 
@@ -1231,8 +1232,12 @@ function _qmul(Q::SparseQOrAdj, B::AbstractVecOrMat)
                                        lazy"Q is $m×$m, but the operand has $mB rows"))
     S = promote_op(matprod, eltype(Q), eltype(B))
     X = B isa AbstractVector ? Vector{S}(undef, m) : Matrix{S}(undef, m, size(B, 2))
-    copyto!(view(X, 1:mB, :), B)
-    fill!(view(X, mB+1:m, :), zero(S))
+    if mB == m
+        copyto!(X, B)
+    else
+        copyto!(view(X, 1:mB, :), B)
+        fill!(view(X, mB+1:m, :), zero(S))
+    end
     return _qlmul!(Q, X)
 end
 function _qmul(B::AbstractMatrix, Q::SparseQOrAdj)
@@ -1243,7 +1248,8 @@ function _qmul(B::AbstractMatrix, Q::SparseQOrAdj)
         throw(DimensionMismatch(thin ? lazy"Q is $m×$m, but the operand has $nB columns, not $m or $(_qwidth(Q))" :
                                        lazy"Q is $m×$m, but the operand has $nB columns"))
     S = promote_op(matprod, eltype(B), eltype(Q))
-    return copy(adjoint(_qlmul!(Q', _adjointcopy(S, B, m))))
+    Y = _qlmul!(Q', _adjointcopy(S, B, m))
+    return adjoint!(Matrix{S}(undef, size(B, 1), m), Y)
 end
 *(Q::SparseQOrAdj, B::AbstractVector) = _qmul(Q, _qoperand(B))
 *(Q::SparseQOrAdj, B::AbstractMatrix) = _qmul(Q, _qoperand(B))
