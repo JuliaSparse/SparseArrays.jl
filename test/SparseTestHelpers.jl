@@ -349,6 +349,7 @@ function SparseArrays.sparse_ldiv!(X::StridedVecOrMat{T}, F::MockLU{T}, B::Strid
     return LinearAlgebra.ldiv!(op(F.lu), X)
 end
 SparseArrays.sparse_logabsdet(F::MockLU) = LinearAlgebra.logabsdet(F.lu)
+SparseArrays.sparse_rcond(F::MockLU) = (d = abs.(LinearAlgebra.diag(F.lu.U)); minimum(d) / maximum(d))
 LinearAlgebra.issuccess(F::MockLU) = LinearAlgebra.issuccess(F.lu)
 function SparseArrays.sparse_refactorize!(::typeof(LinearAlgebra.lu), F::MockLU{T},
                                           A::SparseMatrixCSC) where {T}
@@ -367,6 +368,7 @@ LinearAlgebra.Factorization{S}(F::MockQR{<:Any,Ti}) where {S,Ti} = MockQR{S,Ti}(
 LinearAlgebra.Factorization{T}(F::MockQR{T}) where {T} = F
 Base.size(F::MockQR) = size(F.A)
 LinearAlgebra.aliasparts(F::MockQR) = (F.A,)
+SparseArrays.sparse_rank(F::MockQR{<:Any,Ti}) where {Ti} = Ti(LinearAlgebra.rank(F.A))
 function SparseArrays.sparse_ldiv!(X::StridedVecOrMat{T}, F::MockQR{T}, B::StridedVecOrMat{T}, op) where {T}
     m, n = size(op(F.A))
     size(B, 1) == m && size(X, 1) == n && size(X, 2) == size(B, 2) &&

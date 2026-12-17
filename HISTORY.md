@@ -76,8 +76,10 @@ Changes on `main` that no release branch has yet.
   `bunchkaufman` of a sparse matrix take a solver from any package as the keyword `alg`, and
   `sparselu` an ordering as `ordering`. A project chooses the default solver of each
   factorization with a preference of SparseArrays. `SparseArrays.GenericSparseLU`, which
-  computes `sparselu`, is the solver of `lu` for a matrix that no other solver takes
-  ([#1278], [#1279], [#1290], [#1303], [#1304]).
+  computes `sparselu`, is the solver of `lu` for a matrix that no other solver takes.
+  `rank` works for the transpose of a sparse factorization, and
+  `SparseArrays.rcond` gives a solver's own estimate of the reciprocal condition number
+  ([#1278], [#1279], [#1290], [#1303], [#1304], [#1307]).
 
 ### Upgrading from v1.14
 
@@ -105,6 +107,8 @@ A \ Array(B)  # Matrix{Float64}, as in v1.14
   `F.factors` ([#1304]).
 * `det` of a `Float32` sparse matrix is a `Float32`, and is `Inf` beyond its range. Use
   `logabsdet(A)` or `det(Float64.(A))` there ([#1271]).
+* `rank` of a sparse matrix and of its `qr` factorization returns an `Int`, as dense `rank`
+  does. It returned the index type of the matrix, such as `Int32` ([#1307]).
 
 ## Julia v1.14
 
@@ -1056,6 +1060,7 @@ Released with Julia v1.0.0 on 2018-08-08. SuiteSparse 4.4.5.
 [#1299]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1299
 [#1303]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1303
 [#1304]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1304
+[#1307]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1307
 [JuliaLang/julia#24980]: https://github.com/JuliaLang/julia/pull/24980
 [JuliaLang/julia#28242]: https://github.com/JuliaLang/julia/pull/28242
 [JuliaLang/julia#28469]: https://github.com/JuliaLang/julia/pull/28469

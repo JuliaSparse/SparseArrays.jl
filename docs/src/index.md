@@ -739,7 +739,13 @@ matrix with the same pattern, it defines [`SparseArrays.sparse_refactorize!`](@r
 determinants, it defines [`SparseArrays.sparse_logabsdet`](@ref), and
 [`SparseArrays.sparse_det`](@ref) where it computes the determinant otherwise than from its
 logarithm: SparseArrays gives `det`, `logdet` and `logabsdet` of the factorization, its
-adjoint and its transpose, and `issuccess` of the adjoint and transpose.
+adjoint and its transpose, and `issuccess` of the adjoint and transpose. A factorization
+that reveals the rank, such as that of `qr`, defines [`SparseArrays.sparse_rank`](@ref),
+which gives `rank` of the factorization, its adjoint and its transpose, and `rank` of a
+sparse matrix. One with the solver's own estimate of the reciprocal condition number defines
+[`SparseArrays.sparse_rcond`](@ref), which gives [`SparseArrays.rcond`](@ref). A `cholesky`
+factorization defines `LinearAlgebra.isposdef`, as `Cholesky` and `CHOLMOD.Factor` do,
+which `isposdef` of a sparse matrix calls.
 
 The keywords of the call, without `alg`, go to the solver, which may take any. Solvers give
 the ones they share the same meaning: `check`, and for `lu` `allowsingular`, as for dense
@@ -950,6 +956,9 @@ SparseArrays.sparse_ldiv
 SparseArrays.sparse_refactorize!
 SparseArrays.sparse_logabsdet
 SparseArrays.sparse_det
+SparseArrays.sparse_rank
+SparseArrays.sparse_rcond
+SparseArrays.rcond
 SparseArrays.GenericSparseLU
 SparseArrays.SparseOrdering
 SparseArrays.SymmetricOrdering

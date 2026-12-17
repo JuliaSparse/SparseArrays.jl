@@ -117,6 +117,12 @@ end
     end
     @test logdet(F') ≈ logdet(D) && issuccess(F') && issuccess(transpose(F))
     @test_throws "does not compute its determinant" det(MockQR(sparse(D)))
+    # the rank from `sparse_rank`, and the solver's estimate from `sparse_rcond`
+    G = MockQR(SparseMatrixCSC{Float64,Int32}([1.0 2; 2 4; 0 1e-20]))
+    @test @inferred(rank(G)) === rank(G') === rank(transpose(G)) === 1
+    @test_throws "does not reveal the rank" rank(F')
+    @test @inferred(SparseArrays.rcond(F)) === SparseArrays.rcond(transpose(F)) ≈ 2.5 / 4.6
+    @test_throws "no estimate of the reciprocal condition number" SparseArrays.rcond(G')
     # a call that throws leaves its arguments as they were
     X = ones(2)
     @test_throws DimensionMismatch ldiv!(X, F, [1.0, 2.0])
