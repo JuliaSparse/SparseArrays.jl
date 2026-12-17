@@ -182,10 +182,16 @@ end
     # a keyword of another solver
     @test_throws "takes the keywords `check`" lu(A; alg=GilbertPeierls(), q=1:3)
     @static if COMPREHENSIVE
-        # a structurally singular matrix, factored in its natural column order
-        S = sparse([1//1 0; 2 0])
+        # a structurally singular matrix, factored as one block, names the same column of a
+        # zero pivot whether `lu` or a solve throws
+        S = sparse([0//1 0 0; 1 -1 1; 0 0 1])
         G = lu(S; alg=GilbertPeierls(), allowsingular=true)
         @test !issuccess(G) && G.L * G.U == S[G.p, G.q]
+        @test_throws SingularException(2) lu(S; alg=GilbertPeierls())
+        @test_throws SingularException(2) G \ [1, 2, 3]
+        # the sign of a singular determinant is a positive zero, as for a dense `LU`
+        Z = sparse(Complex{Rational{Int}}[-1 0; 0 0])
+        @test logdet(lu(Z; alg=GilbertPeierls(), check=false)) === log(complex(0.0))
         @test lu(A; alg=GilbertPeierls(), allowsingular=false, tol=1).p == F.p
     end
     @test_throws ArgumentError cholesky(view(A, :, 1:3); alg=GilbertPeierls())

@@ -267,8 +267,10 @@ end
 Base.size(F::SparseLU) = size(getfield(F, :lower))
 Base.size(F::SparseLU, d::Integer) = size(getfield(F, :lower), d)
 LinearAlgebra.issuccess(F::SparseLU; allowsingular::Bool = false) = getfield(F, :info) == 0 || allowsingular
-# a solve divides by every pivot, so it needs a nonsingular factorization, as a dense one does
-_checknonsingular(F::SparseLU) = (info = getfield(F, :info)) == 0 || throw(LinearAlgebra.SingularException(info))
+# a solve divides by every pivot, so it needs a nonsingular factorization, as a dense one does;
+# it names the column of `A` with the zero pivot, as `sparselu` does
+_checknonsingular(F::SparseLU) = (info = getfield(F, :info)) == 0 ||
+    throw(LinearAlgebra.SingularException(Int(getfield(F, :q)[info])))
 
 function Base.getproperty(F::SparseLU{Tv,Ti}, s::Symbol) where {Tv,Ti}
     if s === :L
@@ -1238,9 +1240,9 @@ function solver_factorize(f::typeof(lu), alg::GilbertPeierls, A::SparseMatrixCSC
     return _checkedsparselu(A, tol, ordering, prune, false)
 end
 
-# With `check = false`, a numerically singular matrix keeps a zero pivot, and a structurally
-# singular one, which has no block triangular form, is factored as one block in its natural
-# column order, as `_generic_lu` factors it.
+# A structurally singular matrix, which has no block triangular form, is factored as one
+# block, ordered as a block is. With `check = false`, a singular matrix keeps a zero pivot;
+# otherwise the first zero pivot throws, naming its column of `A`, as a solve does.
 function _sparselu(A::AbstractSparseMatrixCSC{TvA,Ti}, tol::Union{Float64,Nothing}, ordering::O,
                    prune::Bool, check::Bool = true) where {TvA,Ti,O}
     n = size(A, 2)
@@ -1262,18 +1264,17 @@ function _sparselu(A::AbstractSparseMatrixCSC{TvA,Ti}, tol::Union{Float64,Nothin
             pc, qc, bpc, _, _, _, _, colmatch = _btfperm(A[p[1:k], q[1:k]])
             unmatched = findfirst(iszero, colmatch)
             if unmatched !== nothing
-                check && throw(LinearAlgebra.SingularException(q[unmatched]))
-                return _sparselu_oneblock(A, Tv)
+                p, q, bp = collect(1:n), collect(1:n), [1, n + 1]
+            else
+                p[1:k] = p[pc]
+                q[1:k] = q[qc]
+                bp = append!(bpc, (k + 2):(n + 1))
             end
-            p[1:k] = p[pc]
-            q[1:k] = q[qc]
-            bp = append!(bpc, (k + 2):(n + 1))
         else
             p, q, bp, _, _, _, _, colmatch = _btfperm(A)
             unmatched = findfirst(iszero, colmatch)
             if unmatched !== nothing
-                check && throw(LinearAlgebra.SingularException(unmatched))
-                return _sparselu_oneblock(A, Tv)
+                p, q, bp = collect(1:n), collect(1:n), [1, n + 1]
             end
         end
         limit = zeros(Int, length(bp) - 1)
@@ -1306,21 +1307,6 @@ function _sparselu(A::AbstractSparseMatrixCSC{TvA,Ti}, tol::Union{Float64,Nothin
     end
     return _sparselu(lower, upper, pfinal, convert(Vector{Ti}, q), bp)
 end
-# `A` factored as one block in its natural column order with partial pivoting, which a
-# singular `A` leaves with a zero pivot
-function _sparselu_oneblock(A::AbstractSparseMatrixCSC{<:Any,Ti}, ::Type{Tv}) where {Ti,Tv}
-    n = size(A, 2)
-    S = GPState{Tv,Ti}(n, n, nnz(A))
-    crow, cval, perm = _columnbuffers(A)
-    _gplu!(S, A, collect(1:n), [1, n + 1], 1, [0], [1.0], true, collect(1:n), crow, cval, perm, false)
-    lower, upper, pinv = _gpfinish!(S)
-    p = Vector{Ti}(undef, n)
-    @inbounds for i in 1:n
-        p[pinv[i]] = i
-    end
-    return _sparselu(lower, upper, p, Vector{Ti}(1:n), [1, n + 1])
-end
-
 # the factorization object, from the factors, the permutations and the block boundaries
 #
 # Every array of the object is in the index type `Ti` of the factors. Its largest entries,
@@ -1656,8 +1642,10 @@ end
 
 # A[p, q] = L * U, with L unit lower triangular, so det(A) is the product of the diagonal of
 # U, the last entry of each of its columns, times the signs of `p` and `q`. These follow
-# LinearAlgebra's for `LU`, and give a zero determinant for a singular matrix.
+# LinearAlgebra's for `LU`: a singular matrix has a determinant of zero and a sign of zero,
+# a positive zero, whose `log` is -Inf + 0im, whatever the signs of the other pivots.
 function LinearAlgebra.det(F::SparseLU{Tv}) where {Tv}
+    getfield(F, :info) == 0 || return zero(Tv)
     upper = getfield(F, :upper)
     Ux = nonzeros(upper)
     d = one(Tv)
@@ -1667,6 +1655,7 @@ function LinearAlgebra.det(F::SparseLU{Tv}) where {Tv}
     return _isoddperm(F) ? -d : d
 end
 function LinearAlgebra.logabsdet(F::SparseLU{Tv}) where {Tv}
+    getfield(F, :info) == 0 || return log(zero(real(Tv))), zero(Tv)
     upper = getfield(F, :upper)
     Ux = nonzeros(upper)
     s = one(Tv)
@@ -1676,9 +1665,7 @@ function LinearAlgebra.logabsdet(F::SparseLU{Tv}) where {Tv}
         s *= sign(u)
         d += log(abs(u))
     end
-    # the sign of a singular matrix is zero, which is not negated: the `log` of a complex -0.0
-    # is -Inf - πi, not the -Inf + 0im of a dense factorization
-    return d, _isoddperm(F) && !iszero(s) ? -s : s
+    return d, _isoddperm(F) ? -s : s
 end
 _isoddperm(F::SparseLU) = _isoddperm(getfield(F, :p)) ⊻ _isoddperm(getfield(F, :q))
 # whether the permutation `p` is odd: a cycle of even length is an odd permutation
