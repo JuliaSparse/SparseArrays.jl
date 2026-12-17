@@ -797,7 +797,7 @@ function _leading_ritz(α::Vector{Float64}, β::Vector{Float64}, k::Integer)
 end
 
 """
-    rank(S::AbstractSparseMatrixCSC; tol) -> Integer
+    rank(S::AbstractSparseMatrixCSC; tol) -> Int
 
 Return the numerical rank of the sparse matrix `S`, computed as `rank(qr(S; tol))`, with the
 default solver of `qr`. A column whose norm falls to `tol` or below during the factorization
@@ -814,7 +814,7 @@ julia> rank(A), rank(A; tol = 1e-8)
 """
 function rank(S::AbstractSparseMatrixCSC; tol = _ranktol(S))
     _qrsolves(nothing, S) || _throwrankunsolved(S)
-    return rank(qr(S; tol))
+    return Int(rank(qr(S; tol)))
 end
 @noinline _throwrankunsolved(S) =
     throw(ArgumentError(LazyString("no solver computes, for a ", typeof(S), ", the rank-revealing ",
