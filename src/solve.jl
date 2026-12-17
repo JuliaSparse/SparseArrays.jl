@@ -15,8 +15,8 @@
 #
 # Names: `_trimatdiv!` solves with a sparse triangle into a dense destination, and is what
 # LinearAlgebra's `generic_trimatdiv!` calls; `_bystructure` picks the method of `\` and
-# `factorize` from the structure of a sparse matrix, `_sparse_ldiv` is that method for `\`
-# with a dense right-hand side and `_sparse_rhs_solve` for a sparse one, and the other
+# `factorize` from the structure of a sparse matrix, `_sparsematrix_ldiv` is that method for
+# `\` with a dense right-hand side and `_sparse_rhs_solve` for a sparse one, and the other
 # `_sparse_*` helpers convert its factor and solution; `_factorization_ldiv` and
 # `_factorization_rdiv` are `\` and `/` of a factorization and a sparse right-hand side;
 # `_symherm_ldiv` is `\` for a `Symmetric` or `Hermitian` matrix, and `_hermitian_ldiv` its
@@ -358,8 +358,8 @@ _qr_matrix(A, ::Nothing) = A
 # is `false`, when it takes the LU factorization as any other square matrix. A square `A`
 # of an eltype that no solver takes, Hermitian or not, is factorized by `sparselu`, in its
 # own arithmetic, as the dense `\` factorizes it.
-function _sparse_ldiv(op::F, A::AbstractSparseMatrixCSC, B::AbstractVecOrMat,
-                      ::Val{hermitian} = Val(true)) where {F,hermitian}
+function _sparsematrix_ldiv(op::F, A::AbstractSparseMatrixCSC, B::AbstractVecOrMat,
+                            ::Val{hermitian} = Val(true)) where {F,hermitian}
     require_one_based_indexing(A, B)
     solve = X -> _sparse_solve(op, X, B)
     solversolve = X -> _sparse_solversolve(op, X, A, B)
@@ -379,9 +379,9 @@ end
 _sparse_wide_ldiv(::typeof(identity), A, B) = _sparse_solversolve(identity, lq(_qr_matrix(A, B)), A, B)
 _sparse_wide_ldiv(op, A, B) = _sparse_solversolve(identity, qr(op(_qr_matrix(A, B))), A, B)
 
-\(A::AbstractSparseMatrixCSC, B::AbstractVecOrMat) = _sparse_ldiv(identity, A, B)
+\(A::AbstractSparseMatrixCSC, B::AbstractVecOrMat) = _sparsematrix_ldiv(identity, A, B)
 \(xA::AdjOrTrans{<:Any,<:AbstractSparseMatrixCSC}, B::AbstractVecOrMat) =
-    _sparse_ldiv(wrapperop(xA), parent(xA), B)
+    _sparsematrix_ldiv(wrapperop(xA), parent(xA), B)
 
 \(A::Transpose{<:Complex,<:Hermitian{<:Complex,<:AbstractSparseMatrixCSC}}, B::VecOrMat) = copy(A) \ B
 
@@ -411,7 +411,7 @@ end
 function _symherm_ldiv(A, B)
     _cholesky_solves(A) && return _hermitian_ldiv(A, B)
     S = _symherm_full(A)
-    return _convert_solution(_float_ldiv_eltype(S, B), _sparse_ldiv(identity, S, B, Val(false)))
+    return _convert_solution(_float_ldiv_eltype(S, B), _sparsematrix_ldiv(identity, S, B, Val(false)))
 end
 # the full matrix of `A`, with its indices widened to `Int` where `lu` of its floating-point
 # type has a default solver for `Int` indices but not for the index type of `A`
@@ -429,7 +429,7 @@ function _cholesky_solves(A::HermOrSym)
     MT = _solvertype(cholesky, A, eltype(A), Ti)
     alg = _defaultsolver(cholesky, MT)
     alg === nothing && return false
-    return _keepsindtype(solver_matrixtype(cholesky, alg, MT), Ti)
+    return _keepsindtype(sparse_matrixtype(cholesky, alg, MT), Ti)
 end
 _keepsindtype(::Type{<:HermOrSym{<:Any,<:AbstractSparseMatrixCSC{<:Any,Ti}}}, ::Type{Ti}) where {Ti} = true
 _keepsindtype(::Any, ::Type) = false

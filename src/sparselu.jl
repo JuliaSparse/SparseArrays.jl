@@ -1230,9 +1230,9 @@ true
 ```
 """
 struct GilbertPeierls <: SparseSolver end
-solver_matrixtype(::typeof(lu), ::GilbertPeierls, ::Type{MT}) where {MT<:SparseMatrixCSC} =
+sparse_matrixtype(::typeof(lu), ::GilbertPeierls, ::Type{MT}) where {MT<:SparseMatrixCSC} =
     isconcretetype(eltype(MT)) ? MT : nothing
-function solver_factorize(f::typeof(lu), alg::GilbertPeierls, A::SparseMatrixCSC; check::Bool = true,
+function sparse_factorize(f::typeof(lu), alg::GilbertPeierls, A::SparseMatrixCSC; check::Bool = true,
                           allowsingular::Bool = false, tol::Union{Real,Nothing} = nothing,
                           ordering::Union{Symbol,Function,SparseOrdering} = :auto, prune::Bool = true, kws...)
     isempty(kws) || _throwsolverkeywords(f, alg, kws, (:check, :allowsingular, :tol, :ordering, :prune))

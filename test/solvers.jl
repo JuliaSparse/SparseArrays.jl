@@ -4,7 +4,7 @@ module SolverTests
 
 using Test
 using SparseArrays
-using SparseArrays: GilbertPeierls, SparseLU, default_solver, fixed, solver_matrixtype, sparselu
+using SparseArrays: GilbertPeierls, SparseLU, fixed, sparse_matrixtype, sparse_solver_default, sparselu
 using LinearAlgebra
 include("testhelpers.jl")
 
@@ -59,7 +59,7 @@ end
 
 @testset "a matrix that the solver does not take" begin
     A = sparse([1 2; 3 4])
-    @test solver_matrixtype(lu, MockSolver(), SparseMatrixCSC{ComplexF64,Int}) === nothing
+    @test sparse_matrixtype(lu, MockSolver(), SparseMatrixCSC{ComplexF64,Int}) === nothing
     @test_throws "MockSolver does not compute the `lu` factorization" lu(A * im; alg=MockSolver())
     @test_throws "is not symmetric or Hermitian" cholesky(view(A, :, 1:2); alg=MockSolver())
     @test_throws DimensionMismatch cholesky(view(A, :, 1:1); alg=MockSolver())
@@ -67,7 +67,7 @@ end
     # an eltype that no solver takes
     @test_throws "no solver computes the `ldlt` factorization" ldlt(Meters.(A))
     # loading a solver does not make it the default
-    @test !(default_solver(lu, typeof(A)) isa MockSolver)
+    @test !(sparse_solver_default(lu, typeof(A)) isa MockSolver)
     # a default solver that does not take the matrix is passed over
     @test SparseArrays._defaultsolver(qr, SparseMatrixCSC{Meters,Int}) === nothing
     # a solver's keyword, where no solver takes the matrix
@@ -76,7 +76,7 @@ end
     @test_throws "computes without keywords, not `tol`" lq(sparse(Meters.([1 3 5; 2 4 6])); tol=0.1)
 end
 
-@testset "a factorization that solves through solver_solve!" begin
+@testset "a factorization that solves through sparse_ldiv!" begin
     D = [4.0 1 0; 2 3 1; 0 1 5]
     F = MockLU(sparse(D))
     B = [1.0 2; 3 4; 5 6]
@@ -125,7 +125,7 @@ end
     @test SparseArrays._sparse_solversolve(identity, MockLU(float(A)), A, b) isa Vector{Float64}
 end
 
-@testset "a rectangular factorization that solves through solver_solve!" begin
+@testset "a rectangular factorization that solves through sparse_ldiv!" begin
     D = [1.0 2 0; 0 3 1; 4 0 5; 1 1 1]
     F = MockQR(sparse(D))
     for (G, M) in ((F, D), (F', D'), (transpose(F), transpose(D)))

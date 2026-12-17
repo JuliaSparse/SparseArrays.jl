@@ -309,18 +309,18 @@ struct MockFactorization{T,F,M<:AbstractMatrix{T},K} <: LinearAlgebra.Factorizat
     A::M
     kws::K
 end
-SparseArrays.solver_matrixtype(::Union{typeof(LinearAlgebra.lu),typeof(LinearAlgebra.qr)}, ::MockSolver,
+SparseArrays.sparse_matrixtype(::Union{typeof(LinearAlgebra.lu),typeof(LinearAlgebra.qr)}, ::MockSolver,
     ::Type{<:SparseMatrixCSC{<:Real,Ti}}) where {Ti} = SparseMatrixCSC{Float64,Ti}
-SparseArrays.solver_matrixtype(::Union{typeof(LinearAlgebra.cholesky),typeof(LinearAlgebra.ldlt)}, ::MockSolver,
+SparseArrays.sparse_matrixtype(::Union{typeof(LinearAlgebra.cholesky),typeof(LinearAlgebra.ldlt)}, ::MockSolver,
     ::Type{<:LinearAlgebra.Hermitian{<:Real,<:SparseMatrixCSC{<:Any,Ti}}}) where {Ti} =
     LinearAlgebra.Hermitian{Float64,SparseMatrixCSC{Float64,Ti}}
-SparseArrays.solver_factorize(f, ::MockSolver, A; kws...) =
+SparseArrays.sparse_factorize(f, ::MockSolver, A; kws...) =
     MockFactorization{Float64,typeof(f),typeof(A),typeof(values(kws))}(f, A, values(kws))
 # A default solver, of the eltype that the tests own, that does not take the matrices it is
 # the default for, as SPQR's default for `qr` does not take `BigFloat`
-SparseArrays.default_solver(::typeof(LinearAlgebra.qr), ::Type{<:SparseMatrixCSC{Meters}}) = MockSolver()
+SparseArrays.sparse_solver_default(::typeof(LinearAlgebra.qr), ::Type{<:SparseMatrixCSC{Meters}}) = MockSolver()
 
-# A factorization that solves through `SparseArrays.solver_solve!` with a dense `lu`, and
+# A factorization that solves through `SparseArrays.sparse_ldiv!` with a dense `lu`, and
 # checks that it is handed the arrays that the interface promises.
 mutable struct MockLU{T,Ti,F} <: SparseArrays.SparseFactorization{T,Ti}
     lu::F
@@ -329,20 +329,20 @@ MockLU(A::SparseMatrixCSC{T,Ti}) where {T,Ti} =
     (F = LinearAlgebra.lu(Matrix(A)); MockLU{T,Ti,typeof(F)}(F))
 Base.size(F::MockLU) = size(F.lu)
 LinearAlgebra.aliasparts(F::MockLU) = (F.lu.factors,)
-function SparseArrays.solver_solve!(X::StridedVecOrMat{T}, F::MockLU{T}, B::StridedVecOrMat{T}, op) where {T}
+function SparseArrays.sparse_ldiv!(X::StridedVecOrMat{T}, F::MockLU{T}, B::StridedVecOrMat{T}, op) where {T}
     size(X) == size(B) && (X === B || !Base.mightalias(X, B)) &&
         all(Y -> (size(Y, 1) <= 1 || stride(Y, 1) == 1) &&
             (size(Y, 2) <= 1 || stride(Y, 2) >= size(Y, 1)), (X, B)) || error("not the arrays promised")
     X === B || copyto!(X, B)
     return LinearAlgebra.ldiv!(op(F.lu), X)
 end
-function SparseArrays.solver_refactorize!(::typeof(LinearAlgebra.lu), F::MockLU{T},
+function SparseArrays.sparse_refactorize!(::typeof(LinearAlgebra.lu), F::MockLU{T},
                                           A::SparseMatrixCSC) where {T}
     F.lu = LinearAlgebra.lu(Matrix{T}(A))
     return F
 end
 
-# A factorization of any shape that solves through `SparseArrays.solver_solve!` with dense
+# A factorization of any shape that solves through `SparseArrays.sparse_ldiv!` with dense
 # `\`, least squares for a tall matrix, and checks that it is handed the arrays promised.
 # It converts to a wider eltype as a dense factorization does.
 struct MockQR{T,Ti} <: SparseArrays.SparseFactorization{T,Ti}
@@ -353,7 +353,7 @@ LinearAlgebra.Factorization{S}(F::MockQR{<:Any,Ti}) where {S,Ti} = MockQR{S,Ti}(
 LinearAlgebra.Factorization{T}(F::MockQR{T}) where {T} = F
 Base.size(F::MockQR) = size(F.A)
 LinearAlgebra.aliasparts(F::MockQR) = (F.A,)
-function SparseArrays.solver_solve!(X::StridedVecOrMat{T}, F::MockQR{T}, B::StridedVecOrMat{T}, op) where {T}
+function SparseArrays.sparse_ldiv!(X::StridedVecOrMat{T}, F::MockQR{T}, B::StridedVecOrMat{T}, op) where {T}
     m, n = size(op(F.A))
     size(B, 1) == m && size(X, 1) == n && size(X, 2) == size(B, 2) &&
         (m == n && X === B || !Base.mightalias(X, B)) || error("not the arrays promised")

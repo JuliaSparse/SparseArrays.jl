@@ -41,8 +41,8 @@ export AbstractSparseArray, AbstractSparseMatrix, AbstractSparseVector, Abstract
     sparse_hcat, sparse_vcat, sparse_hvcat, getcolptr, getrowval, getnzval, btfperm, sprank
 
 public sparse!, spzeros!, sparselu, SparseLU, BTFPermutation,
-    SparseSolver, GilbertPeierls, solver_matrixtype, solver_factorize, default_solver,
-    SparseFactorization, solver_solve!, solver_refactorize!,
+    SparseSolver, GilbertPeierls, sparse_matrixtype, sparse_factorize,
+    sparse_solver_default, SparseFactorization, sparse_ldiv!, sparse_refactorize!,
     SparseOrdering, SymmetricOrdering, ColumnOrdering, ordering_permute!, default_ordering
 
 # helper function needed in sparsematrix, sparsevector and higherorderfns
