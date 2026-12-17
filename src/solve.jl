@@ -21,10 +21,9 @@
 # `_factorization_rdiv` are `\` and `/` of a factorization and a sparse right-hand side;
 # `_symherm_ldiv` is `\` for a `Symmetric` or `Hermitian` matrix, and `_hermitian_ldiv` its
 # method for one that the default solver of `cholesky` takes, with `_hermitian_factorize` and
-# `_symherm_factorize` the factorizations `factorize` returns for them; `_lu_fallback` is `lu`
-# for a matrix that no solver takes; `_symherm_det`, `_symherm_logdet`
-# and `_symherm_logabsdet` are `det`, `logdet` and `logabsdet` of a `Symmetric` or `Hermitian`
-# matrix, and `_symherm_bysolver` chooses them;
+# `_symherm_factorize` the factorizations `factorize` returns for them; `_symherm_det`,
+# `_symherm_logdet` and `_symherm_logabsdet` are `det`, `logdet` and `logabsdet` of a
+# `Symmetric` or `Hermitian` matrix, and `_symherm_bysolver` chooses them;
 # `_rdiv_factorization!` is `rdiv!` with a factorization of a solver, or its adjoint or transpose.
 #
 # Sections, in order:
@@ -580,7 +579,8 @@ end
 _rowmatrix(B) = B
 _rowmatrix(B::SparseRowVector) = SparseMatrixCSC(B)
 
-# the `LU` with sparse factors that `lu` gives for an eltype that no solver takes
+# the `LU` with sparse factors that `lu` with a pivoting strategy gives for an eltype that no
+# solver takes, from LinearAlgebra's method
 const _LUSparseFactors = LU{<:Any,<:AbstractSparseMatrixCSC}
 const _LUSparseFactorsOrWrapped = Union{_LUSparseFactors,AdjointFactorization{<:Any,<:_LUSparseFactors},
                                         TransposeFactorization{<:Any,<:_LUSparseFactors}}
@@ -592,17 +592,14 @@ _factorindtype(F::_LUSparseFactors) = indtype(F.factors)
 # ---- Sparse `lu`: the solver by eltype ----
 
 # Whether `\` and `factorize` factorize the square `A` by `sparselu`: its eltype is concrete
-# and `lu` has no default solver for its type. A matrix of an abstract eltype goes to `lu`,
-# which narrows it to the values stored.
+# and `lu` of its type has no default solver but `GenericSparseLU`, which is `sparselu`. A
+# matrix of an abstract eltype goes to `lu`, which narrows it to the values stored.
 _julia_lu(A::AbstractSparseMatrixCSC) =
-    isconcretetype(eltype(A)) && _defaultsolver(lu, SparseMatrixCSC{eltype(A),indtype(A)}) === nothing
+    isconcretetype(eltype(A)) && _genericdefault(lu, SparseMatrixCSC{eltype(A),indtype(A)})
 _sparselu(A::AbstractSparseMatrixCSC) = _sparselu(A, nothing, :auto, true)
 
 lu(A::AbstractSparseMatrixCSC; alg::Union{Nothing,SparseSolver} = nothing, kws...) =
     _solverfactorize(lu, alg, A; kws...)
-# the factorization of a matrix that has no default solver, see `solvers.jl`
-_unsolved(::typeof(lu), A::AbstractSparseMatrixCSC; kws...) =
-    _lu_fallback(A, LinearAlgebra.lutype(_solvereltype(A)); kws...)
 
 # the eltype of a sparse matrix, or for an abstract one the type its stored values promote
 # to, as LinearAlgebra's `_valeltype` gives it for a dense matrix, in O(nnz)
@@ -615,19 +612,6 @@ function _storedeltype(A::AbstractSparseMatrixCSC)
         V = promote_type(V, typeof(nz[k]))
     end
     return V === Union{} ? T : V
-end
-
-# `lu` of a sparse matrix that no solver takes, such as one of `BigFloat` or of dual numbers,
-# in the eltype `T`: the sparse LU with partial pivoting of `sparselu.jl`, which returns a
-# `LinearAlgebra.LU` with sparse factors. It takes the keywords of LinearAlgebra's `lu`, but
-# none of the solvers'.
-function _lu_fallback(A::AbstractSparseMatrixCSC, ::Type{T}; check::Bool = true,
-                      allowsingular::Bool = false, kws...) where {T}
-    isempty(kws) || throw(ArgumentError(string("`lu` of a ", typeof(A), " takes only the keywords ",
-        "`check` and `allowsingular`, not `", join(keys(kws), "`, `"), "`: those are for the sparse ",
-        "solvers, ", !_suitesparse_loaded() ? "which come with SuiteSparse.jl" :
-        "which take real and complex matrices of floating-point, integer or rational elements with `Int32` or `Int64` indices")))
-    return _generic_lu(A, T; check, allowsingular)
 end
 
 # LinearAlgebra's generic `lu` of a wrapper or a view copies it into a sparse matrix, and hands
@@ -724,12 +708,13 @@ function _symherm_bysolver(g::G, f::F, A) where {G,F}
         return _symherm_real(A, f(_symherm_lu(_symherm_csc(A, float(eltype(A))))))
     return _symherm_real(A, f(LinearAlgebra._factorize(A; check = false)))
 end
-# Whether `lu` has a default solver for a matrix of `float(T)` with indices of type `Ti`. The
+# Whether `lu` has a default solver other than `GenericSparseLU` for a matrix of `float(T)` with
+# indices of type `Ti`. The
 # determinants above convert `A` to that eltype before they factorize it; `_symherm_full`
 # asks it for `\` too, which factorizes `A` in its own eltype, so a number type without
 # `float` throws there.
 _lu_solves(::Type{T}, ::Type{Ti}) where {T<:Number,Ti} =
-    isconcretetype(T) && _defaultsolver(lu, SparseMatrixCSC{float(T),Ti}) !== nothing
+    isconcretetype(T) && !_genericdefault(lu, SparseMatrixCSC{float(T),Ti})
 _lu_solves(::Type, ::Type) = false
 
 function _symherm_detfactor(A::RealHermSymComplexHerm{<:Any,<:SparseMatrixCSC})

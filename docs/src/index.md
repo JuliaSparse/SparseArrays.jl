@@ -768,14 +768,14 @@ own, such as a number type, and none to these functions for a sparse matrix.
 A project chooses the default solver of `lu`, `cholesky`, `ldlt`, `qr` or `bunchkaufman`
 with a preference of SparseArrays: the name of a solver type, with its package, which is
 constructed with no arguments. This project computes `lu` with
-[`SparseArrays.GilbertPeierls`](@ref):
+[`SparseArrays.GenericSparseLU`](@ref):
 
 ```toml
 [deps]
 SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
 
 [preferences.SparseArrays]
-lu = "SparseArrays.GilbertPeierls"
+lu = "SparseArrays.GenericSparseLU"
 ```
 
 The preferences can also go in a `LocalPreferences.toml` next to the `Project.toml`, under
@@ -814,7 +814,7 @@ pivoting, which a solver can also ask to order a rectangular pattern; for that t
 pads the pattern to a square one, unless the package orders it directly.
 
 A solver that takes an ordering from its caller takes it as the keyword `ordering`, as
-`sparselu` and `lu` with `alg = SparseArrays.GilbertPeierls()` do. This ordering takes the
+`sparselu` and `lu` with `alg = SparseArrays.GenericSparseLU()` do. This ordering takes the
 columns with the fewest entries first:
 
 ```jldoctest solver
@@ -828,10 +828,10 @@ julia> function SparseArrays.ordering_permute!(perm::Vector{Int}, ::FewestFirst,
 
 julia> n = 20; A = sparse([1:n; fill(1, n - 1); 2:n], [1:n; 2:n; fill(1, n - 1)], 4.0);
 
-julia> nnz(lu(A; alg = SparseArrays.GilbertPeierls(), ordering = :natural).L)
+julia> nnz(lu(A; alg = SparseArrays.GenericSparseLU(), ordering = :natural).L)
 210
 
-julia> nnz(lu(A; alg = SparseArrays.GilbertPeierls(), ordering = FewestFirst()).L)
+julia> nnz(lu(A; alg = SparseArrays.GenericSparseLU(), ordering = FewestFirst()).L)
 39
 ```
 
@@ -944,7 +944,7 @@ SparseArrays.SparseFactorization
 SparseArrays.sparse_ldiv!
 SparseArrays.sparse_ldiv
 SparseArrays.sparse_refactorize!
-SparseArrays.GilbertPeierls
+SparseArrays.GenericSparseLU
 SparseArrays.SparseOrdering
 SparseArrays.SymmetricOrdering
 SparseArrays.ColumnOrdering

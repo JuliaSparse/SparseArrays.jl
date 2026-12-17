@@ -55,8 +55,8 @@ Changes on `main` that no release branch has yet.
   written in Julia, for any element type, on builds with or without the GPL libraries.
   `\` and `factorize` use it for a square matrix that UMFPACK and CHOLMOD do not take, such
   as one of `BigFloat` or of dual numbers, which overflowed the stack or threw, and on
-  builds without them for every square matrix; `lu` of such a matrix returns a
-  `LinearAlgebra.LU` from the same code. `qr` and `lq` of a matrix that SPQR does not take,
+  builds without them for every square matrix, and so does `lu` of such a matrix, which
+  returns its `SparseArrays.SparseLU`. `qr` and `lq` of a matrix that SPQR does not take,
   such as one of `BigFloat` or of dual numbers, and `factorize` and `\` of such a matrix that
   is rectangular, use LinearAlgebra's generic QR factorization, which threw ([#999], [#1299],
   [JuliaSparse/SuiteSparse.jl#104]).
@@ -75,7 +75,9 @@ Changes on `main` that no release branch has yet.
 * **New:** An experimental interface for sparse solvers: `lu`, `cholesky`, `ldlt`, `qr` and
   `bunchkaufman` of a sparse matrix take a solver from any package as the keyword `alg`, and
   `sparselu` an ordering as `ordering`. A project chooses the default solver of each
-  factorization with a preference of SparseArrays ([#1278], [#1279], [#1290], [#1303]).
+  factorization with a preference of SparseArrays. `SparseArrays.GenericSparseLU`, which
+  computes `sparselu`, is the solver of `lu` for a matrix that no other solver takes
+  ([#1278], [#1279], [#1290], [#1303], [#1304]).
 
 ### Upgrading from v1.14
 
@@ -96,6 +98,9 @@ A \ Array(B)  # Matrix{Float64}, as in v1.14
   are factorized in Julia in their own arithmetic; convert the matrix to `Float64` to use
   UMFPACK. On builds without the GPL libraries, `factorize` of a square sparse matrix
   returns a `SparseArrays.SparseLU` instead of a `LinearAlgebra.LU` ([#999]).
+* `lu` of a `Symmetric` or `Hermitian` sparse matrix that no solver takes, such as one of
+  `BigFloat`, returns a `SparseArrays.SparseLU` instead of a `LinearAlgebra.LU`, which
+  LinearAlgebra's dense algorithm computed on the sparse storage ([#1304]).
 * `det` of a `Float32` sparse matrix is a `Float32`, and is `Inf` beyond its range. Use
   `logabsdet(A)` or `det(Float64.(A))` there ([#1271]).
 
@@ -1048,6 +1053,7 @@ Released with Julia v1.0.0 on 2018-08-08. SuiteSparse 4.4.5.
 [#1297]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1297
 [#1299]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1299
 [#1303]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1303
+[#1304]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1304
 [JuliaLang/julia#24980]: https://github.com/JuliaLang/julia/pull/24980
 [JuliaLang/julia#28242]: https://github.com/JuliaLang/julia/pull/28242
 [JuliaLang/julia#28469]: https://github.com/JuliaLang/julia/pull/28469
