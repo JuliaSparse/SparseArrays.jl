@@ -116,6 +116,9 @@ A \ Array(B)  # Matrix{Float64}, as in v1.14
   `logabsdet(A)` or `det(Float64.(A))` there ([#1271]).
 * `rank` of a sparse matrix and of its `qr` factorization returns an `Int`, as dense `rank`
   does. It returned the index type of the matrix, such as `Int32` ([#1307]).
+* `cond(A, 1)` and `cond(A, Inf)` of a view or a `Symmetric` or `Hermitian` sparse matrix are
+  the estimate of sparse `cond`, which can fall below the exact value. Use
+  `cond(Matrix(A), p)` for the exact value ([#1310]).
 
 ## Julia v1.14
 
