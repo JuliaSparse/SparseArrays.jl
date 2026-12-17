@@ -457,7 +457,7 @@ end
         # the keywords of UMFPACK are not taken, and the error lists its types only where
         # it is the default solver
         @test_throws ArgumentError lu(A; q = [1, 2, 3, 4])
-        umfpack = nameof(typeof(SparseArrays.default_solver(lu, SparseMatrixCSC{Float64,Int}))) === :UMFPACKSolver
+        umfpack = nameof(typeof(SparseArrays.sparse_solver_default(lu, SparseMatrixCSC{Float64,Int}))) === :UMFPACKSolver
         @test_throws (umfpack ? "with `Int32` or `Int64` indices" : "which come with SuiteSparse.jl") lu(A; q = [1, 2, 3, 4])
         # an abstract eltype takes the eltype of its values
         N = SparseMatrixCSC{Number}(A)

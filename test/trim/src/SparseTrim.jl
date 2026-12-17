@@ -311,19 +311,19 @@ function sparse_rhs()
 end
 
 # A solver of another package, passed as `alg`: it factorizes a diagonal matrix, without
-# BLAS, and its factorization solves through `SparseArrays.solver_solve!`, from which
+# BLAS, and its factorization solves through `SparseArrays.sparse_ldiv!`, from which
 # SparseArrays gives it `\`, `/` and `ldiv!` with every kind of right-hand side
 struct DiagonalSolver <: SparseArrays.SparseSolver end
 struct DiagonalFactorization{T,Ti} <: SparseArrays.SparseFactorization{T,Ti}
     d::Vector{T}
 end
-SparseArrays.solver_matrixtype(::typeof(lu), ::DiagonalSolver, ::Type{<:SparseMatrixCSC{<:Real,Ti}}) where {Ti} =
+SparseArrays.sparse_matrixtype(::typeof(lu), ::DiagonalSolver, ::Type{<:SparseMatrixCSC{<:Real,Ti}}) where {Ti} =
     SparseMatrixCSC{Float64,Ti}
-SparseArrays.solver_factorize(::typeof(lu), ::DiagonalSolver, A::SparseMatrixCSC{T,Ti}; kws...) where {T,Ti} =
+SparseArrays.sparse_factorize(::typeof(lu), ::DiagonalSolver, A::SparseMatrixCSC{T,Ti}; kws...) where {T,Ti} =
     DiagonalFactorization{T,Ti}(Vector(diag(A)))
 Base.size(F::DiagonalFactorization) = (length(F.d), length(F.d))
 LinearAlgebra.aliasparts(F::DiagonalFactorization) = (F.d,)
-function SparseArrays.solver_solve!(X::StridedVecOrMat{T}, F::DiagonalFactorization{T}, B::StridedVecOrMat{T}, op) where {T}
+function SparseArrays.sparse_ldiv!(X::StridedVecOrMat{T}, F::DiagonalFactorization{T}, B::StridedVecOrMat{T}, op) where {T}
     for j in axes(B, 2), i in axes(B, 1)
         X[i, j] = B[i, j] / F.d[i]
     end

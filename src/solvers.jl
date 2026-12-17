@@ -3,8 +3,8 @@
 # The interface that solvers plug into: `lu`, `cholesky`, `ldlt` and `qr` of a sparse matrix
 # take the solver that factorizes it as the keyword `alg`, and otherwise the default one.
 # SparseArrays owns these entry methods: they convert any form of sparse matrix to the one
-# that the solver asks for, so that a solver defines `solver_matrixtype` and
-# `solver_factorize` and no method of a LinearAlgebra function for a sparse matrix.
+# that the solver asks for, so that a solver defines `sparse_matrixtype` and
+# `sparse_factorize` and no method of a LinearAlgebra function for a sparse matrix.
 #
 # Where no default solver takes a matrix, `lu` factorizes it in Julia (see `solve.jl`), and
 # `cholesky` and `qr` go to LinearAlgebra's generic methods, as the methods of `_unsolved` do.
@@ -27,10 +27,10 @@
 Supertype of the solvers that factorize a sparse matrix. A solver is passed as the keyword
 `alg` of `lu`, `cholesky`, `ldlt` or `qr`, as in
 `lu(A; alg = SparseArrays.GilbertPeierls())`. A subtype defines
-[`SparseArrays.solver_matrixtype`](@ref) and [`SparseArrays.solver_factorize`](@ref).
+[`SparseArrays.sparse_matrixtype`](@ref) and [`SparseArrays.sparse_factorize`](@ref).
 
 The keywords of the call, such as `check`, are the options of that one factorization, and
-reach `solver_factorize`; the solvers of SparseArrays and SuiteSparse.jl take all their
+reach `sparse_factorize`; the solvers of SparseArrays and SuiteSparse.jl take all their
 options as keywords. Fields of a solver carry options to every call that it is passed to, for
 a caller that chooses the solver but cannot give the call its keywords.
 
@@ -42,7 +42,7 @@ See [Adding a solver](@ref man-sparse-solvers).
 abstract type SparseSolver <: LinearAlgebra.Algorithm end
 
 """
-    SparseArrays.solver_matrixtype(f, alg::SparseArrays.SparseSolver, ::Type{MT})
+    SparseArrays.sparse_matrixtype(f, alg::SparseArrays.SparseSolver, ::Type{MT})
 
 The type of matrix in which the solver `alg` computes the factorization `f`, one of `lu`,
 `cholesky`, `ldlt` and `qr`, of a matrix of type `MT`, or `nothing`, the default, if it does
@@ -57,13 +57,13 @@ the element and index types that the solver takes.
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
 """
-solver_matrixtype(f, ::SparseSolver, ::Type) = nothing
+sparse_matrixtype(f, ::SparseSolver, ::Type) = nothing
 
 """
-    SparseArrays.solver_factorize(f, alg::SparseArrays.SparseSolver, A; kws...) -> F::Factorization
+    SparseArrays.sparse_factorize(f, alg::SparseArrays.SparseSolver, A; kws...) -> F::Factorization
 
 Compute the factorization `f`, one of `lu`, `cholesky`, `ldlt` and `qr`, of `A` with the solver
-`alg`. The type of `A` is the one that [`SparseArrays.solver_matrixtype`](@ref) returned. `A`
+`alg`. The type of `A` is the one that [`SparseArrays.sparse_matrixtype`](@ref) returned. `A`
 may be the caller's own matrix, so the method must not change it, and must copy what it keeps.
 
 The keywords are those of the call, without `alg`. A solver may take any, and gives those
@@ -84,7 +84,7 @@ cannot return a failed factorization.
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
 """
-function solver_factorize end
+function sparse_factorize end
 
 # Throws the `ArgumentError` of the solver `alg` for the keywords `kws` of `f`, `kws` not
 # empty, that it does not take, naming those it takes, `names`.
@@ -94,12 +94,12 @@ function solver_factorize end
 _keywordlist(names) = join(map(n -> string('`', n, '`'), collect(names)), ", ", " and ")
 
 """
-    SparseArrays.default_solver(f, ::Type{MT})
+    SparseArrays.sparse_solver_default(f, ::Type{MT})
 
 The solver that computes the factorization `f`, one of `lu`, `cholesky`, `ldlt` and `qr`, of a
 matrix of type `MT` when the call has no `alg`, or `nothing` if there is none. `MT` is as for
-[`SparseArrays.solver_matrixtype`](@ref). A solver returned for a type that its
-`solver_matrixtype` does not take is not used.
+[`SparseArrays.sparse_matrixtype`](@ref). A solver returned for a type that its
+`sparse_matrixtype` does not take is not used.
 
 `\\`, `factorize`, `det`, `logdet`, `logabsdet`, `cond` and `rank` of a sparse matrix also use
 the default solvers, and call more on their factorizations than a solve:
@@ -111,22 +111,24 @@ the default solvers, and call more on their factorizations than a solve:
   gives a zero determinant as a dense one does, and those of `cholesky` define `logabsdet`.
 - `factorize` of a Hermitian matrix that is not positive definite refactorizes its
   `cholesky` factorization `F` as LDLᵀ with `ldlt!(F, A; check = false)`, which for a
-  [`SparseArrays.SparseFactorization`](@ref) calls [`SparseArrays.solver_refactorize!`](@ref).
+  [`SparseArrays.SparseFactorization`](@ref) calls [`SparseArrays.sparse_refactorize!`](@ref).
 - `\\` solves with `F`, `F'` and, for `lu`, `transpose(F)`. That of `qr` gives the
   least-squares solution for a tall matrix, and that of its adjoint the minimum-norm solution
   for a wide one, as `lq` does.
 - `qr` takes the keyword `tol`, and its factorization defines `rank`.
 
-Only SuiteSparse.jl adds methods to this function. Another package must not:
-loading it would change the result of `lu(A)` in code that does not use it. The solvers of
-SparseArrays are not methods of this function: one of them is the default only where this
-function returns `nothing`. A project can choose another default solver with a preference,
-which comes first; see [Choosing a project's default solver](@ref man-sparse-default-solver).
+SuiteSparse.jl adds methods to this function for the element types its solvers take. Another
+package adds one only for a matrix of an element type that it defines, such as its own
+number type: for any other, loading it would change the result of `lu(A)` in code that does
+not use it. The solvers of SparseArrays are not methods of this function: one of them is the
+default only where this function returns `nothing`. A project can choose another default
+solver with a preference, which comes first; see
+[Choosing a project's default solver](@ref man-sparse-default-solver).
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
 """
-default_solver(f, ::Type) = nothing
+sparse_solver_default(f, ::Type) = nothing
 
 # The solver that `f` of a matrix of type `MT` takes when the call has no `alg`: SuiteSparse.jl's
 # default solver, or else one of SparseArrays' own, or `nothing`. Every caller that needs the
@@ -135,7 +137,7 @@ default_solver(f, ::Type) = nothing
 # solver that does not take `MT` is passed over, so that a matrix that it cannot factorize
 # takes the route it takes without SuiteSparse.jl.
 function _defaultsolver(f::F, ::Type{MT}) where {F,MT}
-    solver = _takes(f, default_solver(f, MT), MT)
+    solver = _takes(f, sparse_solver_default(f, MT), MT)
     return solver === nothing ? _builtinsolver(f, MT) : solver
 end
 # The default solvers of SparseArrays, after SuiteSparse.jl's: none yet. Without a solver,
@@ -181,7 +183,7 @@ _preferredsolver(::typeof(ldlt)) = _PROJECT_SOLVERS.ldlt
 _preferredsolver(::typeof(qr)) = _PROJECT_SOLVERS.qr
 _takes(f, ::Nothing, ::Type) = nothing
 _takes(f::F, solver::SparseSolver, ::Type{MT}) where {F,MT} =
-    solver_matrixtype(f, solver, MT) === nothing ? nothing : solver
+    sparse_matrixtype(f, solver, MT) === nothing ? nothing : solver
 
 _resolve(f, solver::Union{Nothing,SparseSolver}) = solver
 # A package that is not loaded is an error, except while a package is precompiled, which
@@ -232,9 +234,9 @@ function _constructsolver(T, name)
 end
 
 # `solver`, if it computes the factorization `f` of some matrix: it has a method of
-# `solver_matrixtype` for `f` besides the fallback
+# `sparse_matrixtype` for `f` besides the fallback
 function _checkcomputes(f, solver::SparseSolver, name)
-    length(methods(solver_matrixtype, (typeof(f), typeof(solver), Type))) > 1 ||
+    length(methods(sparse_matrixtype, (typeof(f), typeof(solver), Type))) > 1 ||
         throw(ArgumentError(lazy"the preference `$f = $(repr(name))` of SparseArrays names a solver that does not compute the `$f` factorization"))
     return solver
 end
@@ -270,7 +272,7 @@ end
 
 # ---- From any form of sparse matrix to the one a solver takes ----
 
-# the type that `solver_matrixtype` and `_defaultsolver` are asked about, for `A`
+# the type that `sparse_matrixtype` and `_defaultsolver` are asked about, for `A`
 _solvertype(f, A) = _solvertype(f, A, eltype(A), _solverindtype(A))
 _solvertype(f::typeof(lu), A) = _solvertype(f, A, _solvereltype(A), _solverindtype(A))
 _solvertype(::Union{typeof(lu),typeof(qr)}, A, ::Type{Tv}, ::Type{Ti}) where {Tv,Ti} =
@@ -316,9 +318,9 @@ function _solverfactorize(f::F, alg::Union{Nothing,SparseSolver}, A; kws...) whe
     MT = _solvertype(f, A)
     solver = alg === nothing ? _calldefaultsolver(f, MT, _checks(kws)) : alg
     solver === nothing && return _unsolved(f, A; kws...)
-    T = solver_matrixtype(f, solver, MT)
+    T = sparse_matrixtype(f, solver, MT)
     T === nothing && _throwunsolvable(f, solver, A)
-    return solver_factorize(f, solver, _solvermatrix(T, A); kws...)
+    return sparse_factorize(f, solver, _solvermatrix(T, A); kws...)
 end
 @noinline _throwunsolvable(f, solver, A) =
     throw(ArgumentError(lazy"$(typeof(solver)) does not compute the `$f` factorization of a $(typeof(A)). Convert the matrix to an element type that it takes, or pass another solver as `alg`."))
@@ -445,10 +447,10 @@ end
 
 Optional supertype of the factorization of a sparse matrix, square or rectangular, with
 element type `T` and index type `Ti`, that a solver returns. A subtype defines `size` and
-[`SparseArrays.solver_solve!`](@ref), and gets from it `ldiv!`, `\\` and `/` for the
+[`SparseArrays.sparse_ldiv!`](@ref), and gets from it `ldiv!`, `\\` and `/` for the
 factorization, its adjoint and its transpose, with a dense or a sparse right-hand side of any
 element type, and for a square matrix `ldiv!(F, B)` and `rdiv!(B, F)`, which solve in place.
-One that can be refactorized defines [`SparseArrays.solver_refactorize!`](@ref).
+One that can be refactorized defines [`SparseArrays.sparse_refactorize!`](@ref).
 
 `F \\ B` and `B / F`, for a dense `B` whose solution has a wider floating-point eltype `S`
 than `F`, such as a `B` of `Float64` and a factorization in `Float32`, first convert `F` with
@@ -456,13 +458,13 @@ than `F`, such as a `B` of `Float64` and a factorization in `Float32`, first con
 eltype than `Float64` or `ComplexF64` defines that conversion.
 
 SparseArrays takes no lock around a solve, so several tasks can solve with one factorization at
-once, and then call `solver_solve!`, `size` and `Factorization{S}(F)` on it at the same time.
+once, and then call `sparse_ldiv!`, `size` and `Factorization{S}(F)` on it at the same time.
 These only read `F`: a solve keeps its scratch space in the call, or in a workspace passed as a
-keyword. `solver_refactorize!` writes `F`, and SparseArrays never calls it while another task
+keyword. `sparse_refactorize!` writes `F`, and SparseArrays never calls it while another task
 uses `F`; a user must not either.
 
 A factorization from a default solver supports more, which
-[`SparseArrays.default_solver`](@ref) lists.
+[`SparseArrays.sparse_solver_default`](@ref) lists.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
@@ -470,7 +472,7 @@ A factorization from a default solver supports more, which
 abstract type SparseFactorization{T,Ti<:Integer} <: Factorization{T} end
 
 """
-    SparseArrays.solver_solve!(X, F::SparseArrays.SparseFactorization{T}, B, op; kws...) -> X
+    SparseArrays.sparse_ldiv!(X, F::SparseArrays.SparseFactorization{T}, B, op; kws...) -> X
 
 Solve `op(A) * X = B` for the matrix `A` that `F` factorizes, where `op` is `identity`,
 `adjoint` or `transpose`. For a rectangular `A`, `X` is the solution that the solver defines,
@@ -479,9 +481,9 @@ matrices of element type `T` with as many columns as each other: `B` has `size(o
 rows and `X` has `size(op(A), 2)`. Both are in the layout of LAPACK: their columns have unit
 stride, and each starts at least as many elements after the one before as the array has
 rows. For a square `A` they are either the same array, to solve in place, or do not overlap;
-for a rectangular one they do not overlap. The keywords are those of the call of
-`ldiv!`, such as a workspace. The output of `ldiv!` shares no memory with `F` or with them,
-as `LinearAlgebra.deepmightalias` tells, so `F` and a workspace define
+for a rectangular one they do not overlap. The keywords are those of the user's call of
+`ldiv!`, such as a workspace. The output of that call shares no memory with `F` or with
+them, as `LinearAlgebra.deepmightalias` tells, so `F` and a workspace define
 `LinearAlgebra.aliasparts` for the arrays they hold.
 
 A right-hand side of another element type is converted to `T` first. A complex one, for a
@@ -493,7 +495,7 @@ Several tasks can call it with one `F` at the same time, so it only reads `F`, a
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
 """
-function solver_solve! end
+function sparse_ldiv! end
 
 const SparseFactorizationOrWrapped{T} = Union{SparseFactorization{T},
     AdjointFactorization{T,<:SparseFactorization}, TransposeFactorization{T,<:SparseFactorization}}
@@ -504,12 +506,12 @@ Base.adjoint(F::TransposeFactorization{<:Real,<:SparseFactorization}) = parent(F
 Base.size(F::SparseFactorizationOrWrapped, d::Integer) = d <= 2 ? size(F)[d] : 1
 _factorindtype(::SparseFactorization{<:Any,Ti}) where {Ti} = Ti
 
-# the factorization and the `op` that `solver_solve!` takes for `F`
+# the factorization and the `op` that `sparse_ldiv!` takes for `F`
 _solveop(F::SparseFactorization) = (F, identity)
 _solveop(F::AdjointFactorization) = (parent(F), adjoint)
 _solveop(F::TransposeFactorization) = (parent(F), transpose)
 
-# a dense array that `solver_solve!` takes as it is: the layout of LAPACK, whose columns have
+# a dense array that `sparse_ldiv!` takes as it is: the layout of LAPACK, whose columns have
 # unit stride and start at least a column apart, in increasing order
 _solvable(::Type{T}, X) where {T} = false
 _solvable(::Type{T}, X::StridedVecOrMat{T}) where {T} =
@@ -531,7 +533,7 @@ function _solverldiv!(X::AbstractVecOrMat, F::SparseFactorizationOrWrapped, B::A
     if _solvable(T, X) && _solvable(T, B)
         # copy rather than unalias: unaliasing a view copies its whole parent
         X !== B && Base.mightalias(X, B) && (B = copy(B))
-        solver_solve!(X, G, B, op; kws...)
+        sparse_ldiv!(X, G, B, op; kws...)
     elseif T <: Real && eltype(X) <: Complex
         k = size(B, 2)
         Y = Matrix{T}(undef, m, 2k)
@@ -541,7 +543,7 @@ function _solverldiv!(X::AbstractVecOrMat, F::SparseFactorizationOrWrapped, B::A
         end
         # a square system is solved in place
         Z = m == n ? Y : Matrix{T}(undef, n, 2k)
-        solver_solve!(Z, G, Y, op; kws...)
+        sparse_ldiv!(Z, G, Y, op; kws...)
         W = complex.(view(Z, :, 1:k), view(Z, :, k+1:2k))
         _checkconvertible(eltype(X), W)
         copyto!(X, W)
@@ -549,7 +551,7 @@ function _solverldiv!(X::AbstractVecOrMat, F::SparseFactorizationOrWrapped, B::A
         # B is converted, and the solution checked to convert, before X is written
         Y = copyto!(Array{T}(undef, size(B)), B)
         Z = m == n ? Y : Array{T}(undef, sizeX)
-        solver_solve!(Z, G, Y, op; kws...)
+        sparse_ldiv!(Z, G, Y, op; kws...)
         _checkconvertible(eltype(X), Z)
         copyto!(X, Z)
     end
@@ -629,17 +631,17 @@ end
 # ---- Refactorizing ----
 
 """
-    SparseArrays.solver_refactorize!(f, F::SparseArrays.SparseFactorization, A; kws...) -> F
+    SparseArrays.sparse_refactorize!(f, F::SparseArrays.SparseFactorization, A; kws...) -> F
 
 Compute the factorization `f`, one of `lu`, `cholesky` and `ldlt`, of `A` in `F`, reusing its
 memory and, where the solver can, its analysis of the pattern of the matrix that `F`
 factorized. `lu!(F, A)`, `cholesky!(F, A)` and `ldlt!(F, A)` call this for any form of sparse
-matrix `A`, converted as for [`SparseArrays.solver_matrixtype`](@ref) to a `SparseMatrixCSC`,
+matrix `A`, converted as for [`SparseArrays.sparse_matrixtype`](@ref) to a `SparseMatrixCSC`,
 or for `cholesky` and `ldlt` a `Hermitian` or complex `Symmetric` of one, with the element and
 index types of `A`. `A` may be the caller's own matrix, so the method must not change it.
 
 The keywords are those of the call: `check`, and for `lu` `allowsingular`, `q` and for
-`cholesky` and `ldlt` `perm`, as for [`SparseArrays.solver_factorize`](@ref), and
+`cholesky` and `ldlt` `perm`, as for [`SparseArrays.sparse_factorize`](@ref), and
 `reuse_symbolic::Bool = true`, whether to reuse the analysis of the pattern of the matrix
 that `F` factorized; with `false`, or a given `q` or `perm`, the pattern of `A` is analyzed
 anew. A solver throws an `ArgumentError` for a keyword that it does not take, naming those
@@ -650,11 +652,11 @@ Without a method, these calls throw an `ArgumentError`.
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
 """
-solver_refactorize!(f, F::SparseFactorization, A; kws...) =
+sparse_refactorize!(f, F::SparseFactorization, A; kws...) =
     throw(ArgumentError(lazy"a $(typeof(F)) cannot be refactorized by `$(f)!`. Compute a new factorization with `$f`."))
 
 _solverrefactorize!(f::Fn, F, A; kws...) where {Fn} =
-    solver_refactorize!(f, F, _solvermatrix(_solvertype(f, A), A); kws...)
+    sparse_refactorize!(f, F, _solvermatrix(_solvertype(f, A), A); kws...)
 
 lu!(F::SparseFactorization, A::SparseMaybeWrappedOrView; kws...) = _solverrefactorize!(lu, F, A; kws...)
 cholesky!(F::SparseFactorization, A::SparseMaybeWrappedOrView; kws...) =

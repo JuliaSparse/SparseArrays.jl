@@ -694,12 +694,12 @@ factorization as the keyword `alg`. Without it, they use the default solver for 
 and index type of the matrix.
 
 A package provides a solver with a type and two methods. The type is a subtype of
-[`SparseArrays.SparseSolver`](@ref). [`SparseArrays.solver_matrixtype`](@ref) says which
+[`SparseArrays.SparseSolver`](@ref). [`SparseArrays.sparse_matrixtype`](@ref) says which
 matrices the solver takes, and in which element and index types, and
-[`SparseArrays.solver_factorize`](@ref) factorizes one. SparseArrays does the rest: it turns
+[`SparseArrays.sparse_factorize`](@ref) factorizes one. SparseArrays does the rest: it turns
 a view, an adjoint, a `Symmetric` or `Hermitian` wrapper or a matrix of another element type
 into the matrix that the solver asked for, and throws when the solver takes none. The
-keywords of the call are the options of one factorization, and reach `solver_factorize`;
+keywords of the call are the options of one factorization, and reach `sparse_factorize`;
 fields of the solver carry options to every call that it is passed to, where the caller
 cannot give the solver's keywords. This solver computes the LU factorization of a small
 sparse matrix as a dense one:
@@ -707,10 +707,10 @@ sparse matrix as a dense one:
 ```jldoctest solver
 julia> struct DenseSolver <: SparseArrays.SparseSolver end
 
-julia> SparseArrays.solver_matrixtype(::typeof(lu), ::DenseSolver,
+julia> SparseArrays.sparse_matrixtype(::typeof(lu), ::DenseSolver,
                ::Type{<:SparseMatrixCSC{<:Real,Ti}}) where {Ti} = SparseMatrixCSC{Float64,Ti}
 
-julia> SparseArrays.solver_factorize(::typeof(lu), ::DenseSolver, A; kws...) =
+julia> SparseArrays.sparse_factorize(::typeof(lu), ::DenseSolver, A; kws...) =
                lu(Matrix(A); kws...)
 
 julia> A = sparse([2 1 0; 0 3 1; 1 0 4]);
@@ -728,11 +728,11 @@ julia> F \ [3, 4, 5]
 The factorization can be of any type. For the functions that use one, give it methods of
 `\`, `ldiv!`, `size` and `issuccess`. The factorization can instead subtype
 [`SparseArrays.SparseFactorization`](@ref) and define one method,
-[`SparseArrays.solver_solve!`](@ref), which solves with a dense right-hand side of its own
+[`SparseArrays.sparse_ldiv!`](@ref), which solves with a dense right-hand side of its own
 element type, for a square or a rectangular matrix. SparseArrays gives it `ldiv!`, `\` and
 `/`, also for its adjoint and transpose and for a sparse right-hand side, which has a sparse
 solution, and for a square matrix `ldiv!` and `rdiv!` in place. To refactorize a
-matrix with the same pattern, it defines [`SparseArrays.solver_refactorize!`](@ref), which
+matrix with the same pattern, it defines [`SparseArrays.sparse_refactorize!`](@ref), which
 `lu!(F, A)`, `cholesky!(F, A)` and `ldlt!(F, A)` call for any form of sparse matrix `A`.
 
 The keywords of the call, without `alg`, go to the solver, which may take any. Solvers give
@@ -740,8 +740,8 @@ the ones they share the same meaning: `check`, and for `lu` `allowsingular`, as 
 `lu`; `q` for a column order given to `lu`, and `perm` for the order given to `cholesky` and
 `ldlt`; and `reuse_symbolic` for a refactorization. A solver throws an `ArgumentError` that
 names the keywords it takes for one that it does not take, and for a value that it does not
-support. [`SparseArrays.solver_factorize`](@ref) and
-[`SparseArrays.solver_refactorize!`](@ref) list them.
+support. [`SparseArrays.sparse_factorize`](@ref) and
+[`SparseArrays.sparse_refactorize!`](@ref) list them.
 
 SparseArrays takes no lock around a solve, so several tasks can solve with one factorization
 at once: a solve only reads the factorization, and keeps its scratch space in the call or in
@@ -753,9 +753,10 @@ from its structure, and compute it with the default solver: a Hermitian matrix o
 floating-point numbers takes `cholesky`, and the LU factorization if it is not positive
 definite, and a square matrix that is not triangular takes `lu`. They call more on these
 factorizations than a solve, such as `issuccess`, `logabsdet` and `ldlt!`, which the
-docstring of [`SparseArrays.default_solver`](@ref) lists. Loading a package must not change
-these results, nor that of `lu(A)`, so it adds no method to
-[`SparseArrays.default_solver`](@ref), nor to these functions for a sparse matrix.
+docstring of [`SparseArrays.sparse_solver_default`](@ref) lists. Loading a package must not
+change these results, nor that of `lu(A)`, for a matrix of types it does not define: it adds
+a method to [`SparseArrays.sparse_solver_default`](@ref) only for an element type of its
+own, such as a number type, and none to these functions for a sparse matrix.
 
 #### [Choosing a project's default solver](@id man-sparse-default-solver)
 
@@ -933,12 +934,12 @@ SparseArrays.FixedSparseVector
 
 ```@docs
 SparseArrays.SparseSolver
-SparseArrays.solver_matrixtype
-SparseArrays.solver_factorize
-SparseArrays.default_solver
+SparseArrays.sparse_matrixtype
+SparseArrays.sparse_factorize
+SparseArrays.sparse_solver_default
 SparseArrays.SparseFactorization
-SparseArrays.solver_solve!
-SparseArrays.solver_refactorize!
+SparseArrays.sparse_ldiv!
+SparseArrays.sparse_refactorize!
 SparseArrays.GilbertPeierls
 SparseArrays.SparseOrdering
 SparseArrays.SymmetricOrdering
