@@ -19,7 +19,8 @@ Procedures for particular tasks live in skills. Read the one that fits before yo
   restructure code: moves within and between files, renames, merged kernels, operand
   normalization, each step proven behaviour-neutral.
 - [`manual-page`](.agents/skills/manual-page/SKILL.md): `docs/src/index.md`, which is
-  `SparseArrays.md` in Julia's manual, and the docstrings it lists.
+  `SparseArrays.md` in Julia's manual, `docs/src/devdocs.md`, the page for the authors of
+  solvers and orderings, and the docstrings they list.
 - [`fixed-pattern`](.agents/skills/fixed-pattern/SKILL.md): `FixedSparseCSC` and
   `FixedSparseVector`. The helpers are `_checkpatternwritable`, `_is_fixed` and
   `_writablecopy`, in `src/fixed.jl`.
