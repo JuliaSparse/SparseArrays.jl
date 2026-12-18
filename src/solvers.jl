@@ -555,7 +555,8 @@ as a [`SparseArrays.SparseQ`](@ref) and defines [`SparseArrays.sparse_qmul!`](@r
 floating-point eltype `S` than `F`, such as a `B` of `Float64` and a factorization in
 `Float32`, first convert `F` with `LinearAlgebra.Factorization{S}(F)`, as for a dense
 factorization. A subtype in a narrower eltype than `Float64` or `ComplexF64` defines that
-conversion.
+conversion, unless its `sparse_ldiv!` takes arrays of any eltype, which it declares with
+[`SparseArrays.sparse_ldiv_widens`](@ref).
 
 SparseArrays takes no lock around a solve, so several tasks can solve with one factorization
 at once, and then call `sparse_ldiv!`, `size` and `Factorization{S}(F)` on it at the same
@@ -592,7 +593,9 @@ for a rectangular one they do not overlap. The keywords are those of the user's 
 A right-hand side of another element type is converted to `T` first, and `F` to a wider
 floating-point eltype than its own, as [`SparseArrays.SparseFactorization`](@ref) describes,
 if the solution or the output of `ldiv!` has one. A complex right-hand side, for a real `F`,
-is solved as its real and imaginary parts, side by side in one matrix.
+is solved as its real and imaginary parts, side by side in one matrix. A factorization that
+takes `X` and `B` of any element type declares it with
+[`SparseArrays.sparse_ldiv_widens`](@ref), and is handed them in a wider one instead.
 
 Several tasks can call it with one `F` at the same time, so it only reads `F`, as
 [`SparseArrays.SparseFactorization`](@ref) describes.
@@ -757,7 +760,7 @@ end
 # `sparse_ldiv!` takes arrays of any eltype, as that of `SparseLU` does, solves in the eltype
 # that `T` and `S` promote to, as a dense `LU` of any eltype does.
 _ldiveltype(F, ::Type{S}) where {S} =
-    _solvesinwider(F) ? promote_type(eltype(F), S) : _ldiveltype(eltype(F), S)
+    sparse_ldiv_widens(F) ? promote_type(eltype(F), S) : _ldiveltype(eltype(F), S)
 function _ldiveltype(::Type{T}, ::Type{S}) where {T,S}
     R = promote_type(T, S)
     R = T <: Real && R <: Complex ? real(R) : R
@@ -766,9 +769,32 @@ end
 # The factorization that solves in that eltype: `F` converted to it, unless its `sparse_ldiv!`
 # takes arrays of any eltype, which then saves a copy of the factors at every solve.
 _ldivfactor(F, ::Type{S}) where {S} = _converts(F, S) ? Factorization{_ldiveltype(F, S)}(F) : F
-_converts(F, ::Type{S}) where {S} = !(_ldiveltype(F, S) === eltype(F) || _solvesinwider(F))
-_solvesinwider(F) = false
-_solvesinwider(F::Union{AdjointFactorization,TransposeFactorization}) = _solvesinwider(parent(F))
+_converts(F, ::Type{S}) where {S} = !(_ldiveltype(F, S) === eltype(F) || sparse_ldiv_widens(F))
+
+"""
+    SparseArrays.sparse_ldiv_widens(F::SparseArrays.SparseFactorization) -> Bool
+
+Whether the [`SparseArrays.sparse_ldiv!`](@ref) of `F` takes an `X` and a `B` of any element
+type that the eltype of `F` promotes to, not only of its own. It is `false` unless a solver
+defines it as `true` for its factorization. `\\`, `/`, `ldiv!` and `rdiv!` then hand
+`sparse_ldiv!` arrays of the eltype that the eltype of `F` and that of the solution, or of
+the output of `ldiv!`, promote to, instead of converting `F` with
+`LinearAlgebra.Factorization{S}(F)`. A solve then makes no copy of the factors, and does not
+round a right-hand side of an eltype that `F` is not converted to, such as `BigFloat`, to
+that of `F`. A complex right-hand side, for a real `F`, is handed over in complex arrays,
+and the `workspace` of the call is passed on whatever the eltype of the arrays.
+
+The answer depends on the type of `F` only, and `F'` and `transpose(F)` answer as `F`.
+Products with a [`SparseArrays.SparseQ`](@ref) do not ask: they convert `F` and the operand
+as [`SparseArrays.sparse_qmul!`](@ref) describes.
+
+!!! warning "Experimental"
+    The interface for solvers is new in Julia 1.15 and may still change.
+"""
+sparse_ldiv_widens(F::SparseFactorization) = false
+sparse_ldiv_widens(F::Union{AdjointFactorization{<:Any,<:SparseFactorization},
+                            TransposeFactorization{<:Any,<:SparseFactorization}}) =
+    sparse_ldiv_widens(parent(F))
 
 # `F \ B` and `B / F` for a dense `B`, of any shape. For a square `F` these give what
 # LinearAlgebra's `ldiv!` and `rdiv!` of a copy of `B` give.
@@ -1230,10 +1256,12 @@ function _qrmul!(B::AbstractVecOrMat, Q::SparseQOrAdj)
 end
 
 # `op(Q) * B`, or with `right` `B * op(Q)`, in `B`, through `sparse_qmul!` or
-# `sparse_rmulq!`, with the eltypes of `_solverldiv!`. The product is checked to convert to
-# the eltype of `B` before `B` is written.
+# `sparse_rmulq!`, with the eltypes of `_solverldiv!` for an `F` that takes arrays of its
+# own eltype only, whatever `sparse_ldiv_widens` says of its solve. The product is checked
+# to convert to the eltype of `B` before `B` is written.
 function _qmulin!(B::AbstractVecOrMat, F, op, right::Bool)
-    G = _ldivfactor(F, eltype(B))
+    S = _ldiveltype(eltype(F), eltype(B))
+    G = S === eltype(F) ? F : Factorization{S}(F)
     T = eltype(G)
     if _solvable(T, B)
         _qkernel!(B, G, op, right)
