@@ -338,7 +338,7 @@ whose result is dense have none: `svd`, `svdvals`, `eigen`, `eigvals`, `schur`, 
 packages listed [at the end of this page](@ref man-sparse-external).
 
 The solves and the factorizations are described under
-[Solving linear systems](@ref man-sparse-solving). Most of them call
+[Solving linear systems](@ref man-sparse-linear-systems). Most of them call
 [SuiteSparse](https://github.com/DrTimothyAldenDavis/SuiteSparse) through
 [SuiteSparse.jl](https://github.com/JuliaSparse/SuiteSparse.jl), whose documentation
 describes its solvers.
@@ -409,7 +409,7 @@ julia> norm(A, 1), opnorm(A, 1), opnorm(A, Inf)
 (12.0, 5.0, 5.0)
 ```
 
-#### [Solving linear systems](@id man-sparse-solving)
+#### [Solving linear systems](@id man-sparse-linear-systems)
 
 `A \ b` solves with a sparse matrix `A` by a method chosen from the structure of `A`, which
 it finds in time proportional to the stored entries, and `factorize(A)` returns the
