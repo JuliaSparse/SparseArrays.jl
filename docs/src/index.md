@@ -330,13 +330,18 @@ julia> C
 
 #### [Products](@id man-sparse-products)
 
-The functions of LinearAlgebra have methods for sparse arrays. Products, `dot`, `kron` and
-the norms are implemented in this package, and the docstrings of those that behave
-differently for sparse arrays are listed under
-[Linear algebra](@ref stdlib-sparse-linalg-api). The factorizations, and the solves that use
-them, call [SuiteSparse](https://github.com/DrTimothyAldenDavis/SuiteSparse) through
+Products, `dot`, `kron`, the norms, the solves and the factorizations of LinearAlgebra have
+methods for sparse arrays, and the docstrings of those that behave differently for sparse
+arrays are listed under [Linear algebra](@ref stdlib-sparse-linalg-api). The decompositions
+whose result is dense have none: `svd`, `svdvals`, `eigen`, `eigvals`, `schur`, `pinv` and
+`nullspace` throw for a sparse matrix. Call them on `Matrix(A)`, or use one of the iterative
+packages listed [at the end of this page](@ref man-sparse-external).
+
+The solves and the factorizations are described under
+[Solving linear systems](@ref man-sparse-linear-systems). Most of them call
+[SuiteSparse](https://github.com/DrTimothyAldenDavis/SuiteSparse) through
 [SuiteSparse.jl](https://github.com/JuliaSparse/SuiteSparse.jl), whose documentation
-describes them.
+describes its solvers.
 
 SparseArrays loads SuiteSparse.jl when it is itself loaded, so that the factorizations work
 without `using SuiteSparse`. An app compiled with `juliac` bundles the libraries of the
@@ -354,10 +359,17 @@ follows the other factor:
 | a sparse matrix | `SparseMatrixCSC` |
 | a `Diagonal`, `Bidiagonal`, `Tridiagonal` or `SymTridiagonal` matrix | `SparseMatrixCSC` |
 
+A `Symmetric`, `Hermitian` or triangular wrapper of a sparse matrix multiplies as the
+sparse matrix it stands for, and the product of two triangles of the same kind is again
+that triangle of a sparse matrix. The product with a sparse vector has `Int` indices,
+whatever the index types of its factors.
+
 `mul!(y, A, x)` writes the product into `y`, and `mul!(y, A, x, α, β)` computes
-`A*x*α + y*β` in place. A sparse destination is supported only for
+`A*x*α + y*β` in place. A sparse destination takes the product of two sparse matrices, and
 [scaling by a `Diagonal`](@ref SparseArrays.mul!(::SparseArrays.AbstractSparseMatrixCSC, ::SparseArrays.AbstractSparseMatrixCSC, ::SparseArrays.Diagonal, ::Number, ::Number))
-or a number. Products with `A'` and `transpose(A)` do not materialize the transpose when
+or a number, and its pattern becomes that of the result. A product with a dense factor is
+dense: written into a sparse destination it is stored entry by entry, so give it a dense
+one. Products with `A'` and `transpose(A)` do not materialize the transpose when
 the other factor is dense or a sparse vector: see
 [Lazy `transpose` and `adjoint`](@ref man-sparse-lazy-transpose).
 
@@ -389,11 +401,53 @@ julia> dot(x, A, x)
   for `p` equal to `1` or `Inf` estimates the norm of the inverse from a factorization. The
   2-norm condition number is not available; use `cond(Array(A))` for a matrix small enough.
 - [`inv(A)`](@ref inv(::SparseArrays.AbstractSparseMatrixCSC)) throws, since the inverse
-  is usually dense: solve with `A \ B` instead.
+  is usually dense: solve with `A \ B` instead. `inv` of a factorization, of a view or of a
+  `Symmetric` or `Hermitian` wrapper returns the dense inverse.
 
 ```jldoctest sparselinalg
 julia> norm(A, 1), opnorm(A, 1), opnorm(A, Inf)
 (12.0, 5.0, 5.0)
+```
+
+#### [Solving linear systems](@id man-sparse-linear-systems)
+
+`A \ b` solves with a sparse matrix `A` by a method chosen from the structure of `A`, which
+it reads from the stored values in time proportional to their number, so a symmetric matrix
+needs no `Symmetric` wrapper. `factorize(A)` returns the factorization that `\` solves with:
+
+| `A` is | `A \ b` takes | `factorize(A)` returns |
+|:-------|:--------------|:----------------------|
+| diagonal | a division by the diagonal | a `Diagonal` |
+| lower or upper triangular | a substitution | a `LowerTriangular` or an `UpperTriangular` |
+| Hermitian, of floating-point numbers | `cholesky`, and `lu` if `A` is not positive definite | the factorization of `cholesky`, of `ldlt` if `A` is not positive definite, and of `lu` if that fails too |
+| square, otherwise | `lu` | the factorization of `lu` |
+| tall | `qr`, for the least-squares solution | the factorization of `qr` |
+| wide | `lq`, for the solution of least norm | the factorization of `lq` |
+
+The Hermitian row applies where a sparse solver computes `cholesky`, which is for
+SuiteSparse.jl's element types; any other Hermitian matrix, such as one of integers or of
+`BigFloat`, takes `lu`. [Choosing a solver](@ref man-sparse-choosing-solver) says which
+solver computes each factorization, and what happens where none does.
+
+- `A' \ b` and `transpose(A) \ b` choose in the same way, and so do `b' / A` and `B / A`,
+  which solve with the adjoint of `A`.
+- The solution for a dense right-hand side is dense, and has the element type that the dense
+  `A \ b` has. A factorization solves in its own element type instead: with SuiteSparse.jl,
+  whose `lu` works in double precision, `lu(A) \ b` is `Float64` for a matrix of `Float32`.
+- `A` may be a view of whole columns, an adjoint or transpose, or a `Symmetric` or
+  `Hermitian` wrapper of a sparse matrix. A `Symmetric` or `Hermitian` matrix is solved in
+  floating point, also where it is diagonal or triangular.
+- `det(A)`, `logdet(A)` and `logabsdet(A)` take the diagonal of a triangular matrix, and
+  otherwise the factorization of `lu`, or for a `Symmetric` or `Hermitian` matrix that of
+  `cholesky`, and of `lu` if `A` is not positive definite.
+- `isposdef(A)` is whether `A` is Hermitian and its `cholesky` succeeds.
+
+```jldoctest sparselinalg
+julia> A \ x ≈ [0.28, 0.44, 0.68]
+true
+
+julia> factorize(sparse([2.0 0 0; 1 3 0; 0 1 4])) isa LowerTriangular
+true
 ```
 
 #### [Sparse right-hand sides](@id man-sparse-rhs)
@@ -529,14 +583,14 @@ ERROR: ArgumentError: number of rows (m = 200) does not fit in Ti = Int8
 `transpose(A)` and `A'` do not copy; they return `Transpose` and `Adjoint` wrappers around
 `A`. What happens to a wrapper depends on the function:
 
-- Products with dense vectors and matrices (including `mul!`) and with sparse vectors, `\`,
-  `==`, and `A'[i, :]`, which is a column slice of `A`, work on the wrapper without
-  materializing the transpose.
-- Products with another sparse matrix, broadcasting (which includes `+` and `-`), `map`,
-  concatenation, `kron` and `findnz` first copy the wrapper into a new `SparseMatrixCSC`,
-  in time proportional to `nnz(A)`, on every call.
-- Other functions, such as `sum`, `norm` and indexing other than by row, reach generic
-  `AbstractMatrix` methods that visit the wrapper element by element.
+- Products with dense vectors and matrices (including `mul!`) and with sparse vectors, `\`
+  with a dense right-hand side, `==`, indexing, and the reductions, such as `sum`,
+  `maximum` and `norm`, work on the wrapper without materializing the transpose.
+- Products with another sparse matrix, `\` with a sparse right-hand side, broadcasting
+  (which includes `+` and `-`), `map`, concatenation, `kron` and `findnz` first copy the
+  wrapper into a new `SparseMatrixCSC`, in time proportional to `nnz(A)`, on every call.
+- Other functions, such as `opnorm`, reach generic `AbstractMatrix` methods that visit the
+  wrapper element by element. So do the reductions of a `Symmetric` or `Hermitian` wrapper.
 
 When a transposed matrix is used more than once, or is passed to code outside the first
 group, materialize it with `copy`, or with `sparse` when the argument may or may not be a
@@ -608,14 +662,15 @@ qualifies. For other element types:
   by another, but not indexed at an entry that is not stored.
 - `c * A`, `A * c` and `A / c` are defined for a scalar `c` that is a `Number`. For any
   other element type, use `map` or broadcasting.
-- The sparse factorizations work in real and complex floating
-  point. A matrix of integers or rationals is converted to `Float64` first. So `\`, `det`
-  and `logabsdet` of a matrix of rationals return floating point unless it is triangular,
-  where those of a dense square matrix of rationals are exact. A matrix of another element
-  type, such as `BigFloat`, is factorized in its own arithmetic: `lu`, and `\` with a square
-  one, by `SparseArrays.sparselu`, and `qr`, `lq`, `cholesky` and `bunchkaufman` by
-  LinearAlgebra's dense factorizations of a dense copy, which they return, as with
-  [`SparseArrays.DenseSolver`](@ref).
+- The product of a sparse matrix with a sparse vector also multiplies an element by `true`,
+  so an element type that is not a `Number` needs `*(::T, ::Bool)` for it. The products
+  with a dense vector and with another sparse matrix do not.
+- A factorization works in the element type of its solver, which
+  [Choosing a solver](@ref man-sparse-choosing-solver) lists. SuiteSparse.jl's solvers
+  work in floating point, and convert a matrix of integers or rationals to `Float64`
+  first: with them, `\`, `det` and `logabsdet` of a matrix of rationals return floating
+  point unless it is triangular, where those of a dense square matrix of rationals are
+  exact.
 
 ### [Sparse arrays with a fixed pattern](@id man-sparse-fixed)
 
@@ -686,7 +741,7 @@ true
 ```
 
 The factorizations accept a fixed matrix, which is what makes reusing a symbolic
-factorization safe: see "Reusing a factorization" on the Sparse Linear Solvers page.
+factorization safe: see "Reusing a factorization" in the documentation of SuiteSparse.jl.
 
 ### [Choosing a solver](@id man-sparse-choosing-solver)
 
@@ -708,6 +763,23 @@ takes it:
 
 `\`, `factorize`, `lq`, `det`, `logdet`, `logabsdet`, `isposdef`, `rank` and `cond` of a
 sparse matrix compute their factorizations with the default solvers too.
+
+SuiteSparse.jl's solvers take a matrix of real or complex floating-point numbers up to
+double precision, and of machine integers or rationals of them, which they convert to
+double precision; UMFPACK and SPQR take it with `Int32` or `Int64` indices only. For any
+other matrix, such as one of `BigFloat`, of dual numbers or with `Int16` indices, and for
+every matrix where SuiteSparse.jl is not loaded, the solvers of SparseArrays compute:
+
+| Factorization | SuiteSparse.jl | SparseArrays |
+|:--------------|:---------------|:-------------|
+| `lu` | UMFPACK | `GenericSparseLU`: sparse, in the element type of the matrix |
+| `cholesky` | CHOLMOD | `DenseSolver`: a dense factorization of a dense copy |
+| `ldlt` | CHOLMOD | none: it throws |
+| `qr`, and `lq` through it | SPQR | `DenseSolver` |
+| `bunchkaufman` | none | `DenseSolver`, for every matrix |
+
+A dense copy of an `m×n` matrix holds `m*n` entries. `rank` needs a `qr` that reveals the
+rank, so it throws where SPQR does not take the matrix.
 
 ```jldoctest
 julia> A = sparse([4.0 1 0; 1 3 1; 0 1 2]);
@@ -886,7 +958,7 @@ SparseArrays.sparselu
 SparseArrays.SparseLU
 ```
 
-## Noteworthy External Sparse Packages
+## [Noteworthy External Sparse Packages](@id man-sparse-external)
 
 Other Julia packages provide further sparse formats and operations:
 
