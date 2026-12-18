@@ -954,10 +954,11 @@ pattern instead, and `mul!` throws, with `C` unchanged, if a nonzero of the resu
 outside it. As for a dense destination, `C` must not share memory with `A` or `D`: scale
 `A` in place with `rmul!(A, D)` or `lmul!(D, A)`.
 
-A sparse destination is supported for scaling only, by a `Diagonal` here or by a number
-with `mul!(C, A, b)`. Form other products of sparse matrices with `*`. With a dense
-destination, `mul!(C, A, B, α, β)` takes a sparse `A` and a dense `B`, or the other way
-round, and reads the adjoint or transpose of a sparse factor in place.
+A sparse destination also takes scaling by a number, with `mul!(C, A, b)`, and the product
+of two sparse matrices, with `mul!(C, A, B, α, β)`, whose pattern becomes that of
+`A*B*α + C*β`. With a dense destination, `mul!(C, A, B, α, β)` takes a sparse `A` and a
+dense `B`, or the other way round, and reads the adjoint or transpose of a sparse factor in
+place.
 """
 function mul!(C::AbstractSparseMatrixCSC, A::AbstractSparseMatrixCSC, D::Diagonal, alpha::Number, beta::Number)
     LinearAlgebra.checkaliasing(C, A)

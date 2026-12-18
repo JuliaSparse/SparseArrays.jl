@@ -1104,7 +1104,8 @@ its buffers are resized to hold `nnz(A) * nnz(B)` entries, so a `C` from an earl
 with operands of the same number of stored entries is reused without growing.
 
 `C` must be a `SparseMatrixCSC`, and a `SparseVector` for two sparse vectors. A
-fixed-pattern destination is not accepted, since the pattern of `C` is replaced. The other
+fixed-pattern destination does not take this method, since the pattern of `C` is replaced:
+it is written entry by entry by LinearAlgebra's method, within its own pattern. The other
 factors accepted by [`kron`](@ref kron(::SparseArrays.AbstractSparseMatrixCSC, ::SparseArrays.AbstractSparseMatrixCSC))
 are accepted here too.
 """
