@@ -388,6 +388,16 @@ function SparseArrays.sparse_ldiv!(X::StridedVecOrMat{T}, F::MockQR{T}, B::Strid
         (m == n && X === B || !Base.mightalias(X, B)) || error("not the arrays promised")
     return copyto!(X, op(F.A) \ B)
 end
+# its `Q` is that of the dense QR factorization of `A`
+Base.getproperty(F::MockQR, d::Symbol) = d === :Q ? SparseArrays.SparseQ(F) : getfield(F, d)
+function SparseArrays.sparse_qmul!(B::StridedVecOrMat{T}, F::MockQR{T}, op) where {T}
+    size(B, 1) == size(F, 1) && (size(B, 1) <= 1 || stride(B, 1) == 1) || error("not the array promised")
+    return LinearAlgebra.lmul!(op(LinearAlgebra.qr(F.A).Q), B)
+end
+function SparseArrays.sparse_rmulq!(C::StridedMatrix{T}, F::MockQR{T}, op) where {T}
+    size(C, 2) == size(F, 1) && (size(C, 1) <= 1 || stride(C, 1) == 1) || error("not the array promised")
+    return LinearAlgebra.rmul!(C, op(LinearAlgebra.qr(F.A).Q))
+end
 
 # Orderings that reverse the columns of a block, and check that they are handed the
 # one-based pattern that the interface promises. The symmetric one returns `result`, and

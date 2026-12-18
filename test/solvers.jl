@@ -209,6 +209,37 @@ end
     @test F32 \ b == MockQR{Float64,Int}(Float32.(D)) \ b
 end
 
+@testset "the Q of a QR and an LQ factorization, through sparse_qmul!" begin
+    D = [1.0 2 0; 0 3 1; 4 0 5; 1 1 1]
+    F = MockQR(sparse(D))
+    Q, Qd = F.Q, qr(D).Q
+    b, B = [1.0, 2, 3, 4], [1.0 2; 3 4; 5 6]
+    @test @inferred(Q * b) ≈ Qd * b
+    @test @inferred(Q' * (b * im)) ≈ Qd' * (b * im)
+    # the thin shapes and a sparse operand
+    @test Q * B ≈ Qd * B && B' * Q' ≈ B' * Qd'
+    @test (sparse([b 2b]') * Q)::Matrix ≈ [b 2b]' * Qd
+    # from the right through `sparse_rmulq!`, for a complex operand too, and through the
+    # method for any factorization, which multiplies from the left
+    @test ([b 2b]' * im) * Q' ≈ ([b 2b]' * im) * Qd'
+    @test SparseArrays._rmulq_viaq!(Matrix([b 2b]'), F, adjoint) ≈ [b 2b]' * Qd'
+    @test_throws DimensionMismatch Q' * B
+    # the thin Q: columns for QR, rows for LQ
+    L, Ld = SparseArrays.SparseQ(F'), lq(D').Q
+    @test size(L) == size(Ld) && Matrix(L) ≈ Matrix(Ld) && Matrix(Q) ≈ Matrix(Qd)
+    @test L' * B ≈ Ld' * B && B' * L ≈ B' * Ld
+    # a call that throws leaves its operand as it was: one that cannot hold the product, and
+    # a product that does not convert to the eltype of the operand in its second column
+    Dg = Diagonal([1.0, 2, 3, 4])
+    @test_throws MethodError lmul!(Q, Dg)
+    @test_throws MethodError rmul!(Dg, Q)
+    @test Dg == Diagonal([1.0, 2, 3, 4])
+    P = MockQR(sparse([0.0 1 0 0; 1 0 0 0; 0 0 1 1; 0 0 1 -1])).Q
+    C = Complex{Int}[1 0; 2 0; 0 1; 0 0]
+    @test_throws InexactError lmul!(P, C)
+    @test C == Complex{Int}[1 0; 2 0; 0 1; 0 0]
+end
+
 @testset "refactorizing" begin
     D = [4.0 1 0; 2 3 1; 0 1 5]
     F = MockLU(sparse(D))

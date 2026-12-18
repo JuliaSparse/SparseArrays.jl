@@ -81,7 +81,7 @@ Changes on `main` that no release branch has yet.
   `SparseArrays.rcond` gives a solver's own estimate of the reciprocal condition number, and
   `SparseArrays.sparse_workspace(F)` gives the workspace with which `ldiv!` and `rdiv!` solve
   without allocating, for a factorization of any solver ([#1278], [#1279], [#1290], [#1303],
-  [#1304], [#1306], [#1307]).
+  [#1304], [#1306], [#1307], [#1311]).
 * **New:** `rank` of a sparse matrix takes `atol` and `rtol`, as dense `rank` does, with a
   tolerance measured on the norms of columns rather than on singular values ([#1309]).
 * **Changed:** `rank` and `cond` of a view, an adjoint or transpose, or a `Symmetric` or
@@ -89,6 +89,14 @@ Changes on `main` that no release branch has yet.
   threw. `cond(A, 1)` and `cond(A, Inf)` of a view or a `Symmetric` or `Hermitian` sparse
   matrix are the estimate of sparse `cond`, which can fall below the exact value, instead
   of the exact value from a dense inverse ([#1310]).
+* **Changed:** The `Q` of a sparse `qr` or `lq` is a `SparseArrays.SparseQ`, and `Matrix` of
+  the `Q` of `lq` is the thin `Q`, its first `min(m, n)` rows, as for dense `lq`, instead of
+  the square `Q`. `lmul!` and `rmul!` with it take any strided or sparse operand, such as an
+  adjoint or a sparse matrix, and a product with an operand of an eltype such as `BigFloat` is
+  computed in the eltype of `Q`, as `F \ B` is ([#1311], [JuliaSparse/SuiteSparse.jl#117]).
+* **Faster:** Products with the `Q` of a sparse `qr` or `lq`, and solves with a rectangular
+  sparse matrix, most of all with many columns ([JuliaSparse/SuiteSparse.jl#111],
+  [JuliaSparse/SuiteSparse.jl#117]).
 
 ### Upgrading from v1.14
 
@@ -121,6 +129,12 @@ A \ Array(B)  # Matrix{Float64}, as in v1.14
 * `cond(A, 1)` and `cond(A, Inf)` of a view or a `Symmetric` or `Hermitian` sparse matrix are
   the estimate of sparse `cond`, which can fall below the exact value. Use
   `cond(Matrix(A), p)` for the exact value ([#1310]).
+* `Matrix(lq(A).Q)` of a sparse `m×n` `A` is `min(m, n)×n`, as for dense `lq`; it was `n×n`.
+  `lq(A).Q` is no longer an `AdjointQ` of the `Q` of `qr(A')`, so `parent(lq(A).Q)` throws, as
+  for dense `lq`, and `lq(A).Q'` is an `AdjointQ`; use `lq(A)'.Q` for the `Q` of `qr(A')`.
+  The `Q` of a sparse `qr` is a `SparseArrays.SparseQ`. `SuiteSparse.SPQR.QRSparseQ` remains
+  as an alias of its type, with `Q.factors`, `Q.τ` and `Q.n`, but has no constructor, and a
+  `QRSparse` has no field `Q` ([#1311], [JuliaSparse/SuiteSparse.jl#117]).
 
 ## Julia v1.14
 
@@ -1076,6 +1090,7 @@ Released with Julia v1.0.0 on 2018-08-08. SuiteSparse 4.4.5.
 [#1307]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1307
 [#1309]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1309
 [#1310]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1310
+[#1311]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1311
 [JuliaLang/julia#24980]: https://github.com/JuliaLang/julia/pull/24980
 [JuliaLang/julia#28242]: https://github.com/JuliaLang/julia/pull/28242
 [JuliaLang/julia#28469]: https://github.com/JuliaLang/julia/pull/28469
@@ -1152,3 +1167,5 @@ Released with Julia v1.0.0 on 2018-08-08. SuiteSparse 4.4.5.
 [JuliaLang/julia#49266]: https://github.com/JuliaLang/julia/pull/49266
 [JuliaSparse/SuiteSparse.jl#101]: https://github.com/JuliaSparse/SuiteSparse.jl/pull/101
 [JuliaSparse/SuiteSparse.jl#104]: https://github.com/JuliaSparse/SuiteSparse.jl/pull/104
+[JuliaSparse/SuiteSparse.jl#111]: https://github.com/JuliaSparse/SuiteSparse.jl/pull/111
+[JuliaSparse/SuiteSparse.jl#117]: https://github.com/JuliaSparse/SuiteSparse.jl/pull/117

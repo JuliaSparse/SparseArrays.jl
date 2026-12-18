@@ -752,7 +752,13 @@ the keyword `workspace`: `ldiv!(x, F, b; workspace)` and `rdiv!(B, F; workspace)
 factorization of a Hermitian matrix by a low-rank modification, it defines
 [`SparseArrays.sparse_lowrankupdate!`](@ref), [`SparseArrays.sparse_lowrankdowndate!`](@ref)
 and `copy`: SparseArrays gives `lowrankupdate!`, `lowrankdowndate!`, `lowrankupdate` and
-`lowrankdowndate`, with any vector or matrix.
+`lowrankdowndate`, with any vector or matrix. A QR factorization returns its `Q` as a
+[`SparseArrays.SparseQ`](@ref), and that of its adjoint, the LQ factorization, too. It
+defines [`SparseArrays.sparse_qmul!`](@ref), which multiplies a dense operand of its element
+type by `Q` or `Q'` from the left: SparseArrays gives every product with `Q` and `Q'`, and
+`Matrix(Q)`. One that can also apply `Q` to the rows of an operand in place defines
+[`SparseArrays.sparse_rmulq!`](@ref), which products from the right then call instead of
+`sparse_qmul!` on a transposed copy.
 
 The keywords of the call, without `alg`, go to the solver, which may take any. Solvers give
 the ones they share the same meaning: `check`, and for `lu` `allowsingular`, as for dense
@@ -971,6 +977,9 @@ SparseArrays.rcond
 SparseArrays.sparse_workspace
 SparseArrays.sparse_lowrankupdate!
 SparseArrays.sparse_lowrankdowndate!
+SparseArrays.SparseQ
+SparseArrays.sparse_qmul!
+SparseArrays.sparse_rmulq!
 SparseArrays.GenericSparseLU
 SparseArrays.SparseOrdering
 SparseArrays.SymmetricOrdering
