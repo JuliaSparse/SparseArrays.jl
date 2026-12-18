@@ -688,124 +688,39 @@ true
 The factorizations accept a fixed matrix, which is what makes reusing a symbolic
 factorization safe: see "Reusing a factorization" on the Sparse Linear Solvers page.
 
-### [Adding a solver](@id man-sparse-solvers)
+### [Choosing a solver](@id man-sparse-choosing-solver)
 
 !!! warning "Experimental"
-    The interface for solvers is new in Julia 1.15 and may still change.
+    Choosing a solver is new in Julia 1.15 and experimental: it may change, or be removed,
+    in a later release, without a deprecation.
 
 `lu`, `cholesky`, `ldlt`, `qr` and `bunchkaufman` of a sparse matrix take the solver that
-computes the factorization as the keyword `alg`. Without it, they use the default solver for
-the element and index type of the matrix. `lu` and `qr` of a `Symmetric` or `Hermitian`
-matrix hand that wrapper to a solver that takes it, so that the solver can make use of the
-symmetry, and the full matrix to any other.
+computes the factorization as the keyword `alg`, and its options as the other keywords of
+the call. Without `alg`, they take the default solver of the matrix, the first of these that
+takes it:
 
-A package provides a solver with a type and two methods. The type is a subtype of
-[`SparseArrays.SparseSolver`](@ref). [`SparseArrays.sparse_matrixtype`](@ref) says which
-matrices the solver takes, and in which element and index types, and
-[`SparseArrays.sparse_factorize`](@ref) factorizes one. SparseArrays does the rest: it turns
-a view, an adjoint, a `Symmetric` or `Hermitian` wrapper or a matrix of another element type
-into the matrix that the solver asked for, and throws when the solver takes none. The
-keywords of the call are the options of one factorization, and reach `sparse_factorize`;
-fields of the solver carry options to every call that it is passed to, where the caller
-cannot give the solver's keywords. This solver computes the LU factorization of a small
-sparse matrix as a dense one:
+1. the solver that the [project names](@ref man-sparse-default-solver), if it names one;
+2. a solver of SuiteSparse.jl, for the [element types](@ref man-sparse-eltype) that it
+   takes: UMFPACK for `lu`, CHOLMOD for `cholesky` and `ldlt`, and SPQR for `qr`;
+3. a solver of SparseArrays: [`SparseArrays.GenericSparseLU`](@ref) for `lu`, and
+   [`SparseArrays.DenseSolver`](@ref) for `cholesky`, `qr` and `bunchkaufman`. `ldlt` has
+   none.
 
-```jldoctest solver
-julia> struct SmallSolver <: SparseArrays.SparseSolver end
+`\`, `factorize`, `lq`, `det`, `logdet`, `logabsdet`, `isposdef`, `rank` and `cond` of a
+sparse matrix compute their factorizations with the default solvers too.
 
-julia> SparseArrays.sparse_matrixtype(::typeof(lu), ::SmallSolver,
-               ::Type{<:SparseMatrixCSC{<:Real,Ti}}) where {Ti} = SparseMatrixCSC{Float64,Ti}
+```jldoctest
+julia> A = sparse([4.0 1 0; 1 3 1; 0 1 2]);
 
-julia> SparseArrays.sparse_factorize(::typeof(lu), ::SmallSolver, A; kws...) =
-               lu(Matrix(A); kws...)
+julia> typeof(lu(A; alg = SparseArrays.GenericSparseLU()))
+SparseArrays.SparseLU{Float64, Int64}
 
-julia> A = sparse([2 1 0; 0 3 1; 1 0 4]);
-
-julia> F = lu(A; alg = SmallSolver()); typeof(F)
-LU{Float64, Matrix{Float64}, Vector{Int64}}
-
-julia> F \ [3, 4, 5]
-3-element Vector{Float64}:
- 1.0
- 1.0
- 1.0
+julia> typeof(cholesky(A; alg = SparseArrays.DenseSolver()))
+Cholesky{Float64, Matrix{Float64}}
 ```
 
-The factorization can be of any type. For the functions that use one, give it methods of
-`\`, `ldiv!`, `size` and `issuccess`. The factorization can instead subtype
-[`SparseArrays.SparseFactorization`](@ref) and define one method,
-[`SparseArrays.sparse_ldiv!`](@ref), which solves with a dense right-hand side of its own
-element type, for a square or a rectangular matrix. SparseArrays gives it `ldiv!`, `\` and
-`/`, also for its adjoint and transpose and for a sparse right-hand side, which has a sparse
-solution, and for a square matrix `ldiv!` and `rdiv!` in place. One whose `sparse_ldiv!`
-takes arrays of any element type declares it with [`SparseArrays.sparse_ldiv_widens`](@ref),
-and then solves for a right-hand side of a wider element type, such as `BigFloat`, in that
-type and without a copy of its factors. To refactorize a
-matrix with the same pattern, it defines [`SparseArrays.sparse_refactorize!`](@ref), which
-`lu!(F, A)`, `cholesky!(F, A)` and `ldlt!(F, A)` call for any form of sparse matrix `A`. For
-determinants, it defines [`SparseArrays.sparse_logabsdet`](@ref), and
-[`SparseArrays.sparse_det`](@ref) where it computes the determinant otherwise than from its
-logarithm: SparseArrays gives `det`, `logdet` and `logabsdet` of the factorization, its
-adjoint and its transpose, and `issuccess` of the adjoint and transpose. A factorization
-that reveals the rank, such as that of `qr`, defines [`SparseArrays.sparse_rank`](@ref),
-which gives `rank` of the factorization, its adjoint and its transpose, and `rank` of a
-sparse matrix. One with the solver's own estimate of the reciprocal condition number defines
-[`SparseArrays.sparse_rcond`](@ref), which gives [`SparseArrays.rcond`](@ref). A `cholesky`
-factorization defines `LinearAlgebra.isposdef`, as `Cholesky` and `CHOLMOD.Factor` do,
-which `isposdef` of a sparse matrix calls. A factorization that solves with scratch space
-defines [`SparseArrays.sparse_workspace`](@ref), and its `sparse_ldiv!` takes that space as
-the keyword `workspace`: `ldiv!(x, F, b; workspace)` and `rdiv!(B, F; workspace)` with
-`workspace = SparseArrays.sparse_workspace(F)` then solve without allocating. To update the
-factorization of a Hermitian matrix by a low-rank modification, it defines
-[`SparseArrays.sparse_lowrankupdate!`](@ref), [`SparseArrays.sparse_lowrankdowndate!`](@ref)
-and `copy`: SparseArrays gives `lowrankupdate!`, `lowrankdowndate!`, `lowrankupdate` and
-`lowrankdowndate`, with any vector or matrix. A QR factorization returns its `Q` as a
-[`SparseArrays.SparseQ`](@ref), and that of its adjoint, the LQ factorization, too. It
-defines [`SparseArrays.sparse_qmul!`](@ref), which multiplies a dense operand of its element
-type by `Q` or `Q'` from the left: SparseArrays gives every product with `Q` and `Q'`, and
-`Matrix(Q)`. One that can also apply `Q` to the rows of an operand in place defines
-[`SparseArrays.sparse_rmulq!`](@ref), which products from the right then call instead of
-`sparse_qmul!` on a transposed copy, and for `det(Q)` [`SparseArrays.sparse_qdet`](@ref).
-
-The keywords of the call, without `alg`, go to the solver, which may take any. Solvers give
-the ones they share the same meaning: `check`, and for `lu` `allowsingular`, as for dense
-`lu`; `q` for a column order given to `lu`, and `perm` for the order given to `cholesky` and
-`ldlt`; and `reuse_symbolic` for a refactorization. A solver throws an `ArgumentError` that
-names the keywords it takes for one that it does not take, with
-[`SparseArrays.throw_solver_keywords`](@ref), and for a value that it does not
-support. [`SparseArrays.sparse_factorize`](@ref) and
-[`SparseArrays.sparse_refactorize!`](@ref) list them.
-
-SparseArrays takes no lock around a solve, so several tasks can solve with one factorization
-at once: a solve only reads the factorization, and keeps its scratch space in the call or in
-a workspace passed as a keyword. A refactorization writes the factorization, and neither
-SparseArrays nor a user runs one while another task uses it. A solve writes its workspace,
-so each task makes its own with `sparse_workspace`: tasks that share one get wrong results,
-without an error.
-
-`\`, `factorize`, `det`, `logdet` and `logabsdet` of a sparse matrix choose the factorization
-from its structure, and compute it with the default solver: a Hermitian matrix of
-floating-point numbers takes `cholesky`, and the LU factorization if it is not positive
-definite, and a square matrix that is not triangular takes `lu`. They call more on these
-factorizations than a solve, such as `issuccess`, `logabsdet` and `ldlt!`, which the
-docstring of [`SparseArrays.sparse_solver_default`](@ref) lists. Loading a package must not
-change these results, nor that of `lu(A)`, for a matrix of types it does not define: it adds
-a method to [`SparseArrays.sparse_solver_default`](@ref) only for an element type of its
-own, such as a number type, and none to these functions for a sparse matrix.
-
-SparseArrays ships tests of what this section asks of a solver, which a package runs on its
-own solver from its test suite. `test_solver` builds small matrices of the element and index
-types given, factorizes them with the solver, and tests the factorization, each hook that it
-defines, and, with `default = true`, what a default solver's factorizations support:
-
-```julia
-using SparseArrays, LinearAlgebra, Test
-include(joinpath(pkgdir(SparseArrays), "test", "SolverInterfaceTests.jl"))
-using .SolverInterfaceTests
-
-test_solver(MySolver(), lu)
-test_solver(MySolver(), cholesky; eltype = ComplexF64, indtype = Int32, default = true)
-```
+A package adds a solver, or an ordering for [`SparseArrays.sparselu`](@ref), through the
+interfaces that the [developer documentation](@ref man-sparse-devdocs) describes.
 
 #### [Choosing a project's default solver](@id man-sparse-default-solver)
 
@@ -847,47 +762,6 @@ up among the loaded packages when it is first used, and the factorization throws
 package is not loaded: loading a package still changes no default. As its type is not known
 when SparseArrays is compiled, `lu(A)` is then not inferred. A preference that SparseArrays
 does not have is a warning as it is precompiled, and one that names no solver an error.
-
-#### [Adding an ordering](@id man-sparse-orderings)
-
-!!! warning "Experimental"
-    The interface for orderings is new in Julia 1.15 and may still change.
-
-Sparse solvers written in Julia order the columns of a matrix to reduce the fill of its
-factors: [`SparseArrays.sparselu`](@ref) orders each of its diagonal blocks. A package
-provides an ordering with a type and a method of [`SparseArrays.ordering_permute!`](@ref),
-which orders a pattern. The type subtypes [`SparseArrays.SymmetricOrdering`](@ref) for an
-ordering of a square pattern `B` that orders `B + Bᵀ`, for pivots on the diagonal: it is given
-the pattern of `B`, which need not be symmetric, and forms `B + Bᵀ` itself where it needs to.
-Or it subtypes [`SparseArrays.ColumnOrdering`](@ref) for an ordering of the columns for any row
-pivoting, which a solver can also ask to order a rectangular pattern; for that the interface
-pads the pattern to a square one, unless the package orders it directly.
-
-A solver that takes an ordering from its caller takes it as the keyword `ordering`, as
-`sparselu` and `lu` with `alg = SparseArrays.GenericSparseLU()` do. This ordering takes the
-columns with the fewest entries first:
-
-```jldoctest solver
-julia> struct FewestFirst <: SparseArrays.ColumnOrdering end
-
-julia> function SparseArrays.ordering_permute!(perm::Vector{Int}, ::FewestFirst,
-                                               colptr::Vector{Int}, rowval::Vector{Int})
-           sortperm!(perm, diff(colptr))
-           return missing
-       end
-
-julia> n = 20; A = sparse([1:n; fill(1, n - 1); 2:n], [1:n; 2:n; fill(1, n - 1)], 4.0);
-
-julia> nnz(lu(A; alg = SparseArrays.GenericSparseLU(), ordering = :natural).L)
-210
-
-julia> nnz(lu(A; alg = SparseArrays.GenericSparseLU(), ordering = FewestFirst()).L)
-39
-```
-
-A solver takes the orderings that [`SparseArrays.default_ordering`](@ref) gives, AMD and
-COLAMD once SuiteSparse.jl is loaded, when its caller names none; for `sparselu` that is the
-default `ordering = :auto`, and the values `:amd` and `:colamd`.
 
 ```@meta
 DocTestSetup = nothing
@@ -986,35 +860,10 @@ SparseArrays.FixedSparseVector
 ### Solvers (experimental)
 
 ```@docs
-SparseArrays.SparseSolver
-SparseArrays.sparse_matrixtype
-SparseArrays.sparse_factorize
-SparseArrays.throw_solver_keywords
-SparseArrays.sparse_solver_default
-SparseArrays.SparseFactorization
-SparseArrays.sparse_ldiv!
-SparseArrays.sparse_ldiv
-SparseArrays.sparse_ldiv_widens
-SparseArrays.sparse_refactorize!
-SparseArrays.sparse_logabsdet
-SparseArrays.sparse_det
-SparseArrays.sparse_rank
-SparseArrays.sparse_rcond
-SparseArrays.rcond
-SparseArrays.sparse_workspace
-SparseArrays.sparse_lowrankupdate!
-SparseArrays.sparse_lowrankdowndate!
-SparseArrays.SparseQ
-SparseArrays.sparse_qmul!
-SparseArrays.sparse_rmulq!
-SparseArrays.sparse_qdet
 SparseArrays.GenericSparseLU
 SparseArrays.DenseSolver
-SparseArrays.SparseOrdering
-SparseArrays.SymmetricOrdering
-SparseArrays.ColumnOrdering
-SparseArrays.ordering_permute!
-SparseArrays.default_ordering
+SparseArrays.rcond
+SparseArrays.sparse_workspace
 ```
 
 ### [Linear algebra](@id stdlib-sparse-linalg-api)

@@ -1,6 +1,7 @@
 # This file is a part of Julia. License is MIT: https://julialang.org/license
 
-# The interface that solvers plug into: `lu`, `cholesky`, `ldlt`, `qr` and `bunchkaufman` of
+# The interface that solvers plug into, which `docs/src/devdocs.md` documents with the
+# docstrings here: `lu`, `cholesky`, `ldlt`, `qr` and `bunchkaufman` of
 # a sparse matrix take the solver that factorizes it as the keyword `alg`, and otherwise the
 # default one.
 # SparseArrays owns these entry methods: they convert any form of sparse matrix to the one
@@ -47,7 +48,8 @@ a caller that chooses the solver but cannot give the call its keywords.
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
 
-See [Adding a solver](@ref man-sparse-solvers).
+See [Choosing a solver](@ref man-sparse-choosing-solver), and for a package that provides
+one [Adding a solver](@ref man-sparse-solvers).
 """
 abstract type SparseSolver <: LinearAlgebra.Algorithm end
 
@@ -57,7 +59,9 @@ abstract type SparseSolver <: LinearAlgebra.Algorithm end
 The type of matrix in which the solver `alg` computes the factorization `f`, one of `lu`,
 `cholesky`, `ldlt`, `qr` and `bunchkaufman`, of a matrix of type `MT`, or `nothing`, the
 default, if it does not factorize one. The matrix is converted to that type, which is how a
-solver that works in double precision takes a matrix of integers.
+solver that works in double precision takes a matrix of integers. The answer depends on
+`f` and the types of `alg` and `MT` only, never on a value, so that the solver of a call is
+inferred, and an app that calls it can be trimmed.
 
 `MT` is a `SparseMatrixCSC{Tv,Ti}` for `lu` and `qr`, or a wrapper, below. For `cholesky`,
 `ldlt` and `bunchkaufman` it is a `Hermitian{Tv,SparseMatrixCSC{Tv,Ti}}`, also for a real
@@ -81,7 +85,8 @@ sparse_matrixtype(f, ::SparseSolver, ::Type) = nothing
 Compute the factorization `f`, one of `lu`, `cholesky`, `ldlt`, `qr` and `bunchkaufman`, of
 `A` with the solver `alg`. The type of `A` is the one that
 [`SparseArrays.sparse_matrixtype`](@ref) returned. `A` may be the caller's own matrix, so
-the method must not change it, and must copy what it keeps.
+the method must not change it, and must copy what it keeps. It returns a factorization of
+one concrete type for the types of `alg` and `A`, so that the result of the call is inferred.
 
 The keywords are those of the call, without `alg`. A solver may take any, and gives those
 it shares with others the same name and meaning:
@@ -136,8 +141,9 @@ _keywordlist(names) = join(map(n -> string('`', n, '`'), collect(names)), ", ", 
 
 The solver that computes the factorization `f`, one of `lu`, `cholesky`, `ldlt`, `qr` and
 `bunchkaufman`, of a matrix of type `MT` when the call has no `alg`, or `nothing` if there is
-none. `MT` is as for [`SparseArrays.sparse_matrixtype`](@ref). A solver returned for a type
-that its `sparse_matrixtype` does not take is not used.
+none. `MT` is as for [`SparseArrays.sparse_matrixtype`](@ref), and as for it the answer
+depends on types only. A solver returned for a type that its `sparse_matrixtype` does not
+take is not used.
 
 `\\`, `factorize`, `det`, `logdet`, `logabsdet`, `cond`, `rank` and `isposdef` of a sparse
 matrix also use the default solvers, and call more on their factorizations than a solve, as
@@ -619,23 +625,23 @@ element type `T` and index type `Ti`, that a solver returns. A subtype defines `
 [`SparseArrays.sparse_ldiv!`](@ref), and gets from it `ldiv!`, `\\` and `/` for the
 factorization, its adjoint and its transpose, with a dense or a sparse right-hand side of any
 element type, and for a square matrix `ldiv!(F, B)` and `rdiv!(B, F)`, which solve in place.
-One that solves with a sparse right-hand side without making it dense defines
-[`SparseArrays.sparse_ldiv`](@ref), one that can be refactorized
-[`SparseArrays.sparse_refactorize!`](@ref), and one of a square matrix that computes its
-determinant [`SparseArrays.sparse_logabsdet`](@ref), which gives `det`, `logdet` and
-`logabsdet` of the factorization, its adjoint and its transpose. One that reveals the rank
-defines [`SparseArrays.sparse_rank`](@ref), which gives `rank` of the factorization, its
-adjoint and its transpose, and one with an estimate of the reciprocal condition number
-[`SparseArrays.sparse_rcond`](@ref), which gives [`SparseArrays.rcond`](@ref). A subtype
-defines `LinearAlgebra.issuccess` for a factorization that can fail; SparseArrays defines it
-for the adjoint and the transpose. One of a Hermitian matrix that can be updated by a
-low-rank modification defines [`SparseArrays.sparse_lowrankupdate!`](@ref),
-[`SparseArrays.sparse_lowrankdowndate!`](@ref) and `copy`, which give `lowrankupdate!`,
-`lowrankdowndate!`, `lowrankupdate` and `lowrankdowndate`. One that defines `copy` gets from
-it `copy` of its adjoint and of its transpose. A QR factorization returns its `Q`
-as a [`SparseArrays.SparseQ`](@ref) and defines [`SparseArrays.sparse_qmul!`](@ref), and
-[`SparseArrays.sparse_rmulq!`](@ref) for products from the right, and
-[`SparseArrays.sparse_qdet`](@ref) for `det(Q)`.
+
+Each further method that a subtype defines gives it more:
+
+| A subtype defines | SparseArrays gives |
+|:---|:---|
+| [`SparseArrays.sparse_ldiv`](@ref) | the solve of a sparse right-hand side without making it dense |
+| `LinearAlgebra.Factorization{S}(F)`, or [`SparseArrays.sparse_ldiv_widens`](@ref) | solves in a wider eltype than that of `F`, below |
+| [`SparseArrays.sparse_workspace`](@ref) | `ldiv!` and `rdiv!` that solve without allocating |
+| [`SparseArrays.sparse_refactorize!`](@ref) | `lu!`, `cholesky!` and `ldlt!` |
+| [`SparseArrays.sparse_logabsdet`](@ref), and where it helps [`SparseArrays.sparse_det`](@ref) | `det`, `logdet` and `logabsdet` of `F`, `F'` and `transpose(F)` |
+| [`SparseArrays.sparse_rank`](@ref) | `rank` of `F`, `F'` and `transpose(F)` |
+| [`SparseArrays.sparse_rcond`](@ref) | [`SparseArrays.rcond`](@ref) |
+| [`SparseArrays.sparse_lowrankupdate!`](@ref), [`SparseArrays.sparse_lowrankdowndate!`](@ref) and `copy` | `lowrankupdate!`, `lowrankdowndate!`, `lowrankupdate` and `lowrankdowndate` |
+| `copy` | `copy` of `F'` and `transpose(F)` |
+| [`SparseArrays.sparse_qmul!`](@ref), and where it helps [`SparseArrays.sparse_rmulq!`](@ref) | every product with the `Q` of a QR factorization, which it returns as a [`SparseArrays.SparseQ`](@ref) |
+| [`SparseArrays.sparse_qdet`](@ref) | `det` of that `Q` |
+| `LinearAlgebra.issuccess`, for a factorization that can fail | `issuccess` of `F'` and `transpose(F)` |
 
 `F \\ B`, `B / F` and `ldiv!(X, F, B)`, for a dense `B` whose solution or `X` has a wider
 floating-point eltype `S` than `F`, such as a `B` of `Float64` and a factorization in
