@@ -93,7 +93,9 @@ Changes on `main` that no release branch has yet.
   the `Q` of `lq` is the thin `Q`, its first `min(m, n)` rows, as for dense `lq`, instead of
   the square `Q`. `lmul!` and `rmul!` with it take any strided or sparse operand, such as an
   adjoint or a sparse matrix, and a product with an operand of an eltype such as `BigFloat` is
-  computed in the eltype of `Q`, as `F \ B` is ([#1311], [JuliaSparse/SuiteSparse.jl#117]).
+  computed in the eltype of `Q`, as `F \ B` is. `det(Q)`, which threw, is `±1` or a complex
+  number of modulus one, as for a dense `Q` ([#1311], [#1314], [JuliaSparse/SuiteSparse.jl#117],
+  [JuliaSparse/SuiteSparse.jl#120]).
 * **Faster:** Products with the `Q` of a sparse `qr` or `lq`, and solves with a rectangular
   sparse matrix, most of all with many columns ([JuliaSparse/SuiteSparse.jl#111],
   [JuliaSparse/SuiteSparse.jl#117]).
@@ -1091,6 +1093,7 @@ Released with Julia v1.0.0 on 2018-08-08. SuiteSparse 4.4.5.
 [#1309]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1309
 [#1310]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1310
 [#1311]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1311
+[#1314]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1314
 [JuliaLang/julia#24980]: https://github.com/JuliaLang/julia/pull/24980
 [JuliaLang/julia#28242]: https://github.com/JuliaLang/julia/pull/28242
 [JuliaLang/julia#28469]: https://github.com/JuliaLang/julia/pull/28469
@@ -1169,3 +1172,4 @@ Released with Julia v1.0.0 on 2018-08-08. SuiteSparse 4.4.5.
 [JuliaSparse/SuiteSparse.jl#104]: https://github.com/JuliaSparse/SuiteSparse.jl/pull/104
 [JuliaSparse/SuiteSparse.jl#111]: https://github.com/JuliaSparse/SuiteSparse.jl/pull/111
 [JuliaSparse/SuiteSparse.jl#117]: https://github.com/JuliaSparse/SuiteSparse.jl/pull/117
+[JuliaSparse/SuiteSparse.jl#120]: https://github.com/JuliaSparse/SuiteSparse.jl/pull/120

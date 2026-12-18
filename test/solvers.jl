@@ -228,6 +228,14 @@ end
     L, Ld = SparseArrays.SparseQ(F'), lq(D').Q
     @test size(L) == size(Ld) && Matrix(L) ≈ Matrix(Ld) && Matrix(Q) ≈ Matrix(Qd)
     @test L' * B ≈ Ld' * B && B' * L ≈ B' * Ld
+    # the determinant, through `sparse_qdet`
+    Fc = MockQR(sparse(D + im * [0 1 0; 0 0 1; 1 0 0; 0 1 1]))
+    dc = det(qr(Fc.A).Q)
+    for (q, d) in ((Q, det(Qd)), (Fc.Q, dc), (Fc.Q', conj(dc)), (SparseArrays.SparseQ(Fc'), det(lq(Fc.A').Q)))
+        @test @inferred(det(q)) ≈ d
+    end
+    @test !(dc ≈ conj(dc))
+    @test_throws "does not compute the determinant of its" det(SparseArrays.SparseQ(MockLU(sparse([2.0 1; 1 3]))))
     # a call that throws leaves its operand as it was: one that cannot hold the product, and
     # a product that does not convert to the eltype of the operand in its second column
     Dg = Diagonal([1.0, 2, 3, 4])

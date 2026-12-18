@@ -758,7 +758,7 @@ defines [`SparseArrays.sparse_qmul!`](@ref), which multiplies a dense operand of
 type by `Q` or `Q'` from the left: SparseArrays gives every product with `Q` and `Q'`, and
 `Matrix(Q)`. One that can also apply `Q` to the rows of an operand in place defines
 [`SparseArrays.sparse_rmulq!`](@ref), which products from the right then call instead of
-`sparse_qmul!` on a transposed copy.
+`sparse_qmul!` on a transposed copy, and for `det(Q)` [`SparseArrays.sparse_qdet`](@ref).
 
 The keywords of the call, without `alg`, go to the solver, which may take any. Solvers give
 the ones they share the same meaning: `check`, and for `lu` `allowsingular`, as for dense
@@ -980,6 +980,7 @@ SparseArrays.sparse_lowrankdowndate!
 SparseArrays.SparseQ
 SparseArrays.sparse_qmul!
 SparseArrays.sparse_rmulq!
+SparseArrays.sparse_qdet
 SparseArrays.GenericSparseLU
 SparseArrays.SparseOrdering
 SparseArrays.SymmetricOrdering

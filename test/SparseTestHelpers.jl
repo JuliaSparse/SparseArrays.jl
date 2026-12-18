@@ -398,6 +398,7 @@ function SparseArrays.sparse_rmulq!(C::StridedMatrix{T}, F::MockQR{T}, op) where
     size(C, 2) == size(F, 1) && (size(C, 1) <= 1 || stride(C, 1) == 1) || error("not the array promised")
     return LinearAlgebra.rmul!(C, op(LinearAlgebra.qr(F.A).Q))
 end
+SparseArrays.sparse_qdet(F::MockQR) = LinearAlgebra.det(LinearAlgebra.qr(F.A).Q)
 
 # Orderings that reverse the columns of a block, and check that they are handed the
 # one-based pattern that the interface promises. The symmetric one returns `result`, and
