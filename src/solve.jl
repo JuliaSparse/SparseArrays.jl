@@ -630,8 +630,8 @@ end
 
 # A `Symmetric` or `Hermitian` sparse matrix is factorized as `\` solves it: by
 # `_hermitian_factorize` where `\` takes `_hermitian_ldiv`, and otherwise as its full sparse
-# matrix. LinearAlgebra's method would factorize it by its generic Bunch-Kaufman, which reads
-# and writes the sparse matrix element by element, in O(n³) time, or by `lu` of the wrapper,
+# matrix. LinearAlgebra's method would factorize it by Bunch-Kaufman, which `bunchkaufman`
+# computes of a dense copy of the matrix, in O(n³) time, or by `lu` of the wrapper,
 # which neither CHOLMOD nor the block triangular form of `sparselu` takes. A diagonal matrix
 # gives the `Diagonal` that LinearAlgebra's method gives, built here so that its other
 # branches, which `--trim` would compile, are not reached.
@@ -683,7 +683,7 @@ end
 # ---- `det`, `logdet` and `logabsdet` of a Hermitian matrix ----
 
 # LinearAlgebra takes these of a `Symmetric` or `Hermitian` matrix from its Bunch-Kaufman
-# factorization, which reads every element of a sparse matrix, or from `lu` of the wrapper,
+# factorization, of a dense copy of a sparse matrix, or from `lu` of the wrapper,
 # which only `GenericSparseLU` takes. A matrix of a concrete eltype takes the factorization
 # that `\` takes instead, in its floating-point type.
 # Where that type has a default solver for `lu`, with the index type of `A` or with `Int`,

@@ -8,8 +8,8 @@
 # `sparse_factorize` and no method of a LinearAlgebra function for a sparse matrix.
 #
 # Where no default solver takes a matrix, `lu` factorizes it in Julia (see `solve.jl`), and
-# `cholesky`, `qr` and `lq` factorize a dense copy of it by LinearAlgebra's methods, as the
-# methods of `_unsolved` and `_unsolvedlq` do.
+# `cholesky`, `qr`, `lq` and `bunchkaufman` factorize a dense copy of it by LinearAlgebra's
+# methods, as the methods of `_unsolved` and `_unsolvedlq` do.
 #
 # Sections, in order:
 # - The interface
@@ -424,10 +424,10 @@ end
     "supported by the sparse `", f, "` of a ", typeof(A), ", whose solver chooses its own ",
     "pivoting. Call `", f, "` without one, or with the solver's keywords.")))
 
-# The factorization of a matrix that has no default solver. `cholesky`, `qr` and `lq` are
-# LinearAlgebra's methods for a dense matrix, of one dense copy of `A` in the eltype and the
-# wrapper that LinearAlgebra's methods copy a matrix into: their algorithms fill the whole
-# matrix in, and on sparse storage they would also write it element by element.
+# The factorization of a matrix that has no default solver. `cholesky`, `qr`, `lq` and
+# `bunchkaufman` are LinearAlgebra's methods for a dense matrix, of one dense copy of `A` in
+# the eltype and the wrapper that LinearAlgebra's methods copy a matrix into: their algorithms
+# fill the whole matrix in, and on sparse storage they would also write it element by element.
 function _unsolved(::typeof(cholesky), A, p::Vararg{Any,N}; kws...) where {N}
     F = LinearAlgebra._cholesky(_cholcopy(A), p...; kws...)
     eltype(A) === Float16 || return F
@@ -461,9 +461,10 @@ function _unsolved(::typeof(ldlt), A::Union{SparseMatrixCSCSubArray,AdjOrTrans};
     S = SparseMatrixCSC(A)
     return ldlt(S; kws...)
 end
+# as LinearAlgebra's `bkcopy_oftype`, which keeps a complex `Symmetric` matrix as it is
 _unsolved(::typeof(bunchkaufman), A; rook::Bool = false, kws...) =
-    LinearAlgebra.bunchkaufman!(LinearAlgebra.bkcopy_oftype(A,
-        LinearAlgebra._bktype(LinearAlgebra._valeltype(A))), rook; kws...)
+    LinearAlgebra.bunchkaufman!(_densecopy(A, LinearAlgebra._bktype(LinearAlgebra._valeltype(A))),
+                                rook; kws...)
 _unsolved(::typeof(ldlt), A; kws...) =
     throw(ArgumentError(lazy"no solver computes the `ldlt` factorization of a $(typeof(A)). SuiteSparse.jl has one for real and complex matrices of floating-point numbers."))
 _unsolved(::typeof(ldlt), A::Symmetric{<:Complex}; kws...) =
