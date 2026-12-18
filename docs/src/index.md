@@ -608,10 +608,12 @@ qualifies. For other element types:
 - `c * A`, `A * c` and `A / c` are defined for a scalar `c` that is a `Number`. For any
   other element type, use `map` or broadcasting.
 - The sparse factorizations work in real and complex floating
-  point. A matrix of integers or rationals is converted to `Float64` first; a matrix of
-  another element type, such as `BigFloat`, is rejected. So `\`, `det` and `logabsdet` of
-  a matrix of rationals return floating point unless it is triangular, where those of a
-  dense square matrix of rationals are exact.
+  point. A matrix of integers or rationals is converted to `Float64` first. So `\`, `det`
+  and `logabsdet` of a matrix of rationals return floating point unless it is triangular,
+  where those of a dense square matrix of rationals are exact. A matrix of another element
+  type, such as `BigFloat`, is factorized in its own arithmetic: `lu`, and `\` with a square
+  one, by `SparseArrays.sparselu`, and `qr`, `lq` and `cholesky` by LinearAlgebra's dense
+  factorizations of a dense copy, which they return.
 
 ### [Sparse arrays with a fixed pattern](@id man-sparse-fixed)
 

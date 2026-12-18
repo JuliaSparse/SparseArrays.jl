@@ -56,9 +56,10 @@ Changes on `main` that no release branch has yet.
   `\` and `factorize` use it for a square matrix that UMFPACK and CHOLMOD do not take, such
   as one of `BigFloat` or of dual numbers, which overflowed the stack or threw, and on
   builds without them for every square matrix, and so does `lu` of such a matrix, which
-  returns its `SparseArrays.SparseLU`. `qr` and `lq` of a matrix that SPQR does not take,
-  such as one of `BigFloat` or of dual numbers, and `factorize` and `\` of such a matrix that
-  is rectangular, use LinearAlgebra's generic QR factorization, which threw ([#999], [#1299],
+  returns its `SparseArrays.SparseLU`. `qr`, `lq` and `cholesky` of a matrix that no solver
+  takes, such as one of `BigFloat` or of dual numbers, and `factorize` and `\` of such a
+  matrix that is rectangular, factorize a dense copy of it by LinearAlgebra's dense methods
+  and return their factorization, as for a `Matrix`; they threw ([#999], [#1299], [#1315],
   [JuliaSparse/SuiteSparse.jl#104]).
 * **New:** Sparse `lu` takes `allowsingular`, as dense `lu` does, for every element type:
   with `allowsingular = true` a singular matrix is not an error, and
@@ -1094,6 +1095,7 @@ Released with Julia v1.0.0 on 2018-08-08. SuiteSparse 4.4.5.
 [#1310]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1310
 [#1311]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1311
 [#1314]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1314
+[#1315]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1315
 [JuliaLang/julia#24980]: https://github.com/JuliaLang/julia/pull/24980
 [JuliaLang/julia#28242]: https://github.com/JuliaLang/julia/pull/28242
 [JuliaLang/julia#28469]: https://github.com/JuliaLang/julia/pull/28469
