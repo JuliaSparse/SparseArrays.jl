@@ -436,7 +436,7 @@ function _cholesky_solves(::Type{T}, ::Type{Ti}) where {T,Ti}
     T <: Union{AbstractFloat,Complex{<:AbstractFloat}} || return false
     MT = Hermitian{T,SparseMatrixCSC{T,Ti}}
     alg = _defaultsolver(cholesky, MT)
-    alg === nothing && return false
+    _densedefault(alg) && return false
     return _keepsindtype(sparse_matrixtype(cholesky, alg, MT), Ti)
 end
 _keepsindtype(::Type{<:HermOrSym{<:Any,<:AbstractSparseMatrixCSC{<:Any,Ti}}}, ::Type{Ti}) where {Ti} = true
@@ -728,7 +728,7 @@ _lu_solves(::Type, ::Type) = false
 
 function _symherm_detfactor(A::RealHermSymComplexHerm{<:Any,<:SparseMatrixCSC})
     # without a solver, `cholesky` would factorize a dense copy
-    _defaultsolver(cholesky, _solvertype(cholesky, A)) === nothing && return _symherm_lu(A)
+    _densedefault(_defaultsolver(cholesky, _solvertype(cholesky, A))) && return _symherm_lu(A)
     F = cholesky(A; check = false)
     LinearAlgebra.issuccess(F) && return F
     return _symherm_lu(A)
