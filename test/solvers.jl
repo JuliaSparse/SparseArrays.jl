@@ -33,9 +33,9 @@ include("testhelpers.jl")
     @test F.f === bunchkaufman && F.A isa Hermitian{Float64,S} && F.kws === (;)
     @test bunchkaufman(Symmetric(A), true; alg=MockSolver()).kws === (; rook=true)
     @test_throws "second argument" bunchkaufman(Symmetric(A), true; rook=false)
-    # without a solver, LinearAlgebra's method computes it
+    # without a solver, LinearAlgebra's method computes it of a dense copy
     B = Symmetric(sparse(BigFloat.(D)))
-    @test bunchkaufman(B) isa BunchKaufman{BigFloat}
+    @test @inferred(bunchkaufman(B)) isa BunchKaufman{BigFloat,Matrix{BigFloat}}
     @test bunchkaufman(B) \ [1, 2, 3] ≈ D \ [1, 2, 3]
     # `lq` is the adjoint of the `qr` factorization of the adjoint
     W = sparse(D[1:2, :])
@@ -115,6 +115,8 @@ end
         @test cholesky(Hermitian(A, :L)).L == cholesky(Hermitian(D, :L)).L
         @test isposdef(A) && !isposdef(-A)
         @test_throws PosDefException cholesky(-A)
+        F = bunchkaufman(Hermitian(A, :L), true)
+        @test F isa BunchKaufman{BigFloat,Matrix{BigFloat}} && F.D == bunchkaufman(Hermitian(D, :L), true).D
         X = sparse(DualNumber.(D))
         @test cholesky(X) isa Cholesky{DualNumber,Matrix{DualNumber}}
         @test lq(X[1:2, :]) isa LQ{DualNumber,Matrix{DualNumber}}
