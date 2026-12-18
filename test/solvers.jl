@@ -124,7 +124,8 @@ end
         @test_throws "computes without keywords, not `tol`" qr(S; alg=DenseSolver(), tol=0.1)
         @test_throws "`DenseSolver` takes the keywords `check`, `pivot` and `tol`" cholesky(A; tol=0.1, shift=1)
         @test cholesky(A, RowMaximum(); tol=0.0) isa CholeskyPivoted{BigFloat,Matrix{BigFloat}}
-        @test !issuccess(lu(sparse(BigFloat[1 2; 2 4]), RowMaximum(); check=false))
+        R = sparse(BigFloat[1 2; 2 4])
+        @test !issuccess(lu(R, RowMaximum(); check=false))
         # pivoting strategies, the wrappers that LinearAlgebra's copies keep, and its errors
         F = @inferred cholesky(A, RowMaximum())
         @test F isa CholeskyPivoted{BigFloat,Matrix{BigFloat}} && F.p == cholesky(D, RowMaximum()).p
