@@ -22,6 +22,7 @@
 # - Rank and the reciprocal condition number
 # - Low-rank updates
 # - Products with `Q`
+# - The determinant of `Q`
 # - Refactorizing
 
 
@@ -534,7 +535,8 @@ low-rank modification defines [`SparseArrays.sparse_lowrankupdate!`](@ref),
 [`SparseArrays.sparse_lowrankdowndate!`](@ref) and `copy`, which give `lowrankupdate!`,
 `lowrankdowndate!`, `lowrankupdate` and `lowrankdowndate`. A QR factorization returns its `Q`
 as a [`SparseArrays.SparseQ`](@ref) and defines [`SparseArrays.sparse_qmul!`](@ref), and
-[`SparseArrays.sparse_rmulq!`](@ref) for products from the right.
+[`SparseArrays.sparse_rmulq!`](@ref) for products from the right, and
+[`SparseArrays.sparse_qdet`](@ref) for `det(Q)`.
 
 `F \\ B`, `B / F` and `ldiv!(X, F, B)`, for a dense `B` whose solution or `X` has a wider
 floating-point eltype `S` than `F`, such as a `B` of `Float64` and a factorization in
@@ -1295,6 +1297,34 @@ end
 # a sparse operand is read once into a dense copy, which the product then reads entry by entry
 _qoperand(B) = B
 _qoperand(B::Union{SparseQMatOperand,SparseQVecOperand}) = Array(B)
+
+
+# ---- The determinant of `Q` ----
+
+"""
+    SparseArrays.sparse_qdet(F::SparseArrays.SparseFactorization{T}) -> d
+
+The determinant of the `m×m` orthogonal or unitary factor `Q` of the QR factorization `F`,
+that [`SparseArrays.sparse_qmul!`](@ref) multiplies by, as `det` gives it for a dense `Q`:
+`±1` for a real `T`, and a number of modulus one for a complex one, of type `T`. `det` of
+a [`SparseArrays.SparseQ`](@ref), of its adjoint, which is the conjugate, and of the `Q` of
+the LQ factorization `F'` call it, and `logdet` and `logabsdet` call `det`. A solver
+defines it for a QR factorization, from the reflectors that it stores `Q` as; without a
+method, `det` throws an `ArgumentError`.
+
+Several tasks can call it with one `F` at the same time, so it only reads `F`.
+
+!!! warning "Experimental"
+    The interface for solvers is new in Julia 1.15 and may still change.
+"""
+sparse_qdet(F::SparseFactorization) =
+    throw(ArgumentError(lazy"a $(typeof(F)) does not compute the determinant of its `Q`"))
+
+function LinearAlgebra.det(Q::SparseQOrAdj)
+    F, op = _qop(Q)
+    d = sparse_qdet(F)
+    return op === adjoint ? conj(d) : d
+end
 
 
 # ---- Refactorizing ----
