@@ -10,7 +10,8 @@ export COMPREHENSIVE, STD_ELTYPES, itypes, core_itypes, eachvalue, pairwise,
     same_pattern, exact_equal, WrappedSparseVector, OpCount, mulcount, eqcount,
     opcount_sparse, CountedReads, hasunionlocal, quaternion_type, SimpleSMatrix,
     NonCSCSparse, LegacyCSC, ConcatArray, KeysVector, AllBut, MockTropical, Variable, Expression, Meters,
-    DualNumber, MockSolver, MockFactorization, MockLU, MockQR, MockSymmetricOrdering, MockColumnOrdering,
+    DualNumber, MockSolver, MockFactorization, MockLU, MockQR, MockWidening,
+    MockSymmetricOrdering, MockColumnOrdering,
     MockSymmetricSolver, OneSided, Tagged, CustomType, UndefElt, Positive,
     check_trisolve, check_scalar_broadcast, allocated_bytes,
     show_plain, show_contents,
@@ -399,6 +400,17 @@ function SparseArrays.sparse_rmulq!(C::StridedMatrix{T}, F::MockQR{T}, op) where
     return LinearAlgebra.rmul!(C, op(LinearAlgebra.qr(F.A).Q))
 end
 SparseArrays.sparse_qdet(F::MockQR) = LinearAlgebra.det(LinearAlgebra.qr(F.A).Q)
+
+# A factorization whose `SparseArrays.sparse_ldiv!` takes arrays of any eltype, as its
+# `SparseArrays.sparse_ldiv_widens` declares, and which converts to no other eltype.
+struct MockWidening{T,Ti} <: SparseArrays.SparseFactorization{T,Ti}
+    A::Matrix{T}
+end
+MockWidening(A::SparseMatrixCSC{T,Ti}) where {T,Ti} = MockWidening{T,Ti}(Matrix(A))
+Base.size(F::MockWidening) = size(F.A)
+SparseArrays.sparse_ldiv_widens(::MockWidening) = true
+SparseArrays.sparse_ldiv!(X::StridedVecOrMat{T}, F::MockWidening, B::StridedVecOrMat{T},
+                          op) where {T} = copyto!(X, op(Matrix{T}(F.A)) \ B)
 
 # Orderings that reverse the columns of a block, and check that they are handed the
 # one-based pattern that the interface promises. The symmetric one returns `result`, and

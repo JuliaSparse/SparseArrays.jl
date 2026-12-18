@@ -736,7 +736,10 @@ The factorization can be of any type. For the functions that use one, give it me
 [`SparseArrays.sparse_ldiv!`](@ref), which solves with a dense right-hand side of its own
 element type, for a square or a rectangular matrix. SparseArrays gives it `ldiv!`, `\` and
 `/`, also for its adjoint and transpose and for a sparse right-hand side, which has a sparse
-solution, and for a square matrix `ldiv!` and `rdiv!` in place. To refactorize a
+solution, and for a square matrix `ldiv!` and `rdiv!` in place. One whose `sparse_ldiv!`
+takes arrays of any element type declares it with [`SparseArrays.sparse_ldiv_widens`](@ref),
+and then solves for a right-hand side of a wider element type, such as `BigFloat`, in that
+type and without a copy of its factors. To refactorize a
 matrix with the same pattern, it defines [`SparseArrays.sparse_refactorize!`](@ref), which
 `lu!(F, A)`, `cholesky!(F, A)` and `ldlt!(F, A)` call for any form of sparse matrix `A`. For
 determinants, it defines [`SparseArrays.sparse_logabsdet`](@ref), and
@@ -974,6 +977,7 @@ SparseArrays.sparse_solver_default
 SparseArrays.SparseFactorization
 SparseArrays.sparse_ldiv!
 SparseArrays.sparse_ldiv
+SparseArrays.sparse_ldiv_widens
 SparseArrays.sparse_refactorize!
 SparseArrays.sparse_logabsdet
 SparseArrays.sparse_det

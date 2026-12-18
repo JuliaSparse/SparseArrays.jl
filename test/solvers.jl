@@ -202,6 +202,19 @@ end
         @test Fc' \ B ≈ Dc' \ B
         @test transpose(Fc) \ B ≈ transpose(Dc) \ B
     end
+    # a factorization with `sparse_ldiv_widens` solves in the eltype of a wider right-hand
+    # side, which it is handed as it is rather than rounded to its own eltype
+    W = MockWidening(sparse(D))
+    bw = [big(1) / 3, 0, 2]
+    xw = W \ bw
+    @test xw isa Vector{BigFloat} && norm(D * xw - bw) < 1e-30
+    @static if COMPREHENSIVE
+        @test SparseArrays.sparse_ldiv_widens(W') && !SparseArrays.sparse_ldiv_widens(F')
+        @test norm(D' * (W' \ [bw 2bw]) - [bw 2bw]) < 1e-30
+        # a `Float32` one solves in `Float64` though it has no conversion to it
+        W32 = MockWidening(sparse(Float32.(D)))
+        @test (W32 \ c)::Vector{Float64} == D \ c
+    end
 end
 
 @testset "the solution of `\\` has the eltype of the factorization's arithmetic" begin
