@@ -388,6 +388,11 @@ end
     # it is the default only for the matrices it takes
     @test SparseArrays._takes(lu, GenericSparseLU(), SparseMatrixCSC{Float64,Int}) === GenericSparseLU()
     @test SparseArrays._takes(lu, GenericSparseLU(), SparseMatrixCSC{Any,Int}) === nothing
+    # it comes before the default solvers, for every caller, and another matrix keeps its own
+    MT = SparseMatrixCSC{Float64,Int}
+    @test SparseArrays._defaultsolver(lu, MT, MockSolver()) === MockSolver()
+    @test SparseArrays._defaultsolver(lu, SparseMatrixCSC{ComplexF64,Int}, MockSolver()) ===
+        SparseArrays._defaultsolver(lu, SparseMatrixCSC{ComplexF64,Int}, nothing)
     @static if COMPREHENSIVE
         for (key, name, msg) in (("lu", "GenericSparseLU", "must name a solver type with its module"),
                                  ("lu", 1, "must name a solver type with its module"),
@@ -399,6 +404,10 @@ end
         end
         s = SparseArrays._NamedSolver("SparseArrays.GenericSparseLU", [:SparseArrays, :GenericSparseLU], nothing)
         @test_throws "does not compute the `qr`" SparseArrays._resolve(qr, s)
+        HT = Hermitian{Float64,MT}
+        @test SparseArrays._defaultsolver(cholesky, HT, MockSolver()) === MockSolver()
+        @test SparseArrays._defaultsolver(cholesky, HT, GenericSparseLU()) ===
+            SparseArrays._defaultsolver(cholesky, HT, nothing)
     end
 end
 
