@@ -125,6 +125,10 @@ A \ Array(B)  # Matrix{Float64}, as in v1.14
   returned a `LinearAlgebra.LU` from LinearAlgebra's dense algorithm on the sparse storage.
   A `SparseLU` also permutes the columns, `F.L * F.U == A[F.p, F.q]`, and has no `F.P` or
   `F.factors` ([#1304]).
+* `bunchkaufman` of a sparse matrix, such as `bunchkaufman(Symmetric(A))`, factorizes a dense
+  copy and returns a `BunchKaufman` of a `Matrix`, as `bunchkaufman(Symmetric(Matrix(A)))`
+  does. v1.14 returned one of a `SparseMatrixCSC`, from the same algorithm run on the sparse
+  storage, which fills it in; `bunchkaufman!(Symmetric(copy(A)))` still does that ([#1316]).
 * `det` of a `Float32` sparse matrix is a `Float32`, and is `Inf` beyond its range. Use
   `logabsdet(A)` or `det(Float64.(A))` there ([#1271]).
 * `rank` of a sparse matrix and of its `qr` factorization returns an `Int`, as dense `rank`
@@ -1096,6 +1100,7 @@ Released with Julia v1.0.0 on 2018-08-08. SuiteSparse 4.4.5.
 [#1311]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1311
 [#1314]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1314
 [#1315]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1315
+[#1316]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1316
 [JuliaLang/julia#24980]: https://github.com/JuliaLang/julia/pull/24980
 [JuliaLang/julia#28242]: https://github.com/JuliaLang/julia/pull/28242
 [JuliaLang/julia#28469]: https://github.com/JuliaLang/julia/pull/28469
