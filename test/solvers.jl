@@ -219,6 +219,10 @@ end
     # the thin shapes and a sparse operand
     @test Q * B ≈ Qd * B && B' * Q' ≈ B' * Qd'
     @test (sparse([b 2b]') * Q)::Matrix ≈ [b 2b]' * Qd
+    # from the right through `sparse_rmulq!`, for a complex operand too, and through the
+    # method for any factorization, which multiplies from the left
+    @test ([b 2b]' * im) * Q' ≈ ([b 2b]' * im) * Qd'
+    @test SparseArrays._rmulq_viaq!(Matrix([b 2b]'), F, adjoint) ≈ [b 2b]' * Qd'
     @test_throws DimensionMismatch Q' * B
     # the thin Q: columns for QR, rows for LQ
     L, Ld = SparseArrays.SparseQ(F'), lq(D').Q

@@ -531,7 +531,8 @@ for the adjoint and the transpose. One of a Hermitian matrix that can be updated
 low-rank modification defines [`SparseArrays.sparse_lowrankupdate!`](@ref),
 [`SparseArrays.sparse_lowrankdowndate!`](@ref) and `copy`, which give `lowrankupdate!`,
 `lowrankdowndate!`, `lowrankupdate` and `lowrankdowndate`. A QR factorization returns its `Q`
-as a [`SparseArrays.SparseQ`](@ref) and defines [`SparseArrays.sparse_qmul!`](@ref).
+as a [`SparseArrays.SparseQ`](@ref) and defines [`SparseArrays.sparse_qmul!`](@ref), and
+[`SparseArrays.sparse_rmulq!`](@ref) for products from the right.
 
 `F \\ B`, `B / F` and `ldiv!(X, F, B)`, for a dense `B` whose solution or `X` has a wider
 floating-point eltype `S` than `F`, such as a `B` of `Float64` and a factorization in
@@ -1118,8 +1119,9 @@ factorization `F` of an `m×n` matrix, and `op` is `identity` or `adjoint`. `B` 
 a matrix of element type `T` with `m` rows, in the layout of LAPACK, as for
 [`SparseArrays.sparse_ldiv!`](@ref), and shares no memory with `F`.
 
-SparseArrays builds every product with a [`SparseArrays.SparseQ`](@ref) on it, from the left
-and from the right, and converts an operand of another element type as `sparse_ldiv!`
+SparseArrays builds every product with a [`SparseArrays.SparseQ`](@ref) from the left on it,
+and those from the right on [`SparseArrays.sparse_rmulq!`](@ref), whose method for any
+factorization calls it. It converts an operand of another element type as `sparse_ldiv!`
 converts a right-hand side: a complex one, for a real `F`, is multiplied as its real and
 imaginary parts, side by side in one matrix; `F` is converted with
 `LinearAlgebra.Factorization{S}(F)` for an operand of a wider floating-point eltype `S`; and an
@@ -1131,6 +1133,33 @@ Several tasks can call it with one `F` at the same time, so it only reads `F`.
     The interface for solvers is new in Julia 1.15 and may still change.
 """
 function sparse_qmul! end
+
+"""
+    SparseArrays.sparse_rmulq!(C, F::SparseArrays.SparseFactorization{T}, op) -> C
+
+Overwrite `C` with `C * op(Q)`, where `Q` is the `m×m` factor of the QR factorization `F` that
+[`SparseArrays.sparse_qmul!`](@ref) multiplies from the left, and `op` is `identity` or
+`adjoint`. `C` is a matrix of element type `T` with `m` columns, in the layout of LAPACK, and
+shares no memory with `F`; a complex `C`, for a real `F`, is multiplied as its real and
+imaginary parts, one above the other.
+
+Every product with a [`SparseArrays.SparseQ`](@ref) from the right calls it. The method for
+any factorization multiplies a transposed copy of `C` with `sparse_qmul!`, which takes two
+copies of `C`. A solver that can apply `Q` to the rows of `C` in place defines it, so that a
+product from the right costs no more than the work of `Q`.
+
+Several tasks can call it with one `F` at the same time, so it only reads `F`.
+
+!!! warning "Experimental"
+    The interface for solvers is new in Julia 1.15 and may still change.
+"""
+sparse_rmulq!(C::StridedMatrix{T}, F::SparseFactorization{T}, op) where {T} = _rmulq_viaq!(C, F, op)
+# `C * op(Q)` as `(op(Q)' * C')'`, through the blocked transposes of LinearAlgebra
+function _rmulq_viaq!(C::StridedMatrix{T}, F, op) where {T}
+    Y = adjoint!(Matrix{T}(undef, size(C, 2), size(C, 1)), C)
+    sparse_qmul!(Y, F, op === identity ? adjoint : identity)
+    return adjoint!(C, Y)
+end
 
 const SparseQOrAdj{T} = Union{SparseQ{T},AdjointQ{T,<:SparseQ{T}}}
 
@@ -1161,8 +1190,7 @@ const _QWritable = Union{StridedVecOrMat, AdjOrTrans{<:Any,<:StridedVecOrMat}, S
 lmul!(Q::SparseQOrAdj, B::_QWritable) = _qlmul!(Q, B)
 rmul!(B::_QWritable, Q::SparseQOrAdj) = _qrmul!(B, Q)
 
-# `op(Q) * B` in `B`, of any eltype and layout, through `sparse_qmul!`, with the eltypes of
-# `_solverldiv!`
+# `op(Q) * B` in `B`, of any eltype and layout
 function _qlmul!(Q::SparseQOrAdj, B::AbstractVecOrMat)
     require_one_based_indexing(B)
     F, op = _qop(Q)
@@ -1170,55 +1198,52 @@ function _qlmul!(Q::SparseQOrAdj, B::AbstractVecOrMat)
     size(B, 1) == m ||
         throw(DimensionMismatch(lazy"Q is $m×$m, but the operand has $(size(B, 1)) rows"))
     LinearAlgebra.checkaliasing(B, F)
+    return _qmulin!(B, F, op, false)
+end
+# `B * op(Q)` in `B`, of any eltype and layout
+function _qrmul!(B::AbstractVecOrMat, Q::SparseQOrAdj)
+    require_one_based_indexing(B)
+    F, op = _qop(Q)
+    m = size(Q, 1)
+    size(B, 2) == m ||
+        throw(DimensionMismatch(lazy"Q is $m×$m, but the operand has $(size(B, 2)) columns"))
+    LinearAlgebra.checkaliasing(B, F)
+    _qmulin!(_columns(B), F, op, true)
+    return B
+end
+
+# `op(Q) * B`, or with `right` `B * op(Q)`, in `B`, through `sparse_qmul!` or
+# `sparse_rmulq!`, with the eltypes of `_solverldiv!`. The product is checked to convert to
+# the eltype of `B` before `B` is written.
+function _qmulin!(B::AbstractVecOrMat, F, op, right::Bool)
     G = _ldivfactor(F, eltype(B))
     T = eltype(G)
     if _solvable(T, B)
-        sparse_qmul!(B, G, op)
+        _qkernel!(B, G, op, right)
     elseif T <: Real && eltype(B) <: Complex
-        k = size(B, 2)
-        Y = Matrix{T}(undef, m, 2k)
-        for j in 1:k, i in 1:m
+        # the real and imaginary parts side by side, or for `right` one above the other
+        p, q = size(B, 1), size(B, 2)
+        Y = right ? Matrix{T}(undef, 2p, q) : Matrix{T}(undef, p, 2q)
+        for j in 1:q, i in 1:p
             Y[i, j] = real(B[i, j])
-            Y[i, k + j] = imag(B[i, j])
+            Y[right ? p + i : i, right ? j : q + j] = imag(B[i, j])
         end
-        sparse_qmul!(Y, G, op)
-        # the product is checked to convert before `B` is written
-        for j in 1:k, i in 1:m
-            convert(eltype(B), complex(Y[i, j], Y[i, k + j]))
+        _qkernel!(Y, G, op, right)
+        for j in 1:q, i in 1:p
+            convert(eltype(B), complex(Y[i, j], Y[right ? p + i : i, right ? j : q + j]))
         end
-        for j in 1:k, i in 1:m
-            B[i, j] = complex(Y[i, j], Y[i, k + j])
+        for j in 1:q, i in 1:p
+            B[i, j] = complex(Y[i, j], Y[right ? p + i : i, right ? j : q + j])
         end
     else
-        # the product is checked to convert before `B` is written
         Y = copyto!(Array{T}(undef, size(B)), B)
-        sparse_qmul!(Y, G, op)
+        _qkernel!(Y, G, op, right)
         _checkconvertible(eltype(B), Y)
         copyto!(B, Y)
     end
     return B
 end
-
-# `B * op(Q)` in `B`, as `(op(Q)' * B')'`
-function _qrmul!(B::AbstractVecOrMat, Q::SparseQOrAdj)
-    require_one_based_indexing(B)
-    m = size(Q, 1)
-    size(B, 2) == m ||
-        throw(DimensionMismatch(lazy"Q is $m×$m, but the operand has $(size(B, 2)) columns"))
-    LinearAlgebra.checkaliasing(B, _qop(Q)[1])
-    # `_qlmul!` checks that the product converts to the eltype of `B`
-    Y = _qlmul!(Q', _adjointcopy(eltype(B), _columns(B), m))
-    adjoint!(_columns(B), Y)
-    return B
-end
-# `B'` with eltype `S`, and zero rows below those of `B'` up to `m`, by the blocked transpose
-# of LinearAlgebra
-function _adjointcopy(::Type{S}, B::AbstractMatrix, m) where {S}
-    Y = Matrix{S}(undef, m, size(B, 1))
-    adjoint!(view(Y, 1:size(B, 2), :), B)
-    fill!(view(Y, size(B, 2)+1:m, :), zero(S))
-    return Y
-end
+_qkernel!(B, F, op, right::Bool) = right ? sparse_rmulq!(B, F, op) : sparse_qmul!(B, F, op)
 
 # The products that allocate their result, which is dense, as `Q` is. As for a dense `Q`, the
 # `Q` of a QR factorization takes from the left an operand with the rows of the thin `Q`, and
@@ -1248,8 +1273,15 @@ function _qmul(B::AbstractMatrix, Q::SparseQOrAdj)
         throw(DimensionMismatch(thin ? lazy"Q is $m×$m, but the operand has $nB columns, not $m or $(_qwidth(Q))" :
                                        lazy"Q is $m×$m, but the operand has $nB columns"))
     S = promote_op(matprod, eltype(B), eltype(Q))
-    Y = _qlmul!(Q', _adjointcopy(S, B, m))
-    return adjoint!(Matrix{S}(undef, size(B, 1), m), Y)
+    X = Matrix{S}(undef, size(B, 1), m)
+    if nB == m
+        copyto!(X, B)
+    else
+        copyto!(view(X, :, 1:nB), B)
+        fill!(view(X, :, nB+1:m), zero(S))
+    end
+    F, op = _qop(Q)
+    return _qmulin!(X, F, op, true)
 end
 *(Q::SparseQOrAdj, B::AbstractVector) = _qmul(Q, _qoperand(B))
 *(Q::SparseQOrAdj, B::AbstractMatrix) = _qmul(Q, _qoperand(B))
