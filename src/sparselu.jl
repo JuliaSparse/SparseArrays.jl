@@ -1095,14 +1095,14 @@ Keywords:
 
 * `tol`: the diagonal entry is the pivot when it is at least `tol` times the largest
   candidate in its column; `tol = 1` is partial pivoting. By default it is 0.001 for a
-  block ordered by a [`SparseArrays.SymmetricOrdering`](@ref) such as AMD, which assumes
+  block ordered by a `SparseArrays.SymmetricOrdering` such as AMD, which assumes
   pivots on the diagonal, and 0.1 otherwise.
 * `ordering`: the column ordering of each block: `:amd`, `:colamd`, `:natural`, or `:auto`,
   the default, which chooses AMD or COLAMD for each block, and orders a block again with
   COLAMD when its factors hold well over the entries that AMD predicted. AMD and COLAMD are
-  SuiteSparse's, the [`SparseArrays.default_ordering`](@ref) of each kind once SuiteSparse.jl
+  SuiteSparse's, the `SparseArrays.default_ordering` of each kind once SuiteSparse.jl
   is loaded; without it every block keeps its natural order. It may also be a
-  [`SparseArrays.SparseOrdering`](@ref), applied as AMD or COLAMD is to the pattern of each
+  `SparseArrays.SparseOrdering`, applied as AMD or COLAMD is to the pattern of each
   block of at least 16 columns, or a function, which is called on each diagonal block with
   more than one column, as a sparse matrix `B`, and returns a permutation of `1:size(B, 2)`,
   the order of its columns. Either way the rows follow the columns, keeping the diagonal

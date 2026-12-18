@@ -965,7 +965,7 @@ end
 
 The scratch space with which `ldiv!(X, F, B; workspace)`, `ldiv!(F, B; workspace)` and
 `rdiv!(B, F; workspace)` solve without allocating, for a
-[`SparseArrays.SparseFactorization`](@ref) `F`, its adjoint or its transpose, or `nothing`
+`SparseArrays.SparseFactorization` `F`, its adjoint or its transpose, or `nothing`
 for a factorization that needs none. One workspace serves `F`, `F'` and `transpose(F)`, `F`
 after it is refactorized with `lu!`, `cholesky!` or `ldlt!`, and any other factorization of
 the same type, element type and index type, growing on its first solve with a larger one.
@@ -974,7 +974,7 @@ A solve with a dense `X` and `B` of the element type of `F`, whose columns have 
 then allocates nothing for most solvers. Another `X` or `B` is solved through a copy, which
 allocates, and where the solution has a wider element type than `F`, such as `Float64` for a
 `Float32` factorization, `F` is converted to it and the workspace is not used, unless `F`
-solves in a wider element type itself, as [`SparseArrays.sparse_ldiv_widens`](@ref) tells.
+solves in a wider element type itself, as `SparseArrays.sparse_ldiv_widens` tells.
 
 ```julia
 F = lu(A)
@@ -999,10 +999,10 @@ end
 ```
 
 A solver defines a method for its factorization, which only reads `F`, and its
-[`SparseArrays.sparse_ldiv!`](@ref) takes the workspace as the keyword `workspace`. Without
+`SparseArrays.sparse_ldiv!` takes the workspace as the keyword `workspace`. Without
 a method it is `nothing`, and `sparse_ldiv!` is passed no `workspace` then.
 SparseArrays throws an `ArgumentError` for a workspace that shares memory with the output of
-a solve or with `F`, as [`SparseArrays.sparse_ldiv!`](@ref) describes.
+a solve or with `F`, as `SparseArrays.sparse_ldiv!` describes.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
@@ -1130,7 +1130,7 @@ sparse_rcond(F::SparseFactorization) =
 
 The solver's own estimate of the reciprocal condition number of the matrix `A` that `F`
 factorizes, between `0` for a singular matrix and `1`, from
-[`SparseArrays.sparse_rcond`](@ref). It costs little, as the solver computes it with the
+`SparseArrays.sparse_rcond`. It costs little, as the solver computes it with the
 factorization, but its accuracy depends on the solver. Those of CHOLMOD and UMFPACK are the
 ratio of the smallest to the largest entry on the diagonal of a factor, and can be off by
 orders of magnitude in either direction; `1 / cond(A, 1)` of the sparse matrix `A` estimates

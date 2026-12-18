@@ -720,7 +720,8 @@ Cholesky{Float64, Matrix{Float64}}
 ```
 
 A package adds a solver, or an ordering for [`SparseArrays.sparselu`](@ref), through the
-interfaces that the [developer documentation](@ref man-sparse-devdocs) describes.
+interfaces that the
+[developer documentation](https://sparsearrays.juliasparse.org/dev/devdocs/) describes.
 
 #### [Choosing a project's default solver](@id man-sparse-default-solver)
 
@@ -755,7 +756,7 @@ right-hand side, `\` factorizes a square matrix with the project's solver of `lu
 Hermitian matrix. A solver that a project names for `lu` or `cholesky` therefore supports
 `check = false`, and these functions throw its `ArgumentError` if it does not. They call more
 on its factorizations than a solve, which the docstring of
-[`SparseArrays.sparse_solver_default`](@ref) lists.
+`SparseArrays.sparse_solver_default` lists.
 
 A solver of another package, such as `"Package.Type"` or `"Package.Module.Type"`, is looked
 up among the loaded packages when it is first used, and the factorization throws if its
