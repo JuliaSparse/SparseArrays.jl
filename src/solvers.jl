@@ -541,7 +541,8 @@ defines `LinearAlgebra.issuccess` for a factorization that can fail; SparseArray
 for the adjoint and the transpose. One of a Hermitian matrix that can be updated by a
 low-rank modification defines [`SparseArrays.sparse_lowrankupdate!`](@ref),
 [`SparseArrays.sparse_lowrankdowndate!`](@ref) and `copy`, which give `lowrankupdate!`,
-`lowrankdowndate!`, `lowrankupdate` and `lowrankdowndate`. A QR factorization returns its `Q`
+`lowrankdowndate!`, `lowrankupdate` and `lowrankdowndate`. One that defines `copy` gets from
+it `copy` of its adjoint and of its transpose. A QR factorization returns its `Q`
 as a [`SparseArrays.SparseQ`](@ref) and defines [`SparseArrays.sparse_qmul!`](@ref), and
 [`SparseArrays.sparse_rmulq!`](@ref) for products from the right, and
 [`SparseArrays.sparse_qdet`](@ref) for `det(Q)`.
@@ -583,7 +584,9 @@ for a rectangular one they do not overlap. The keywords are those of the user's 
 [`SparseArrays.sparse_workspace`](@ref) gives for `F`, which is passed only when it is not
 `nothing`. The output of that call shares no memory with `F` or with them, as
 `LinearAlgebra.deepmightalias` tells, so `F` and a workspace define
-`LinearAlgebra.aliasparts` for the arrays they hold.
+`LinearAlgebra.aliasparts` for the arrays they hold. SparseArrays also checks that a
+workspace shares no memory with `F`; a method that reads `B` while it writes its workspace
+checks those two against each other itself.
 
 A right-hand side of another element type is converted to `T` first, and `F` to a wider
 floating-point eltype than its own, as [`SparseArrays.SparseFactorization`](@ref) describes,
@@ -688,6 +691,9 @@ Base.transpose(F::SparseFactorization) = TransposeFactorization(F)
 # as LinearAlgebra unwraps `transpose(F')` of a real `F`
 Base.adjoint(F::TransposeFactorization{<:Real,<:SparseFactorization}) = parent(F)
 Base.size(F::SparseFactorizationOrWrapped, d::Integer) = d <= 2 ? size(F)[d] : 1
+# the copy of an adjoint or a transpose wraps `copy` of the factorization, which a solver defines
+Base.copy(F::AdjointFactorization{<:Any,<:SparseFactorization}) = AdjointFactorization(copy(parent(F)))
+Base.copy(F::TransposeFactorization{<:Any,<:SparseFactorization}) = TransposeFactorization(copy(parent(F)))
 _factorindtype(::SparseFactorization{<:Any,Ti}) where {Ti} = Ti
 
 # the factorization and the `op` that `sparse_ldiv!` takes for `F`
@@ -704,7 +710,8 @@ _solvable(::Type{T}, X::StridedVecOrMat{T}) where {T} =
 function _solverldiv!(X::AbstractVecOrMat, F::SparseFactorizationOrWrapped, B::AbstractVecOrMat;
                       workspace = nothing, kws...)
     # a workspace is for `F` in its own eltype, and `F` converted to a wider one takes none
-    kws = (; _workspacekw(_converts(F, eltype(X)) ? nothing : workspace)..., kws...)
+    ws = _converts(F, eltype(X)) ? nothing : workspace
+    kws = (; _workspacekw(ws)..., kws...)
     G, op = _solveop(_ldivfactor(F, eltype(X)))
     # the eltype of the arrays that `sparse_ldiv!` is handed
     T = _ldiveltype(G, eltype(X))
@@ -719,6 +726,8 @@ function _solverldiv!(X::AbstractVecOrMat, F::SparseFactorizationOrWrapped, B::A
     # the solve writes X while it reads F and the keywords, such as a workspace, through every path
     LinearAlgebra.checkaliasing(X, G)
     foreach(v -> LinearAlgebra.checkaliasing(X, v), values(kws))
+    # and it writes the workspace while it reads F
+    _checkworkspace(ws, G)
     # a solver is handed a vector or a matrix for both; another output is written from a copy
     if _solvable(T, X) && _solvable(T, B) && ndims(X) == ndims(B)
         # copy rather than unalias: unaliasing a view copies its whole parent
@@ -894,6 +903,8 @@ end
 A solver defines a method for its factorization, which only reads `F`, and its
 [`SparseArrays.sparse_ldiv!`](@ref) takes the workspace as the keyword `workspace`. Without
 a method it is `nothing`, and `sparse_ldiv!` is passed no `workspace` then.
+SparseArrays throws an `ArgumentError` for a workspace that shares memory with the output of
+a solve or with `F`, as [`SparseArrays.sparse_ldiv!`](@ref) describes.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
@@ -904,6 +915,17 @@ sparse_workspace(F::Union{AdjointFactorization{<:Any,<:SparseFactorization},
 # the keywords that hand a workspace to `sparse_ldiv!`: none for `nothing`
 _workspacekw(::Nothing) = (;)
 _workspacekw(ws) = (; workspace = ws)
+# Throws if the workspace shares memory with the factorization `F`, which a solve reads while
+# it writes the workspace. `_solverldiv!` checks the output against every keyword, the
+# workspace among them, and a `sparse_ldiv!` that reads the right-hand side while it writes
+# its workspace checks those two, which only the solver can tell: one message serves all three.
+_checkworkspace(::Nothing, F) = nothing
+@inline function _checkworkspace(ws, F)
+    LinearAlgebra.deepmightalias(ws, F) && _throw_workspace_aliasing()
+    return nothing
+end
+@noinline _throw_workspace_aliasing() =
+    throw(ArgumentError("the workspace must not share memory with the output, the right-hand side or the factorization"))
 
 
 # ---- Determinants ----

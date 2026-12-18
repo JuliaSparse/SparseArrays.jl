@@ -12,7 +12,7 @@ export COMPREHENSIVE, STD_ELTYPES, itypes, core_itypes, eachvalue, pairwise,
     NonCSCSparse, LegacyCSC, ConcatArray, KeysVector, AllBut, MockTropical, Variable, Expression, Meters,
     DualNumber, MockSolver, MockFactorization, MockLU, MockQR, MockWidening,
     MockSymmetricOrdering, MockColumnOrdering,
-    MockSymmetricSolver, OneSided, Tagged, CustomType, UndefElt, Positive,
+    MockSymmetricSolver, MockWorkspace, OneSided, Tagged, CustomType, UndefElt, Positive,
     check_trisolve, check_scalar_broadcast, allocated_bytes,
     show_plain, show_contents,
     mismatch, fixture, fixturevec, fixturepair, fixturedense, fixturestrided, FIXTURE_SHAPES
@@ -370,6 +370,12 @@ function SparseArrays.sparse_lowrankdowndate!(F::MockLU{T,Ti}, C::SparseMatrixCS
     F.lu = LinearAlgebra.lu(Matrix(F.lu) - C * C')
     return F
 end
+
+# A workspace that holds the array `w`, which the aliasing checks of a solve see
+struct MockWorkspace{V<:AbstractArray}
+    w::V
+end
+LinearAlgebra.aliasparts(ws::MockWorkspace) = (ws.w,)
 
 # A factorization of any shape that solves through `SparseArrays.sparse_ldiv!` with dense
 # `\`, least squares for a tall matrix, and checks that it is handed the arrays promised.
