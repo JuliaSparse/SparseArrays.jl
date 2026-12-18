@@ -168,6 +168,9 @@ end
     @test @inferred(lowrankupdate(F, sparse([c c]))) \ c ≈ (D + 2c * c') \ c
     G = copy(F)
     @test lowrankdowndate!(lowrankupdate!(G, c), c) === G && G \ c ≈ D \ c
+    # the copy of the adjoint, from `copy` of the factorization
+    H = copy(F')
+    @test H isa typeof(F') && parent(H) !== F && H \ c ≈ D' \ c
     @test_throws "cannot be updated" lowrankupdate!(MockQR(sparse(D)), c)
     @test_throws DimensionMismatch lowrankupdate(F, ones(2))
     @test_throws "a vector or a matrix" lowrankupdate!(F, ones(3, 1, 1))
@@ -179,6 +182,8 @@ end
         @test G \ c ≈ D \ c
         @test_throws "cannot be downdated" lowrankdowndate!(MockQR(sparse(D)), c)
         @test_throws MethodError lowrankdowndate(MockQR(sparse(D)), c)
+        H = copy(transpose(F))
+        @test H isa typeof(transpose(F)) && parent(H) !== F && H \ c ≈ transpose(D) \ c
     end
     # a call that throws leaves its arguments as they were
     X = ones(2)
@@ -193,6 +198,12 @@ end
     b = [1, 0, 2]
     @test_throws InexactError ldiv!(F, b)
     @test b == [1, 0, 2]
+    @static if COMPREHENSIVE
+        # a workspace shares no memory with the factorization
+        X = fill(7.0, 3)
+        @test_throws "workspace must not share memory" ldiv!(X, F', c; workspace = MockWorkspace(F.lu.factors))
+        @test X == fill(7.0, 3)
+    end
     # columns that overlap or run backwards are solved in a copy
     X = zeros(3, 2)
     @test ldiv!(view(X, :, 2:-1:1), F, B) ≈ D \ B && X ≈ (D \ B)[:, [2, 1]]
@@ -375,6 +386,9 @@ end
     @test !issuccess(lu(S; alg=GenericSparseLU(), check=false))
     # a keyword of another solver
     @test_throws "takes the keywords `check`" lu(A; alg=GenericSparseLU(), q=1:3)
+    # the error that every solver throws for a keyword that it does not take
+    @test_throws "`MockSolver` takes the keywords `check` and `tol` of `lu`, not `q`" SparseArrays.throw_solver_keywords(
+        lu, MockSolver(), (; q=1), (:check, :tol))
     @static if COMPREHENSIVE
         # a structurally singular matrix, factored as one block, names the same unmatched
         # column whether `lu` or a solve throws

@@ -770,7 +770,8 @@ The keywords of the call, without `alg`, go to the solver, which may take any. S
 the ones they share the same meaning: `check`, and for `lu` `allowsingular`, as for dense
 `lu`; `q` for a column order given to `lu`, and `perm` for the order given to `cholesky` and
 `ldlt`; and `reuse_symbolic` for a refactorization. A solver throws an `ArgumentError` that
-names the keywords it takes for one that it does not take, and for a value that it does not
+names the keywords it takes for one that it does not take, with
+[`SparseArrays.throw_solver_keywords`](@ref), and for a value that it does not
 support. [`SparseArrays.sparse_factorize`](@ref) and
 [`SparseArrays.sparse_refactorize!`](@ref) list them.
 
@@ -987,6 +988,7 @@ SparseArrays.FixedSparseVector
 SparseArrays.SparseSolver
 SparseArrays.sparse_matrixtype
 SparseArrays.sparse_factorize
+SparseArrays.throw_solver_keywords
 SparseArrays.sparse_solver_default
 SparseArrays.SparseFactorization
 SparseArrays.sparse_ldiv!

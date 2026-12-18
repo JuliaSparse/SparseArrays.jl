@@ -1184,7 +1184,7 @@ sparse_matrixtype(::typeof(lu), ::GenericSparseLU, ::Type{MT}) where {MT<:Sparse
 function sparse_factorize(f::typeof(lu), alg::GenericSparseLU, A::SparseMatrixCSC; check::Bool = true,
                           allowsingular::Bool = false, tol::Union{Real,Nothing} = nothing,
                           ordering::Union{Symbol,Function,SparseOrdering} = :auto, prune::Bool = true, kws...)
-    isempty(kws) || _throwsolverkeywords(f, alg, kws, (:check, :allowsingular, :tol, :ordering, :prune))
+    isempty(kws) || throw_solver_keywords(f, alg, kws, (:check, :allowsingular, :tol, :ordering, :prune))
     m, n = size(A)
     m == n || throw(DimensionMismatch(lazy"`GenericSparseLU` factorizes a square matrix, not a $m×$n one; `qr` factorizes a rectangular one"))
     check && !allowsingular && return sparselu(A; tol, ordering, prune)
