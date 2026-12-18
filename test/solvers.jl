@@ -100,6 +100,8 @@ end
     @test F isa QR{BigFloat,Matrix{BigFloat}} && F.R == qr(D[:, 1:2]).R
     F = @inferred lq(A[1:2, :])
     @test F isa LQ{BigFloat,Matrix{BigFloat}} && F.L == lq(D[1:2, :]).L
+    F = @inferred lu(A, RowMaximum())
+    @test F isa LU{BigFloat,Matrix{BigFloat}} && F.factors == lu(D, RowMaximum()).factors
     # an index type that no solver takes, in which the LQ factorization of the sparse matrix
     # itself could not be solved with
     W = SparseMatrixCSC{Float64,Int16}(sparse([1.0 0 2; 0 3 4]))

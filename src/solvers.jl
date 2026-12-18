@@ -454,8 +454,9 @@ _cholcopy(A::Symmetric{<:Complex}) = _densematrix(A, LinearAlgebra.choltype(A))
 _solveralternative() = _suitesparse_loaded() ?
     "convert the matrix to an element and index type that a solver takes" :
     "load SuiteSparse.jl and convert the matrix to an element and index type that its solvers take"
+# `lu` with a pivoting strategy, which only LinearAlgebra's method takes, of a dense copy too
 _unsolved(::typeof(lu), A, p::LinearAlgebra.PivotingStrategy; kws...) =
-    LinearAlgebra._lu(LinearAlgebra._lucopy(A, LinearAlgebra.lutype(LinearAlgebra._valeltype(A))), p; kws...)
+    LinearAlgebra._lu(_densematrix(A, LinearAlgebra.lutype(LinearAlgebra._valeltype(A))), p; kws...)
 function _unsolved(::typeof(ldlt), A::Union{SparseMatrixCSCSubArray,AdjOrTrans}; kws...)
     S = SparseMatrixCSC(A)
     return ldlt(S; kws...)
