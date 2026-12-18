@@ -972,7 +972,8 @@ the same type, element type and index type, growing on its first solve with a la
 A solve with a dense `X` and `B` of the element type of `F`, whose columns have unit stride,
 then allocates nothing for most solvers. Another `X` or `B` is solved through a copy, which
 allocates, and where the solution has a wider element type than `F`, such as `Float64` for a
-`Float32` factorization, `F` is converted to it and the workspace is not used.
+`Float32` factorization, `F` is converted to it and the workspace is not used, unless `F`
+solves in a wider element type itself, as [`SparseArrays.sparse_ldiv_widens`](@ref) tells.
 
 ```julia
 F = lu(A)
