@@ -91,6 +91,34 @@ end
     @test_throws "computes without keywords, not `tol`" lq(sparse(Meters.([1 3 5; 2 4 6])); tol=0.1)
 end
 
+@testset "a matrix that no solver takes is factorized as a dense copy" begin
+    D = BigFloat[4 1 0; 1 3 1; 0 1 5]
+    A = sparse(D)
+    F = @inferred cholesky(A)
+    @test F isa Cholesky{BigFloat,Matrix{BigFloat}} && F.U == cholesky(D).U
+    F = @inferred qr(A[:, 1:2])
+    @test F isa QR{BigFloat,Matrix{BigFloat}} && F.R == qr(D[:, 1:2]).R
+    F = @inferred lq(A[1:2, :])
+    @test F isa LQ{BigFloat,Matrix{BigFloat}} && F.L == lq(D[1:2, :]).L
+    # an index type that no solver takes, in which the LQ factorization of the sparse matrix
+    # itself could not be solved with
+    W = SparseMatrixCSC{Float64,Int16}(sparse([1.0 0 2; 0 3 4]))
+    @test W \ [1.0, 2.0] ≈ Matrix(W) \ [1.0, 2.0]
+    @static if COMPREHENSIVE
+        # pivoting strategies, the wrappers that LinearAlgebra's copies keep, and its errors
+        F = @inferred cholesky(A, RowMaximum())
+        @test F isa CholeskyPivoted{BigFloat,Matrix{BigFloat}} && F.p == cholesky(D, RowMaximum()).p
+        F = @inferred qr(A[:, 1:2], ColumnNorm())
+        @test F isa QRPivoted{BigFloat,Matrix{BigFloat}} && F.R == qr(D[:, 1:2], ColumnNorm()).R
+        @test cholesky(Hermitian(A, :L)).L == cholesky(Hermitian(D, :L)).L
+        @test isposdef(A) && !isposdef(-A)
+        @test_throws PosDefException cholesky(-A)
+        X = sparse(DualNumber.(D))
+        @test cholesky(X) isa Cholesky{DualNumber,Matrix{DualNumber}}
+        @test lq(X[1:2, :]) isa LQ{DualNumber,Matrix{DualNumber}}
+    end
+end
+
 @testset "a factorization that solves through sparse_ldiv!" begin
     D = [4.0 1 0; 2 3 1; 0 1 5]
     F = MockLU(sparse(D))

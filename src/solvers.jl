@@ -8,7 +8,8 @@
 # `sparse_factorize` and no method of a LinearAlgebra function for a sparse matrix.
 #
 # Where no default solver takes a matrix, `lu` factorizes it in Julia (see `solve.jl`), and
-# `cholesky` and `qr` go to LinearAlgebra's generic methods, as the methods of `_unsolved` do.
+# `cholesky`, `qr` and `lq` factorize a dense copy of it by LinearAlgebra's methods, as the
+# methods of `_unsolved` and `_unsolvedlq` do.
 #
 # Sections, in order:
 # - The interface
@@ -406,7 +407,7 @@ qr(A::SparseMaybeWrappedOrView; alg::Union{Nothing,SparseSolver} = nothing, kws.
 
 # A positional pivoting strategy. The solvers choose their own pivoting, so `NoPivot` for
 # `cholesky` is the same as none, and another strategy is an error where a default solver takes
-# the matrix; otherwise LinearAlgebra's methods for any matrix take it, as `_unsolved` does.
+# the matrix; otherwise `_unsolved` takes it to LinearAlgebra's methods, which take it.
 cholesky(A::SparseMaybeWrappedOrView, ::NoPivot; kws...) = cholesky(A; kws...)
 cholesky(A::SparseMaybeWrappedOrView{Float16}, ::NoPivot; kws...) = cholesky(A; kws...)
 cholesky(A::SparseMaybeWrappedOrView, p::RowMaximum; kws...) = _pivoted(cholesky, A, p; kws...)
@@ -423,18 +424,28 @@ end
     "supported by the sparse `", f, "` of a ", typeof(A), ", whose solver chooses its own ",
     "pivoting. Call `", f, "` without one, or with the solver's keywords.")))
 
-# The factorization of a matrix that has no default solver. These are LinearAlgebra's methods
-# for any matrix, which hand a copy of it to the hooks `_cholesky`, `_lu` and `_qr`.
+# The factorization of a matrix that has no default solver. `cholesky`, `qr` and `lq` are
+# LinearAlgebra's methods for a dense matrix, of one dense copy of `A` in the eltype and the
+# wrapper that LinearAlgebra's methods copy a matrix into: their algorithms fill the whole
+# matrix in, and on sparse storage they would also write it element by element.
 function _unsolved(::typeof(cholesky), A, p::Vararg{Any,N}; kws...) where {N}
-    F = LinearAlgebra._cholesky(LinearAlgebra.cholcopy(A), p...; kws...)
+    F = LinearAlgebra._cholesky(_cholcopy(A), p...; kws...)
     eltype(A) === Float16 || return F
     return F isa Cholesky ? Cholesky{Float16}(F) : F isa CholeskyPivoted ? CholeskyPivoted{Float16}(F) : F
 end
 # LinearAlgebra's `qr` takes no keywords: one is a solver's, such as `tol` or `ordering`
 function _unsolved(::typeof(qr), A, p::Vararg{Any,N}; kws...) where {N}
     isempty(kws) || _throwunsolvedkeywords(qr, A, kws)
-    return LinearAlgebra._qr(LinearAlgebra.copy_similar(A, LinearAlgebra._qreltype(A)), p...)
+    return LinearAlgebra._qr(_densematrix(A, LinearAlgebra._qreltype(A)), p...)
 end
+# `A` as a `Matrix{T}`, and as the same `Symmetric` or `Hermitian` wrapper of one, copied in
+# O(nnz) besides filling the dense matrix
+_densematrix(A, ::Type{T}) where {T} = copyto!(Matrix{T}(undef, size(A)), A)
+_densecopy(A, ::Type{T}) where {T} = _densematrix(A, T)
+_densecopy(A::HermOrSym, ::Type{T}) where {T} = _symherm_wrap(A, _densematrix(parent(A), T))
+# as LinearAlgebra's `cholcopy`, which takes a complex `Symmetric` matrix as the full matrix
+_cholcopy(A) = _densecopy(A, LinearAlgebra.choltype(A))
+_cholcopy(A::Symmetric{<:Complex}) = _densematrix(A, LinearAlgebra.choltype(A))
 @noinline _throwunsolvedkeywords(f, A, kws) =
     throw(ArgumentError(LazyString("no solver computes the `", f, "` factorization of a ", typeof(A),
         ", which LinearAlgebra's method computes without keywords, not ", _keywordlist(keys(kws)),
@@ -502,12 +513,12 @@ function lq(A::Transpose{<:Any,<:SparseMatrixCSC}; alg::Union{Nothing,SparseSolv
 end
 
 # whether a solver computes the `qr` factorization of `A`; otherwise `lq` is LinearAlgebra's
-# method for any matrix
+# method for a dense copy of it, as `_unsolved` computes `qr`
 _qrsolves(alg::SparseSolver, A) = true
 _qrsolves(::Nothing, A) = _calldefaultsolver(qr, _solvertype(qr, A), true) !== nothing
 function _unsolvedlq(A; kws...)
     isempty(kws) || _throwunsolvedkeywords(lq, A, kws)
-    return LinearAlgebra.lq!(LinearAlgebra.copy_similar(A, LinearAlgebra.lq_eltype(eltype(A))))
+    return LinearAlgebra.lq!(_densematrix(A, LinearAlgebra.lq_eltype(eltype(A))))
 end
 
 
