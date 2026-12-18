@@ -414,10 +414,12 @@ lu(A::Union{AbstractSparseMatrixCSC,SparseMatrixCSCSubArray,AdjOrTrans{<:Any,<:S
    p::LinearAlgebra.PivotingStrategy; kws...) = _pivoted(lu, A, p; kws...)
 qr(A::SparseMaybeWrappedOrView, p::LinearAlgebra.PivotingStrategy; kws...) = _pivoted(qr, A, p; kws...)
 function _pivoted(f::F, A, p; kws...) where {F}
-    _genericdefault(f, _solvertype(f, A)) || _throwpivoting(f)
+    _genericdefault(f, _solvertype(f, A)) || _throwpivoting(f, A)
     return _unsolved(f, A, p; kws...)
 end
-@noinline _throwpivoting(f) = error(lazy"Pivoting strategies are not supported by the sparse `$f`. Call `$f` without one, or with the solver's keywords.")
+@noinline _throwpivoting(f, A) = throw(ArgumentError(LazyString("Pivoting strategies are not ",
+    "supported by the sparse `", f, "` of a ", typeof(A), ", whose solver chooses its own ",
+    "pivoting. Call `", f, "` without one, or with the solver's keywords.")))
 
 # The factorization of a matrix that has no default solver. These are LinearAlgebra's methods
 # for any matrix, which hand a copy of it to the hooks `_cholesky`, `_lu` and `_qr`.
