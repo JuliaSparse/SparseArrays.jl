@@ -405,7 +405,8 @@ wrapper. The method depends on the structure of `A`:
 * Triangular: substitution, visiting only the entries that the nonzeros of `B` reach.
 * Other square, Hermitian or not: [`SparseArrays.sparselu`](@ref), which splits `A` into
   the irreducible blocks of [`btfperm`](@ref) and solves only the blocks that the nonzeros
-  of `B` reach.
+  of `B` reach, or the solver of `lu` that the
+  [project names](@ref man-sparse-default-solver), if it names one.
 * Rectangular: the dense solve, stored as sparse.
 
 A factorization from `lu`, `cholesky` or `qr` also returns a sparse solution for a sparse
@@ -811,13 +812,16 @@ that does not depend on SparseArrays directly lists it under `[extras]`. SparseA
 them as it is precompiled, so changing one compiles it, and the packages that use it, again.
 
 The project's solver comes before the default ones, for the matrices it takes; any other
-matrix keeps its default solver. `lu(A)` and the other factorizations without `alg` use it,
-and so do `\`, `factorize` and `lq`, which call them. `\` and `factorize` call `lu` only for
-a square matrix whose `lu` has a default solver: any other takes `sparselu`, whatever the
-project's solver of `lu`. A factorization with `check = false` asks for a failed
-factorization instead of an error, which a solver need not return, so it keeps the default
-solver: that includes those of `det`, `logdet`, `logabsdet` and `isposdef`, and the
-`cholesky` that `\` and `factorize` try first for a Hermitian matrix.
+matrix keeps its default solver. Every function that takes a default solver takes it:
+`lu(A)` and the other factorizations without `alg`, and `\`, `factorize`, `lq`, `det`,
+`logdet`, `logabsdet`, `isposdef`, `rank` and `cond`, which call them. With a sparse
+right-hand side, `\` factorizes a square matrix with the project's solver of `lu` instead of
+`sparselu`. Some of these ask for a failed factorization instead of an error, with
+`check = false`, as `\` and `factorize` do of the `cholesky` that they try first for a
+Hermitian matrix. A solver that a project names for `lu` or `cholesky` therefore supports
+`check = false`, and these functions throw its `ArgumentError` if it does not. They call more
+on its factorizations than a solve, which the docstring of
+[`SparseArrays.sparse_solver_default`](@ref) lists.
 
 A solver of another package, such as `"Package.Type"` or `"Package.Module.Type"`, is looked
 up among the loaded packages when it is first used, and the factorization throws if its

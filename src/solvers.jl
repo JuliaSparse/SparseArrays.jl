@@ -120,7 +120,8 @@ none. `MT` is as for [`SparseArrays.sparse_matrixtype`](@ref). A solver returned
 that its `sparse_matrixtype` does not take is not used.
 
 `\\`, `factorize`, `det`, `logdet`, `logabsdet`, `cond`, `rank` and `isposdef` of a sparse
-matrix also use the default solvers, and call more on their factorizations than a solve:
+matrix also use the default solvers, and call more on their factorizations than a solve, as
+they do with a solver that a project names:
 
 - `lu`, `cholesky` and `ldlt` take `check = false`, and their factorizations define
   `LinearAlgebra.issuccess`. With `check = true`, `lu` of a singular matrix throws a
@@ -143,7 +144,7 @@ package adds one only for a matrix of an element type that it defines, such as i
 number type: for any other, loading it would change the result of `lu(A)` in code that does
 not use it. The solvers of SparseArrays are not methods of this function: one of them is the
 default only where this function returns `nothing`. A project can choose another default
-solver with a preference, which comes first; see
+solver with a preference, which comes first for every one of these functions; see
 [Choosing a project's default solver](@ref man-sparse-default-solver).
 
 !!! warning "Experimental"
@@ -151,13 +152,20 @@ solver with a preference, which comes first; see
 """
 sparse_solver_default(f, ::Type) = nothing
 
-# The solver that `f` of a matrix of type `MT` takes when the call has no `alg`: SuiteSparse.jl's
-# default solver, or else one of SparseArrays' own, or `nothing`. Every caller that needs the
-# default asks here, so that the order is decided in one place, and a solver of SparseArrays
-# never competes with a method of SuiteSparse.jl's by how specific its signature is. A default
-# solver that does not take `MT` is passed over, so that a matrix that it cannot factorize
-# takes the route it takes without SuiteSparse.jl.
-function _defaultsolver(f::F, ::Type{MT}) where {F,MT}
+# The solver that `f` of a matrix of type `MT` takes when the call has no `alg`: the project's
+# default solver, or else SuiteSparse.jl's, or else one of SparseArrays' own, or `nothing`.
+# Every caller that needs the default asks here, the factorizations and `\`, `factorize` and
+# the determinants where they choose between their routes, so that the order is decided in
+# one place, one solver computes all of them, and a solver of SparseArrays never competes with
+# a method of SuiteSparse.jl's by how specific its signature is. A solver that does not take
+# `MT` is passed over, so that a matrix that it cannot factorize takes the route it takes
+# without that solver. Some of these callers ask for a failed factorization rather than an
+# error, with `check = false`, which a solver that is a default therefore supports.
+_defaultsolver(f::F, ::Type{MT}) where {F,MT} = _defaultsolver(f, MT, _projectsolver(f))
+# `preferred` is the project's default solver of `f`, or `nothing`
+function _defaultsolver(f::F, ::Type{MT}, preferred::Union{Nothing,SparseSolver}) where {F,MT}
+    solver = _takes(f, preferred, MT)
+    solver === nothing || return solver
     solver = _takes(f, sparse_solver_default(f, MT), MT)
     return solver === nothing ? _builtinsolver(f, MT) : solver
 end
@@ -170,28 +178,15 @@ _builtinsolver(::typeof(lu), ::Type{<:SparseMatrixCSC}) = GenericSparseLU()
 _genericdefault(f::F, ::Type{MT}) where {F,MT} =
     (s = _defaultsolver(f, MT); s === nothing || s isa GenericSparseLU)
 
-# The solver that a call of `f` without `alg` takes for a matrix of type `MT`: the project's
-# default solver, if it takes `MT` and the call throws when the factorization fails, or else
-# `_defaultsolver`. A call with `check = false`, such as LinearAlgebra's `det` makes, needs a
-# failed factorization, which a solver need not return, so it keeps `_defaultsolver`. So do
-# `\`, `factorize` and the determinants where they choose between their routes, which ask
-# `_defaultsolver` directly; the factorizations they then call take the project's solver.
-function _calldefaultsolver(f::F, ::Type{MT}, check::Bool) where {F,MT}
-    solver = check ? _projectsolver(f, MT) : nothing
-    return solver === nothing ? _defaultsolver(f, MT) : solver
-end
-_checks(kws) = get(kws, :check, true) !== false
-
-
 # ---- The project's default solvers ----
 
 # A project chooses the default solver of a factorization with a preference of SparseArrays,
 # such as `lu = "SparseArrays.GenericSparseLU"` under `[preferences.SparseArrays]` in its
 # `Project.toml` or `LocalPreferences.toml`. The preferences are read as SparseArrays is
 # precompiled, which Julia records, as Preferences.jl does, so that changing one compiles it
-# again. Without one, each default is the constant `nothing`, and `_calldefaultsolver` is
-# `_defaultsolver`. A solver of SparseArrays is constructed then; one of another package is
-# a `_NamedSolver`, found among the loaded packages when it is first used.
+# again. Without one, each default is the constant `nothing`, which `_defaultsolver` passes
+# over. A solver of SparseArrays is constructed then; one of another package is a
+# `_NamedSolver`, found among the loaded packages when it is first used.
 const _SOLVER_PREFERENCES = ("lu", "cholesky", "ldlt", "qr", "bunchkaufman")
 
 mutable struct _NamedSolver
@@ -200,8 +195,8 @@ mutable struct _NamedSolver
     @atomic solver::Union{Nothing,SparseSolver}
 end
 
-# the project's default solver of `f`, if it takes a matrix of type `MT`
-_projectsolver(f::F, ::Type{MT}) where {F,MT} = _takes(f, _resolve(f, _preferredsolver(f)), MT)
+# the project's default solver of `f`, or `nothing`
+_projectsolver(f::F) where {F} = _resolve(f, _preferredsolver(f))
 _preferredsolver(f) = nothing
 _preferredsolver(::typeof(lu)) = _PROJECT_SOLVERS.lu
 _preferredsolver(::typeof(cholesky)) = _PROJECT_SOLVERS.cholesky
@@ -356,7 +351,7 @@ end
 # `f(A)` with the solver `alg`, or the default one for `nothing`
 function _solverfactorize(f::F, alg::Union{Nothing,SparseSolver}, A; kws...) where {F}
     MT = _solvertype(f, A)
-    solver = alg === nothing ? _calldefaultsolver(f, MT, _checks(kws)) : alg
+    solver = alg === nothing ? _defaultsolver(f, MT) : alg
     solver === nothing && return _unsolved(f, A; kws...)
     T = _matrixtype(f, solver, A, MT)
     T === nothing && _throwunsolvable(f, solver, A)
@@ -517,7 +512,7 @@ end
 # whether a solver computes the `qr` factorization of `A`; otherwise `lq` is LinearAlgebra's
 # method for a dense copy of it, as `_unsolved` computes `qr`
 _qrsolves(alg::SparseSolver, A) = true
-_qrsolves(::Nothing, A) = _calldefaultsolver(qr, _solvertype(qr, A), true) !== nothing
+_qrsolves(::Nothing, A) = _defaultsolver(qr, _solvertype(qr, A)) !== nothing
 function _unsolvedlq(A; kws...)
     isempty(kws) || _throwunsolvedkeywords(lq, A, kws)
     return LinearAlgebra.lq!(_densematrix(A, LinearAlgebra.lq_eltype(eltype(A))))
