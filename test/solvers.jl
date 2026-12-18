@@ -386,6 +386,9 @@ end
     @test !issuccess(lu(S; alg=GenericSparseLU(), check=false))
     # a keyword of another solver
     @test_throws "takes the keywords `check`" lu(A; alg=GenericSparseLU(), q=1:3)
+    # the error that every solver throws for a keyword that it does not take
+    @test_throws "`MockSolver` takes the keywords `check` and `tol` of `lu`, not `q`" SparseArrays.throw_solver_keywords(
+        lu, MockSolver(), (; q=1), (:check, :tol))
     @static if COMPREHENSIVE
         # a structurally singular matrix, factored as one block, names the same unmatched
         # column whether `lu` or a solve throws

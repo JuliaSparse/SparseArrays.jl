@@ -96,17 +96,35 @@ it shares with others the same name and meaning:
   that positional argument.
 
 A solver throws an `ArgumentError` for a keyword that it does not take, naming those it
-takes, and for a value that it does not support, such as `check = false` from one that
-cannot return a failed factorization.
+takes, with [`SparseArrays.throw_solver_keywords`](@ref), and for a value that it does not
+support, such as `check = false` from one that cannot return a failed factorization.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
 """
 function sparse_factorize end
 
-# Throws the `ArgumentError` of the solver `alg` for the keywords `kws` of `f`, `kws` not
-# empty, that it does not take, naming those it takes, `names`.
-@noinline _throwsolverkeywords(f, alg, kws, names::Tuple{Vararg{Symbol}}) =
+"""
+    SparseArrays.throw_solver_keywords(f, alg::SparseArrays.SparseSolver, kws, names)
+
+Throw the `ArgumentError` of the solver `alg` for the keywords `kws` of `f` that it does not
+take, which names the keywords that it takes, the tuple of symbols `names`. `f` is the
+function called, a factorization such as `lu` or a refactorization such as `lu!`. A method
+of [`SparseArrays.sparse_factorize`](@ref) or [`SparseArrays.sparse_refactorize!`](@ref)
+collects the keywords that it does not name, and calls this where there are any, so that
+every solver words the error alike:
+
+```julia
+function SparseArrays.sparse_factorize(f::typeof(lu), alg::MySolver, A; check::Bool = true, kws...)
+    isempty(kws) || SparseArrays.throw_solver_keywords(f, alg, kws, (:check,))
+    ...
+end
+```
+
+!!! warning "Experimental"
+    The interface for solvers is new in Julia 1.15 and may still change.
+"""
+@noinline throw_solver_keywords(f, alg::SparseSolver, kws, names::Tuple{Vararg{Symbol}}) =
     throw(ArgumentError(LazyString("`", nameof(typeof(alg)), "` takes the keywords ", _keywordlist(names),
         " of `", f, "`, not ", _keywordlist(keys(kws)))))
 _keywordlist(names) = join(map(n -> string('`', n, '`'), collect(names)), ", ", " and ")
@@ -1403,7 +1421,8 @@ The keywords are those of the call: `check`, and for `lu` `allowsingular`, `q` a
 `reuse_symbolic::Bool = true`, whether to reuse the analysis of the pattern of the matrix
 that `F` factorized; with `false`, or a given `q` or `perm`, the pattern of `A` is analyzed
 anew. A solver throws an `ArgumentError` for a keyword that it does not take, naming those
-it takes. SparseArrays never calls it while another task uses `F`.
+it takes, with [`SparseArrays.throw_solver_keywords`](@ref). SparseArrays never calls it
+while another task uses `F`.
 
 Without a method, these calls throw an `ArgumentError`.
 
