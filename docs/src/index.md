@@ -412,8 +412,8 @@ julia> norm(A, 1), opnorm(A, 1), opnorm(A, Inf)
 #### [Solving linear systems](@id man-sparse-linear-systems)
 
 `A \ b` solves with a sparse matrix `A` by a method chosen from the structure of `A`, which
-it finds in time proportional to the stored entries, and `factorize(A)` returns the
-factorization that `\` solves with:
+it reads from the stored values in time proportional to their number, so a symmetric matrix
+needs no `Symmetric` wrapper. `factorize(A)` returns the factorization that `\` solves with:
 
 | `A` is | `A \ b` takes | `factorize(A)` returns |
 |:-------|:--------------|:----------------------|
@@ -429,7 +429,8 @@ SuiteSparse.jl's element types; any other Hermitian matrix, such as one of integ
 `BigFloat`, takes `lu`. [Choosing a solver](@ref man-sparse-choosing-solver) says which
 solver computes each factorization, and what happens where none does.
 
-- `b' / A` and `B / A` solve with the adjoint of `A` in the same way.
+- `A' \ b` and `transpose(A) \ b` choose in the same way, and so do `b' / A` and `B / A`,
+  which solve with the adjoint of `A`.
 - The solution for a dense right-hand side is dense, and has the element type that the dense
   `A \ b` has. A factorization solves in its own element type instead: with SuiteSparse.jl,
   whose `lu` works in double precision, `lu(A) \ b` is `Float64` for a matrix of `Float32`.
