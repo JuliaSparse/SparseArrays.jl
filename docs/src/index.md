@@ -787,6 +787,20 @@ change these results, nor that of `lu(A)`, for a matrix of types it does not def
 a method to [`SparseArrays.sparse_solver_default`](@ref) only for an element type of its
 own, such as a number type, and none to these functions for a sparse matrix.
 
+SparseArrays ships tests of what this section asks of a solver, which a package runs on its
+own solver from its test suite. `test_solver` builds small matrices of the element and index
+types given, factorizes them with the solver, and tests the factorization, each hook that it
+defines, and, with `default = true`, what a default solver's factorizations support:
+
+```julia
+using SparseArrays, LinearAlgebra, Test
+include(joinpath(pkgdir(SparseArrays), "test", "SolverInterfaceTests.jl"))
+using .SolverInterfaceTests
+
+test_solver(MySolver(), lu)
+test_solver(MySolver(), cholesky; eltype = ComplexF64, indtype = Int32, default = true)
+```
+
 #### [Choosing a project's default solver](@id man-sparse-default-solver)
 
 !!! warning "Experimental"

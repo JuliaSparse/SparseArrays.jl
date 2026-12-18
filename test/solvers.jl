@@ -7,6 +7,10 @@ using SparseArrays
 using SparseArrays: GenericSparseLU, SparseLU, fixed, sparse_matrixtype, sparse_solver_default, sparselu
 using LinearAlgebra
 include("testhelpers.jl")
+# the tests that a package runs on its own solver, which define a module
+isdefined(Main, :SolverInterfaceTests) ||
+    Base.include(Main, joinpath(@__DIR__, "SolverInterfaceTests.jl"))
+using Main.SolverInterfaceTests
 
 # SuiteSparse.jl has methods of its own for a `SparseMatrixCSC` and for some wrappers of one,
 # which do not take `alg`. Every matrix here is one that they leave to SparseArrays.
@@ -372,6 +376,18 @@ end
         @test lu(A; alg=GenericSparseLU(), allowsingular=false, tol=1).p == F.p
     end
     @test_throws ArgumentError cholesky(view(A, :, 1:3); alg=GenericSparseLU())
+end
+
+# They test what the testsets above already do, so they run in comprehensive mode only.
+@static if COMPREHENSIVE
+@testset "the tests of the interface that a solver's package runs" begin
+    test_solver(GenericSparseLU(), lu; default=true)
+    test_solver(GenericSparseLU(), lu; eltype=Complex{BigFloat}, indtype=Int32, default=true)
+    D = [4.0 1 0; 2 3 1; 0 1 5]
+    test_factorization(MockLU(sparse(D)), D)
+    D = [1.0 0; 0 3; 4 1]
+    test_factorization(MockQR(sparse(D)), D)
+end
 end
 
 # The preferences are read as SparseArrays is precompiled, so these test the reading of one
