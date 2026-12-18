@@ -76,13 +76,14 @@ Changes on `main` that no release branch has yet.
 * **New:** An experimental interface for sparse solvers: `lu`, `cholesky`, `ldlt`, `qr` and
   `bunchkaufman` of a sparse matrix take a solver from any package as the keyword `alg`, and
   `sparselu` an ordering as `ordering`. A project chooses the default solver of each
-  factorization with a preference of SparseArrays. `SparseArrays.GenericSparseLU`, which
+  factorization with a preference of SparseArrays, which `\`, `factorize` and the
+  determinants take too. `SparseArrays.GenericSparseLU`, which
   computes `sparselu`, is the solver of `lu` for a matrix that no other solver takes.
   `rank` works for the transpose of a sparse factorization,
   `SparseArrays.rcond` gives a solver's own estimate of the reciprocal condition number, and
   `SparseArrays.sparse_workspace(F)` gives the workspace with which `ldiv!` and `rdiv!` solve
   without allocating, for a factorization of any solver ([#1278], [#1279], [#1290], [#1303],
-  [#1304], [#1306], [#1307], [#1311]).
+  [#1304], [#1306], [#1307], [#1311], [#1318]).
 * **New:** `rank` of a sparse matrix takes `atol` and `rtol`, as dense `rank` does, with a
   tolerance measured on the norms of columns rather than on singular values ([#1309]).
 * **Changed:** `rank` and `cond` of a view, an adjoint or transpose, or a `Symmetric` or
@@ -1101,6 +1102,7 @@ Released with Julia v1.0.0 on 2018-08-08. SuiteSparse 4.4.5.
 [#1314]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1314
 [#1315]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1315
 [#1316]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1316
+[#1318]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1318
 [JuliaLang/julia#24980]: https://github.com/JuliaLang/julia/pull/24980
 [JuliaLang/julia#28242]: https://github.com/JuliaLang/julia/pull/28242
 [JuliaLang/julia#28469]: https://github.com/JuliaLang/julia/pull/28469
