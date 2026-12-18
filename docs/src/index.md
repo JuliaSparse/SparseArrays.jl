@@ -614,7 +614,8 @@ qualifies. For other element types:
   where those of a dense square matrix of rationals are exact. A matrix of another element
   type, such as `BigFloat`, is factorized in its own arithmetic: `lu`, and `\` with a square
   one, by `SparseArrays.sparselu`, and `qr`, `lq`, `cholesky` and `bunchkaufman` by
-  LinearAlgebra's dense factorizations of a dense copy, which they return.
+  LinearAlgebra's dense factorizations of a dense copy, which they return, as with
+  [`SparseArrays.DenseSolver`](@ref).
 
 ### [Sparse arrays with a fixed pattern](@id man-sparse-fixed)
 
@@ -710,17 +711,17 @@ cannot give the solver's keywords. This solver computes the LU factorization of 
 sparse matrix as a dense one:
 
 ```jldoctest solver
-julia> struct DenseSolver <: SparseArrays.SparseSolver end
+julia> struct SmallSolver <: SparseArrays.SparseSolver end
 
-julia> SparseArrays.sparse_matrixtype(::typeof(lu), ::DenseSolver,
+julia> SparseArrays.sparse_matrixtype(::typeof(lu), ::SmallSolver,
                ::Type{<:SparseMatrixCSC{<:Real,Ti}}) where {Ti} = SparseMatrixCSC{Float64,Ti}
 
-julia> SparseArrays.sparse_factorize(::typeof(lu), ::DenseSolver, A; kws...) =
+julia> SparseArrays.sparse_factorize(::typeof(lu), ::SmallSolver, A; kws...) =
                lu(Matrix(A); kws...)
 
 julia> A = sparse([2 1 0; 0 3 1; 1 0 4]);
 
-julia> F = lu(A; alg = DenseSolver()); typeof(F)
+julia> F = lu(A; alg = SmallSolver()); typeof(F)
 LU{Float64, Matrix{Float64}, Vector{Int64}}
 
 julia> F \ [3, 4, 5]
@@ -1008,6 +1009,7 @@ SparseArrays.sparse_qmul!
 SparseArrays.sparse_rmulq!
 SparseArrays.sparse_qdet
 SparseArrays.GenericSparseLU
+SparseArrays.DenseSolver
 SparseArrays.SparseOrdering
 SparseArrays.SymmetricOrdering
 SparseArrays.ColumnOrdering

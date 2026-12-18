@@ -7,15 +7,17 @@
 # that the solver asks for, so that a solver defines `sparse_matrixtype` and
 # `sparse_factorize` and no method of a LinearAlgebra function for a sparse matrix.
 #
-# Where no default solver takes a matrix, `lu` factorizes it in Julia (see `solve.jl`), and
-# `cholesky`, `qr`, `lq` and `bunchkaufman` factorize a dense copy of it by LinearAlgebra's
-# methods, as the methods of `_unsolved` and `_unsolvedlq` do.
+# Where no other solver takes a matrix, SparseArrays' own do: `GenericSparseLU` computes `lu`
+# in Julia (see `sparselu.jl`), and `DenseSolver` computes `cholesky`, `qr`, `lq` and
+# `bunchkaufman` of a dense copy of it by LinearAlgebra's methods. No solver computes its
+# `ldlt`, which throws.
 #
 # Sections, in order:
 # - The interface
 # - The project's default solvers
 # - From any form of sparse matrix to the one a solver takes
 # - The entry methods
+# - `DenseSolver`
 # - `lq`, through `qr`
 # - Solving with a factorization
 # - Workspaces
@@ -187,14 +189,18 @@ function _defaultsolver(f::F, ::Type{MT}, preferred::Union{Nothing,SparseSolver}
     solver = _takes(f, sparse_solver_default(f, MT), MT)
     return solver === nothing ? _builtinsolver(f, MT) : solver
 end
-# The default solvers of SparseArrays, after SuiteSparse.jl's: `GenericSparseLU` for `lu`. A
-# matrix that it is the default for takes `sparselu` in `\`, `factorize` and `det`, and
-# LinearAlgebra's method for a pivoting strategy.
+# The default solvers of SparseArrays, after SuiteSparse.jl's: `GenericSparseLU` for `lu`,
+# and `DenseSolver` for `cholesky`, `qr` and `bunchkaufman`; `ldlt` has none. A matrix that
+# `GenericSparseLU` is the default for takes `sparselu` in `\`, `factorize` and `det`, and
+# one that either is the default for takes `DenseSolver` for a pivoting strategy.
 _builtinsolver(f, ::Type) = nothing
 _builtinsolver(::typeof(lu), ::Type{<:SparseMatrixCSC}) = GenericSparseLU()
-# whether `f` of a matrix of type `MT` has no default solver other than `GenericSparseLU`
+_builtinsolver(::Union{typeof(cholesky),typeof(qr),typeof(bunchkaufman)}, ::Type) = DenseSolver()
+# whether `solver` is none of those that factorize a matrix as a sparse one
+_densedefault(solver) = solver === nothing || solver isa DenseSolver
+# whether `f` of a matrix of type `MT` has no default solver other than SparseArrays' own
 _genericdefault(f::F, ::Type{MT}) where {F,MT} =
-    (s = _defaultsolver(f, MT); s === nothing || s isa GenericSparseLU)
+    (s = _defaultsolver(f, MT); _densedefault(s) || s isa GenericSparseLU)
 
 # ---- The project's default solvers ----
 
@@ -371,6 +377,8 @@ function _solverfactorize(f::F, alg::Union{Nothing,SparseSolver}, A; kws...) whe
     MT = _solvertype(f, A)
     solver = alg === nothing ? _defaultsolver(f, MT) : alg
     solver === nothing && return _unsolved(f, A; kws...)
+    # the caller's own matrix, of which it makes the one dense copy
+    solver isa DenseSolver && return _densefactorize(f, A; kws...)
     T = _matrixtype(f, solver, A, MT)
     T === nothing && _throwunsolvable(f, solver, A)
     return sparse_factorize(f, solver, _solvermatrix(T, A); kws...)
@@ -420,7 +428,8 @@ qr(A::SparseMaybeWrappedOrView; alg::Union{Nothing,SparseSolver} = nothing, kws.
 
 # A positional pivoting strategy. The solvers choose their own pivoting, so `NoPivot` for
 # `cholesky` is the same as none, and another strategy is an error where a default solver takes
-# the matrix; otherwise `_unsolved` takes it to LinearAlgebra's methods, which take it.
+# the matrix; otherwise `DenseSolver` takes it, as its keyword `pivot`, to LinearAlgebra's
+# methods.
 cholesky(A::SparseMaybeWrappedOrView, ::NoPivot; kws...) = cholesky(A; kws...)
 cholesky(A::SparseMaybeWrappedOrView{Float16}, ::NoPivot; kws...) = cholesky(A; kws...)
 cholesky(A::SparseMaybeWrappedOrView, p::RowMaximum; kws...) = _pivoted(cholesky, A, p; kws...)
@@ -431,26 +440,105 @@ lu(A::Union{AbstractSparseMatrixCSC,SparseMatrixCSCSubArray,AdjOrTrans{<:Any,<:S
 qr(A::SparseMaybeWrappedOrView, p::LinearAlgebra.PivotingStrategy; kws...) = _pivoted(qr, A, p; kws...)
 function _pivoted(f::F, A, p; kws...) where {F}
     _genericdefault(f, _solvertype(f, A)) || _throwpivoting(f, A)
-    return _unsolved(f, A, p; kws...)
+    return _densefactorize(f, A; pivot = p, kws...)
 end
 @noinline _throwpivoting(f, A) = throw(ArgumentError(LazyString("Pivoting strategies are not ",
     "supported by the sparse `", f, "` of a ", typeof(A), ", whose solver chooses its own ",
     "pivoting. Call `", f, "` without one, or with the solver's keywords.")))
 
-# The factorization of a matrix that has no default solver. `cholesky`, `qr`, `lq` and
-# `bunchkaufman` are LinearAlgebra's methods for a dense matrix, of one dense copy of `A` in
-# the eltype and the wrapper that LinearAlgebra's methods copy a matrix into: their algorithms
-# fill the whole matrix in, and on sparse storage they would also write it element by element.
-function _unsolved(::typeof(cholesky), A, p::Vararg{Any,N}; kws...) where {N}
-    F = LinearAlgebra._cholesky(_cholcopy(A), p...; kws...)
+# `ldlt` of a matrix that no solver takes, which LinearAlgebra does not compute of a dense one
+function _unsolved(::typeof(ldlt), A::Union{SparseMatrixCSCSubArray,AdjOrTrans}; kws...)
+    S = SparseMatrixCSC(A)
+    return ldlt(S; kws...)
+end
+_unsolved(::typeof(ldlt), A; kws...) =
+    throw(ArgumentError(lazy"no solver computes the `ldlt` factorization of a $(typeof(A)). SuiteSparse.jl has one for real and complex matrices of floating-point numbers."))
+_unsolved(::typeof(ldlt), A::Symmetric{<:Complex}; kws...) =
+    throw(ArgumentError(lazy"no solver computes the `ldlt` factorization of a $(typeof(A)), which is complex symmetric. Wrap the matrix in `Hermitian` if it is Hermitian, or use `lu`."))
+
+
+# ---- `DenseSolver` ----
+
+"""
+    SparseArrays.DenseSolver()
+
+SparseArrays' solver that factorizes a dense copy of a sparse matrix by LinearAlgebra's
+method for a `Matrix`, and returns its factorization, such as a `Cholesky` of a `Matrix`: it
+computes `lu`, `cholesky`, `qr` and `bunchkaufman`, of any element type that those methods
+take. It is the default solver of `cholesky`, `qr` and `bunchkaufman` for a
+matrix that no other solver takes, such as one of `BigFloat`, of dual numbers or with `Int16`
+indices, and `lq` of such a matrix is LinearAlgebra's `lq` of a dense copy. It does not
+compute `ldlt`, which LinearAlgebra has no method for.
+
+The dense copy of an `m×n` matrix holds `m*n` entries, and the factorization takes the time
+of a dense one, so `alg = SparseArrays.DenseSolver()` suits a small matrix, or one whose
+factors would fill in anyway. The copy is of the matrix as it is given, in the `Symmetric`
+or `Hermitian` wrapper it has, and is factorized as LinearAlgebra factorizes that dense
+matrix: `cholesky` of a matrix that is not wrapped checks that it is Hermitian, as for a
+dense one.
+
+The keywords are those of LinearAlgebra's method: `check`, for `lu` `allowsingular`, and for
+`cholesky` with a pivoting strategy `tol`. `pivot` is a `LinearAlgebra` pivoting strategy for
+`lu`, `cholesky` or `qr`, such as `RowMaximum()` or `ColumnNorm()`; a positional strategy,
+as in `qr(A, ColumnNorm())`, reaches it as that keyword where it is the default solver. `qr`
+takes no other keyword.
+
+!!! warning "Experimental"
+    The interface for solvers is new in Julia 1.15 and may still change.
+
+# Examples
+```jldoctest
+julia> A = sparse([4.0 1 0; 1 3 1; 0 1 2]);
+
+julia> F = cholesky(A; alg = SparseArrays.DenseSolver());
+
+julia> typeof(F)
+Cholesky{Float64, Matrix{Float64}}
+
+julia> F.L * F.U ≈ A
+true
+```
+"""
+struct DenseSolver <: SparseSolver end
+sparse_matrixtype(::Union{typeof(lu),typeof(qr)}, ::DenseSolver, ::Type{MT}) where {MT<:SparseMatrixCSC} = MT
+sparse_matrixtype(::Union{typeof(cholesky),typeof(bunchkaufman)}, ::DenseSolver,
+                  ::Type{MT}) where {MT<:HermOrSym{<:Any,<:SparseMatrixCSC}} = MT
+# The entry methods hand `DenseSolver` the caller's own matrix, in any form, so that its
+# dense copy is the only copy; a matrix in the form that `sparse_matrixtype` names is one.
+sparse_factorize(f, ::DenseSolver, A; kws...) = _densefactorize(f, A; kws...)
+
+# LinearAlgebra's methods for a dense matrix, of one dense copy of `A` in the eltype and the
+# wrapper that LinearAlgebra's methods copy a matrix into: their algorithms fill the whole
+# matrix in, and on sparse storage they would also write it element by element. `pivot` is
+# a pivoting strategy, or `nothing` for that of LinearAlgebra's method.
+_densefactorize(f, A; kws...) = _throwunsolvable(f, DenseSolver(), A)
+function _densefactorize(f::typeof(cholesky), A; pivot = nothing, check::Bool = true, tol = nothing, kws...)
+    isempty(kws) || throw_solver_keywords(f, DenseSolver(), kws, (:check, :pivot, :tol))
+    # `tol` is a keyword of LinearAlgebra's method for a pivoting strategy only
+    F = tol === nothing ? _withpivot(LinearAlgebra._cholesky, _cholcopy(A), pivot; check) :
+                          _withpivot(LinearAlgebra._cholesky, _cholcopy(A), pivot; check, tol)
     eltype(A) === Float16 || return F
     return F isa Cholesky ? Cholesky{Float16}(F) : F isa CholeskyPivoted ? CholeskyPivoted{Float16}(F) : F
 end
 # LinearAlgebra's `qr` takes no keywords: one is a solver's, such as `tol` or `ordering`
-function _unsolved(::typeof(qr), A, p::Vararg{Any,N}; kws...) where {N}
-    isempty(kws) || _throwunsolvedkeywords(qr, A, kws)
-    return LinearAlgebra._qr(_densematrix(A, LinearAlgebra._qreltype(A)), p...)
+function _densefactorize(::typeof(qr), A; pivot = nothing, kws...)
+    isempty(kws) || _throwdensekeywords(qr, A, kws)
+    return _withpivot(LinearAlgebra._qr, _densematrix(A, LinearAlgebra._qreltype(A)), pivot)
 end
+function _densefactorize(f::typeof(lu), A; pivot = nothing, check::Bool = true,
+                         allowsingular::Bool = false, kws...)
+    isempty(kws) || throw_solver_keywords(f, DenseSolver(), kws, (:check, :allowsingular, :pivot))
+    M = _densematrix(A, LinearAlgebra.lutype(LinearAlgebra._valeltype(A)))
+    return _withpivot(LinearAlgebra._lu, M, pivot; check, allowsingular)
+end
+# as LinearAlgebra's `bkcopy_oftype`, which keeps a complex `Symmetric` matrix as it is
+function _densefactorize(f::typeof(bunchkaufman), A; rook::Bool = false, check::Bool = true, kws...)
+    isempty(kws) || throw_solver_keywords(f, DenseSolver(), kws, (:check,))
+    M = _densecopy(A, LinearAlgebra._bktype(LinearAlgebra._valeltype(A)))
+    return LinearAlgebra.bunchkaufman!(M, rook; check)
+end
+_withpivot(f::F, M, ::Nothing; kws...) where {F} = f(M; kws...)
+_withpivot(f::F, M, pivot; kws...) where {F} = f(M, pivot; kws...)
 # `A` as a `Matrix{T}`, and as the same `Symmetric` or `Hermitian` wrapper of one, copied in
 # O(nnz) besides filling the dense matrix
 _densematrix(A, ::Type{T}) where {T} = copyto!(Matrix{T}(undef, size(A)), A)
@@ -459,7 +547,7 @@ _densecopy(A::HermOrSym, ::Type{T}) where {T} = _symherm_wrap(A, _densematrix(pa
 # as LinearAlgebra's `cholcopy`, which takes a complex `Symmetric` matrix as the full matrix
 _cholcopy(A) = _densecopy(A, LinearAlgebra.choltype(A))
 _cholcopy(A::Symmetric{<:Complex}) = _densematrix(A, LinearAlgebra.choltype(A))
-@noinline _throwunsolvedkeywords(f, A, kws) =
+@noinline _throwdensekeywords(f, A, kws) =
     throw(ArgumentError(LazyString("no solver computes the `", f, "` factorization of a ", typeof(A),
         ", which LinearAlgebra's method computes without keywords, not ", _keywordlist(keys(kws)),
         ". Call `", f, "` without keywords, or ", _solveralternative(), ".")))
@@ -467,22 +555,6 @@ _cholcopy(A::Symmetric{<:Complex}) = _densematrix(A, LinearAlgebra.choltype(A))
 _solveralternative() = _suitesparse_loaded() ?
     "convert the matrix to an element and index type that a solver takes" :
     "load SuiteSparse.jl and convert the matrix to an element and index type that its solvers take"
-# `lu` with a pivoting strategy, which only LinearAlgebra's method takes, of a dense copy too
-_unsolved(::typeof(lu), A, p::LinearAlgebra.PivotingStrategy; kws...) =
-    LinearAlgebra._lu(_densematrix(A, LinearAlgebra.lutype(LinearAlgebra._valeltype(A))), p; kws...)
-function _unsolved(::typeof(ldlt), A::Union{SparseMatrixCSCSubArray,AdjOrTrans}; kws...)
-    S = SparseMatrixCSC(A)
-    return ldlt(S; kws...)
-end
-# as LinearAlgebra's `bkcopy_oftype`, which keeps a complex `Symmetric` matrix as it is
-_unsolved(::typeof(bunchkaufman), A; rook::Bool = false, kws...) =
-    LinearAlgebra.bunchkaufman!(_densecopy(A, LinearAlgebra._bktype(LinearAlgebra._valeltype(A))),
-                                rook; kws...)
-_unsolved(::typeof(ldlt), A; kws...) =
-    throw(ArgumentError(lazy"no solver computes the `ldlt` factorization of a $(typeof(A)). SuiteSparse.jl has one for real and complex matrices of floating-point numbers."))
-_unsolved(::typeof(ldlt), A::Symmetric{<:Complex}; kws...) =
-    throw(ArgumentError(lazy"no solver computes the `ldlt` factorization of a $(typeof(A)), which is complex symmetric. Wrap the matrix in `Hermitian` if it is Hermitian, or use `lu`."))
-
 
 # ---- `lq`, through `qr` ----
 
@@ -515,24 +587,24 @@ true
 ```
 """
 function lq(A::SparseMatrixCSC; alg::Union{Nothing,SparseSolver} = nothing, kws...)
-    _qrsolves(alg, A) || return _unsolvedlq(A; kws...)
+    _qrsolves(alg, A) || return _denselq(A; kws...)
     return adjoint(qr(copy(adjoint(A)); alg, kws...))
 end
 function lq(A::Adjoint{<:Any,<:SparseMatrixCSC}; alg::Union{Nothing,SparseSolver} = nothing, kws...)
-    _qrsolves(alg, A) || return _unsolvedlq(A; kws...)
+    _qrsolves(alg, A) || return _denselq(A; kws...)
     return adjoint(qr(parent(A); alg, kws...))
 end
 function lq(A::Transpose{<:Any,<:SparseMatrixCSC}; alg::Union{Nothing,SparseSolver} = nothing, kws...)
-    _qrsolves(alg, A) || return _unsolvedlq(A; kws...)
+    _qrsolves(alg, A) || return _denselq(A; kws...)
     return lq(copy(A); alg, kws...)
 end
 
-# whether a solver computes the `qr` factorization of `A`; otherwise `lq` is LinearAlgebra's
-# method for a dense copy of it, as `_unsolved` computes `qr`
-_qrsolves(alg::SparseSolver, A) = true
-_qrsolves(::Nothing, A) = _defaultsolver(qr, _solvertype(qr, A)) !== nothing
-function _unsolvedlq(A; kws...)
-    isempty(kws) || _throwunsolvedkeywords(lq, A, kws)
+# whether a solver other than `DenseSolver` computes the `qr` factorization of `A`;
+# otherwise `lq` is LinearAlgebra's method for a dense copy of it, as `DenseSolver` computes `qr`
+_qrsolves(alg::SparseSolver, A) = !(alg isa DenseSolver)
+_qrsolves(::Nothing, A) = !_densedefault(_defaultsolver(qr, _solvertype(qr, A)))
+function _denselq(A; kws...)
+    isempty(kws) || _throwdensekeywords(lq, A, kws)
     return LinearAlgebra.lq!(_densematrix(A, LinearAlgebra.lq_eltype(eltype(A))))
 end
 
