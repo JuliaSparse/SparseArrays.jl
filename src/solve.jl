@@ -357,17 +357,15 @@ _qr_matrix(A, ::Nothing) = A
 # itself, while a wide `op(A)` takes the LQ factorization of `A`, or its QR when `op` is
 # a transpose or adjoint, either of which gives the minimum-norm solution.
 # A Hermitian `A` is solved as `Hermitian(A)`, which a solver may take, unless `hermitian`
-# is `false`, when it takes the LU factorization as any other square matrix. A square `A`
-# whose `lu` no solver takes but `GenericSparseLU` is factorized by `sparselu`, in its own
-# arithmetic, as the dense `\` factorizes it, Hermitian or not unless a solver takes its
-# `cholesky`.
+# is `false`, when it takes the LU factorization as any other square matrix. Where no solver
+# takes `lu` of `A` but `GenericSparseLU`, that is `sparselu`, in the arithmetic of `A`, as
+# the dense `\` factorizes it, Hermitian or not unless a solver takes its `cholesky`.
 function _sparsematrix_ldiv(op::F, A::AbstractSparseMatrixCSC, B::AbstractVecOrMat,
                             ::Val{hermitian} = Val(true)) where {F,hermitian}
     require_one_based_indexing(A, B)
     solve = X -> _sparse_solve(op, X, B)
     solversolve = X -> _sparse_solversolve(op, X, A, B)
-    julia = _julia_lu(A)
-    square = julia ? A -> solve(_sparselu(A)) : A -> solversolve(lu(A))
+    square = A -> solversolve(lu(A))
     # `hermitian = false` is the full matrix of a `Symmetric` or `Hermitian` one, which is
     # square, so that its solve compiles no route of a rectangular one, which may not trim
     tall = hermitian ? A -> solversolve(qr(_qr_matrix(A, B))) : _unreachable_rectangular
@@ -378,9 +376,11 @@ function _sparsematrix_ldiv(op::F, A::AbstractSparseMatrixCSC, B::AbstractVecOrM
                         A -> solve(UpperTriangular(A)), herm, square, tall, wide)
 end
 # Whether `\` and `factorize` take a Hermitian `A` as `Hermitian(A)`: `lu` of its type has a
-# default solver other than `GenericSparseLU`, or `cholesky` of it has one.
+# default solver other than `GenericSparseLU`, or `cholesky` of it has one. A matrix of an
+# abstract eltype takes it too: `lu` narrows it to the values stored.
 _hermitian_route(A::AbstractSparseMatrixCSC) =
-    !_julia_lu(A) || _cholesky_solves(eltype(A), indtype(A))
+    !(isconcretetype(eltype(A)) && _genericdefault(lu, SparseMatrixCSC{eltype(A),indtype(A)})) ||
+    _cholesky_solves(eltype(A), indtype(A))
 @noinline _unreachable_rectangular(A) =
     throw(DimensionMismatch(lazy"a Symmetric or Hermitian matrix is square, not $(size(A, 1))×$(size(A, 2))"))
 _sparse_wide_ldiv(::typeof(identity), A, B) = _sparse_solversolve(identity, lq(_qr_matrix(A, B)), A, B)
@@ -611,13 +611,6 @@ _factorindtype(F::_LUSparseFactors) = indtype(F.factors)
 
 # ---- Sparse `lu`: the solver by eltype ----
 
-# Whether `\` and `factorize` factorize the square `A` by `sparselu`: its eltype is concrete
-# and `lu` of its type has no default solver but `GenericSparseLU`, which is `sparselu`. A
-# matrix of an abstract eltype goes to `lu`, which narrows it to the values stored.
-_julia_lu(A::AbstractSparseMatrixCSC) =
-    isconcretetype(eltype(A)) && _genericdefault(lu, SparseMatrixCSC{eltype(A),indtype(A)})
-_sparselu(A::AbstractSparseMatrixCSC) = _sparselu(A, nothing, :auto, true)
-
 lu(A::AbstractSparseMatrixCSC; alg::Union{Nothing,SparseSolver} = nothing, kws...) =
     _solverfactorize(lu, alg, A; kws...)
 
@@ -643,10 +636,8 @@ LinearAlgebra._lu(A::AbstractSparseMatrixCSC; kwargs...) = lu(A; kwargs...)
 
 # the factorization that `\` takes
 function factorize(A::AbstractSparseMatrixCSC)
-    square = _julia_lu(A) ? _sparselu : lu
     return _bystructure(A, A -> Diagonal(diag(A)), A -> LowerTriangular(A), A -> UpperTriangular(A),
-                        A -> _hermitian_route(A) ? factorize(Hermitian(A)) : square(A),
-                        square, qr, lq)
+                        A -> _hermitian_route(A) ? factorize(Hermitian(A)) : lu(A), lu, qr, lq)
 end
 
 # A `Symmetric` or `Hermitian` sparse matrix is factorized as `\` solves it: by
@@ -673,11 +664,8 @@ function _hermitian_factorize(A::HermOrSym{<:Any,<:AbstractSparseMatrixCSC})
     return lu(_symherm_full(A))
 end
 # the factorization of the full matrix of `A`, as `\` takes it for one that no solver factorizes
-# by `cholesky`: the LU factorization by `lu`, or by `sparselu` where `lu` has no default solver
-function _symherm_factorize(A::HermOrSym{<:Any,<:AbstractSparseMatrixCSC})
-    F = _symherm_full(A)
-    return _julia_lu(F) ? _sparselu(F) : lu(F)
-end
+# by `cholesky`: the LU factorization
+_symherm_factorize(A::HermOrSym{<:Any,<:AbstractSparseMatrixCSC}) = lu(_symherm_full(A))
 
 
 # ---- `det` and `logabsdet` of a matrix of a narrow eltype ----
@@ -746,13 +734,9 @@ function _symherm_detfactor(A::RealHermSymComplexHerm{<:Any,<:SparseMatrixCSC})
     return _symherm_lu(A)
 end
 _symherm_detfactor(A::Symmetric{<:Complex,<:SparseMatrixCSC}) = _symherm_lu(A)
-# the LU factorization of the full matrix of `A`, by `lu`, or by `sparselu` where `lu` has no
-# default solver, which for a singular matrix keeps a zero pivot, so that its determinant is
-# zero
-function _symherm_lu(A)
-    F = _symherm_full(A)
-    return _julia_lu(F) ? _sparselu(F, nothing, :auto, true, false) : lu(F; check = false)
-end
+# the LU factorization of the full matrix of `A`, which for a singular matrix keeps a zero
+# pivot, so that its determinant is zero
+_symherm_lu(A) = lu(_symherm_full(A); check = false)
 
 # The results have the types and the semantics of LinearAlgebra's, which takes `logabsdet`,
 # `logdet` and `det` of its factorization in the floating-point type of `A`, and the real part
