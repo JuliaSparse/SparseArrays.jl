@@ -1083,8 +1083,8 @@ end
 """
     SparseArrays.sparselu(A; tol, ordering = :auto, prune = true) -> F::SparseArrays.SparseLU
 
-Compute the LU factorization of the square sparse matrix `A` in Julia, for any element type
-with division. `F.L * F.U ≈ A[F.p, F.q]`; see [`SparseArrays.SparseLU`](@ref).
+Compute the LU factorization of the square sparse matrix `A` in Julia, for any concrete
+element type with division. `F.L * F.U ≈ A[F.p, F.q]`; see [`SparseArrays.SparseLU`](@ref).
 
 `A` is permuted to block upper triangular form by [`btfperm`](@ref), and only the diagonal
 blocks are factored. Each block is ordered to reduce fill, then factored a column at a time

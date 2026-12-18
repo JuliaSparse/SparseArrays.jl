@@ -97,7 +97,8 @@ it shares with others the same name and meaning:
   whose factors are finite, with zeros on the diagonal of `U`, is a success. Then
   `check = true` does not throw for it, and `issuccess(F; allowsingular = true)` is `true`.
 * `q`, for `lu`, and `perm`, for `cholesky` and `ldlt`: a permutation vector, the
-  fill-reducing order of the columns to use instead of the solver's own.
+  fill-reducing order of the columns to use instead of the solver's own. A solver that
+  also pivots on columns starts from it, and may return another.
 * `rook::Bool`, for `bunchkaufman`, given as `true` only: rook pivoting, which
   `bunchkaufman(A, true)` asks for. As for a dense matrix, the call takes `rook` only as
   that positional argument.
