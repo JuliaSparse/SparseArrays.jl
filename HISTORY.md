@@ -80,11 +80,12 @@ Changes on `main` that no release branch has yet.
   determinants take too. `SparseArrays.GenericSparseLU`, which
   computes `sparselu`, is the solver of `lu` for a matrix that no other solver takes, and
   `SparseArrays.DenseSolver`, which factorizes a dense copy, that of `cholesky`, `qr` and
-  `bunchkaufman`.
+  `bunchkaufman`. `SparseArrays.SupernodalSolver` is a supernodal LU written in Julia, for a
+  square or rectangular matrix of any number type, which a call or a project names.
   `rank` works for the transpose of a sparse factorization,
   `SparseArrays.rcond` gives a solver's own estimate of the reciprocal condition number, and
   `SparseArrays.sparse_workspace(F)` gives the workspace with which `ldiv!` and `rdiv!` solve
-  without allocating, for a factorization of any solver ([#1278], [#1279], [#1290], [#1303],
+  without allocating, for a factorization of any solver ([#1278], [#1279], [#1286], [#1290], [#1303],
   [#1304], [#1306], [#1307], [#1311], [#1318], [#1322]).
 * **New:** `rank` of a sparse matrix takes `atol` and `rtol`, as dense `rank` does, with a
   tolerance measured on the norms of columns rather than on singular values ([#1309]).
@@ -1088,6 +1089,7 @@ Released with Julia v1.0.0 on 2018-08-08. SuiteSparse 4.4.5.
 [#1279]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1279
 [#1283]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1283
 [#1284]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1284
+[#1286]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1286
 [#1289]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1289
 [#1290]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1290
 [#1294]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1294

@@ -33,6 +33,8 @@ if Base.generating_output()
             if T <: Real
                 A[A .> 2.5]; maximum(A); findmax(A); sprand(3, 3, 0.5)
             end
+            # the supernodal LU, which a call names
+            F = lu(A; alg = SupernodalSolver()); F \ x; F' \ x; lu!(F, A); det(F)
         end
     end
     # `_load_suitesparse` runs only from `Base.package_callbacks`, so nothing above compiles

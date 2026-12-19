@@ -935,6 +935,7 @@ SparseArrays.FixedSparseVector
 ```@docs
 SparseArrays.GenericSparseLU
 SparseArrays.DenseSolver
+SparseArrays.SupernodalSolver
 SparseArrays.rcond
 SparseArrays.sparse_workspace
 ```

@@ -998,6 +998,44 @@ end
     @test_throws ArgumentError sprand(2^62, 4, 2.0)
 end
 
+# the regressions that UMFPACK's `lu` had, with the supernodal LU
+const SUPERNODAL = SparseArrays.SupernodalSolver()
+
+@testset "supernodal lu!(F, S) with a matrix of another size (PR #1029), $Ti" for Ti in core_itypes
+    A = SparseMatrixCSC{Float64,Ti}(sparse([4.0 1; 1 3]))
+    F = lu(A; alg = SUPERNODAL)
+    C = sparse([4.0 1 0; 1 3 0; 0 0 7])
+    lu!(F, C)
+    @test size(F.L) == (3, 3)
+    @test F \ [1.0, 2.0, 3.0] ≈ Matrix(C) \ [1.0, 2.0, 3.0]
+    @test det(F) ≈ det(Matrix(C))
+end
+
+@testset "supernodal logabsdet after lu! with a matrix of another size (#1029, PR #1034), $Tv" for Tv in STD_ELTYPES
+    A = sparse(Diagonal(Tv[2, 3]))
+    F = lu(A; alg = SUPERNODAL)
+    B = sparse(Diagonal(Tv[7, 11, 13]))
+    lu!(F, B)
+    @test all(logabsdet(F) .≈ logabsdet(Matrix(B)))
+end
+
+@testset "supernodal lu!(F, S) leaves F unchanged when the values of S do not convert" begin
+    A = sparse(ComplexF64[4 1 0 0; 1 4 1 0; 0 1 4 1; 0 0 1 4])
+    F = lu(A; alg = SUPERNODAL)
+    L, U = F.L, F.U
+    S = SparseMatrixCSC{Any,Int}(2, 2, [1, 2, 4], [1, 1, 2], Any[1.0, "x", 1.0])
+    @test_throws MethodError lu!(F, S)
+    @test size(F) == (4, 4)
+    @test F.L == L && F.U == U
+    b = ComplexF64[1, 2, 3, 4]
+    @test F \ b ≈ Matrix(A) \ b
+end
+
+@testset "ldiv! of a real supernodal LU with a ComplexF32 vector" begin
+    A = sparse([2.0 1; 1 3])
+    @test ldiv!(lu(A; alg = SUPERNODAL), ComplexF32[1, 2]) ≈ ComplexF32.(Matrix(A) \ [1, 2])
+end
+
 if isdefined(Docs, :undocumented_names) # new in Julia 1.11
     @testset "docstrings (issue julia#52725)" begin
         @test isempty(Docs.undocumented_names(SparseArrays))

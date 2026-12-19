@@ -84,7 +84,10 @@ solvers plug into and the methods of `cholesky`, `ldlt` and `qr`; `btfperm.jl` h
 solve and LU behind `\` with a sparse right-hand side, and `lu` of an eltype that no solver
 takes;
 `linalg.jl` holds `dot`, `kron`, norms and the LinearAlgebra wrappers; the shared dispatch
-aliases live in `SparseArrays.jl`.
+aliases live in `SparseArrays.jl`. `src/supernodal/` is the submodule `Supernodal`, the
+supernodal LU of `SupernodalSolver`, a solver of `lu` that a call or a project's
+preference names; its matching and analysis are ported from LinearSolve.jl, and its suite is
+`test/supernodal.jl`.
 
 ## Commands
 
