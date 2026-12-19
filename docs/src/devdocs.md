@@ -1,0 +1,186 @@
+```@meta
+EditURL = "https://github.com/JuliaSparse/SparseArrays.jl/blob/main/docs/src/devdocs.md"
+```
+
+# [Sparse Arrays: Solver and Ordering Interfaces](@id man-sparse-devdocs)
+
+```@meta
+DocTestSetup = :(using SparseArrays, LinearAlgebra)
+```
+
+!!! warning "Experimental"
+    Everything on this page is experimental. The interfaces are new in Julia 1.15, and
+    their names, signatures and semantics may change, or be removed, in any later release
+    of Julia, without a deprecation. A package that uses them follows those changes, and
+    runs the [tests of the interface](@ref man-sparse-solver-tests) on each release of
+    Julia that it supports.
+
+This page is for the author of a package that provides a factorization of sparse matrices,
+by wrapping a library or in Julia, or a fill-reducing ordering. To choose among the solvers
+that are there, see [Choosing a solver](@ref man-sparse-choosing-solver).
+
+SparseArrays owns the methods of `lu`, `cholesky`, `ldlt`, `qr`, `bunchkaufman`, `\`,
+`factorize` and the other functions of LinearAlgebra for a sparse matrix, and everything
+that is the same for every solver: the forms of a sparse matrix, the element types of a
+right-hand side, adjoints and transposes, sparse right-hand sides. A solver provides the
+kernels, as methods of the functions on this page, and defines no method of a function of
+LinearAlgebra for a sparse matrix. SuiteSparse.jl, and the solvers of SparseArrays itself,
+plug in this way.
+
+## [Adding a solver](@id man-sparse-solvers)
+
+A solver is a subtype of [`SparseArrays.SparseSolver`](@ref) with two methods:
+[`SparseArrays.sparse_matrixtype`](@ref) says which matrices it takes, and in which element
+and index types, and [`SparseArrays.sparse_factorize`](@ref) factorizes one. This solver
+computes the LU factorization of a small sparse matrix as a dense one:
+
+```jldoctest solver
+julia> struct SmallSolver <: SparseArrays.SparseSolver end
+
+julia> SparseArrays.sparse_matrixtype(::typeof(lu), ::SmallSolver,
+               ::Type{<:SparseMatrixCSC{<:Real,Ti}}) where {Ti} = SparseMatrixCSC{Float64,Ti}
+
+julia> SparseArrays.sparse_factorize(::typeof(lu), ::SmallSolver, A; kws...) =
+               lu(Matrix(A); kws...)
+
+julia> A = sparse([2 1 0; 0 3 1; 1 0 4]);
+
+julia> F = lu(A; alg = SmallSolver()); typeof(F)
+LU{Float64, Matrix{Float64}, Vector{Int64}}
+
+julia> F \ [3, 4, 5]
+3-element Vector{Float64}:
+ 1.0
+ 1.0
+ 1.0
+```
+
+```@docs
+SparseArrays.SparseSolver
+SparseArrays.sparse_matrixtype
+SparseArrays.sparse_factorize
+SparseArrays.throw_solver_keywords
+```
+
+## [The factorization](@id man-sparse-factorizations)
+
+A solver may return a factorization of any type, which then needs its own methods of `\`,
+`ldiv!`, `size` and `issuccess`. One that subtypes
+[`SparseArrays.SparseFactorization`](@ref) needs `size` and one kernel,
+[`SparseArrays.sparse_ldiv!`](@ref), and each optional method listed with that type gives
+it more. Here the solver above returns such a factorization, and SparseArrays solves with
+its adjoint, from the right, and with a sparse right-hand side:
+
+```jldoctest solver
+julia> struct SmallLU{T,Ti} <: SparseArrays.SparseFactorization{T,Ti}
+           lu::LU{T,Matrix{T},Vector{Int}}
+       end
+
+julia> Base.size(F::SmallLU) = size(F.lu)
+
+julia> SparseArrays.sparse_ldiv!(X, F::SmallLU, B, op) = ldiv!(X, op(F.lu), B);
+
+julia> SparseArrays.sparse_factorize(::typeof(lu), ::SmallSolver, A::SparseMatrixCSC{T,Ti};
+               kws...) where {T,Ti} = SmallLU{T,Ti}(lu(Matrix(A); kws...));
+
+julia> F = lu(A; alg = SmallSolver()); typeof(F)
+SmallLU{Float64, Int64}
+
+julia> F' \ [3, 4, 5] ≈ [1, 1, 1]
+true
+
+julia> [3 4 5] / F ≈ [1 1 1]
+true
+
+julia> F \ sparsevec([1, 2, 3], [3.0, 4.0, 5.0]) isa SparseVector
+true
+```
+
+```@docs
+SparseArrays.SparseFactorization
+SparseArrays.sparse_ldiv!
+SparseArrays.sparse_ldiv
+SparseArrays.sparse_ldiv_widens
+SparseArrays.sparse_refactorize!
+SparseArrays.sparse_logabsdet
+SparseArrays.sparse_det
+SparseArrays.sparse_rank
+SparseArrays.sparse_rcond
+SparseArrays.sparse_lowrankupdate!
+SparseArrays.sparse_lowrankdowndate!
+SparseArrays.SparseQ
+SparseArrays.sparse_qmul!
+SparseArrays.sparse_rmulq!
+SparseArrays.sparse_qdet
+```
+
+The workspace of a solve, [`SparseArrays.sparse_workspace`](@ref), and the estimate
+[`SparseArrays.rcond`](@ref) are also what a user calls, and are listed in the
+[manual](@ref stdlib-sparse-arrays).
+
+## [Default solvers](@id man-sparse-default-solvers)
+
+A solver is the default one for a matrix where a method of
+[`SparseArrays.sparse_solver_default`](@ref) returns it, which also says what more is asked
+of it and which package may add such a method. A project that
+[names a solver](@ref man-sparse-default-solver) as its default asks the same of it.
+
+```@docs
+SparseArrays.sparse_solver_default
+```
+
+## [Testing a solver](@id man-sparse-solver-tests)
+
+SparseArrays ships tests of what this page asks of a solver, which a package runs on its
+own solver from its test suite. `test_solver` builds small matrices of the element and index
+types given, factorizes them with the solver, and tests the factorization, each optional
+method that it defines, and, with `default = true`, what is asked of a default solver.
+`test_factorization(F, A)` tests a factorization `F` of the matrix `A` made in any other way.
+
+```julia
+using SparseArrays, LinearAlgebra, Test
+include(joinpath(pkgdir(SparseArrays), "test", "SolverInterfaceTests.jl"))
+using .SolverInterfaceTests
+
+test_solver(MySolver(), lu)
+test_solver(MySolver(), cholesky; eltype = ComplexF64, indtype = Int32, default = true)
+```
+
+## [Adding an ordering](@id man-sparse-orderings)
+
+Sparse solvers written in Julia order the columns of a matrix to reduce the fill of its
+factors, as [`SparseArrays.sparselu`](@ref) orders each of its diagonal blocks. An ordering
+is a subtype of [`SparseArrays.SymmetricOrdering`](@ref) or of
+[`SparseArrays.ColumnOrdering`](@ref) with a method of
+[`SparseArrays.ordering_permute!`](@ref), which orders a pattern. This one takes the columns
+with the fewest entries first:
+
+```jldoctest solver
+julia> struct FewestFirst <: SparseArrays.ColumnOrdering end
+
+julia> function SparseArrays.ordering_permute!(perm::Vector{Int}, ::FewestFirst,
+                                               colptr::Vector{Int}, rowval::Vector{Int})
+           sortperm!(perm, diff(colptr))
+           return missing
+       end
+
+julia> n = 20; A = sparse([1:n; fill(1, n - 1); 2:n], [1:n; 2:n; fill(1, n - 1)], 4.0);
+
+julia> nnz(lu(A; alg = SparseArrays.GenericSparseLU(), ordering = :natural).L)
+210
+
+julia> nnz(lu(A; alg = SparseArrays.GenericSparseLU(), ordering = FewestFirst()).L)
+39
+```
+
+```@docs
+SparseArrays.SparseOrdering
+SparseArrays.SymmetricOrdering
+SparseArrays.ColumnOrdering
+SparseArrays.ordering_permute!
+SparseArrays.default_ordering
+```
+
+```@meta
+DocTestSetup = nothing
+```

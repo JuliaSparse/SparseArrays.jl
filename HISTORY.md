@@ -26,11 +26,6 @@ Changes on `main` that no release branch has yet.
   inferred, and `SuiteSparse.CHOLMOD.Sparse(A)` is. A custom system image has the solvers
   only if it includes SuiteSparse.jl, and an app compiled with `juliac` only if its project
   lists SuiteSparse.jl ([#1268], [#1284]).
-* **Changed:** `lu`, `\` and `factorize` of a sparse matrix that UMFPACK does not take, such
-  as one of `BigFloat` or of dual numbers, use a supernodal sparse LU written in Julia, with
-  a fill-reducing ordering. `lu` returns that factorization, whose `F.L * F.U` equals
-  `(F.Rs .* A)[F.p, F.q]`, instead of a `LinearAlgebra.LU` with sparse factors, and is
-  several times faster ([#1286]).
 * **Changed:** Every form of a sparse product follows one set of rules for zero
   coefficients and stored zeros, whatever wraps its operands ([#1150], [#1199], [#1209]).
 * **Changed:** `\`, `/`, `ldiv!` and `rdiv!` with a sparse factorization take any
@@ -38,17 +33,20 @@ Changes on `main` that no release branch has yet.
   `F \ B`. A CHOLMOD solve returns the eltype that a dense factorization gives, such as
   `Float64` for a `Float32` factorization and a `Float64` right-hand side, which gave
   `Float32`, and a `qr` solve of a `BigFloat` right-hand side returns `BigFloat`, which gave
-  `Float64` ([#1244], [#1257], [#1259], [#1260], [#1283]).
+  `Float64` ([#1244], [#1257], [#1259], [#1260], [#1283], [#1306]).
 * **Faster:** The package image holds native code for `show`, `\`, products, broadcast,
   concatenation and `sprand` of sparse `Float64` and `ComplexF64` arrays, so their first
   call compiles less ([#1103]).
 * **Faster:** Sparse products, most of all sparse `A*B`, products with sparse vectors, views
   and `Diagonal` matrices, and `dot` ([#1139], [#1140], [#1141], [#1149], [#1201], [#1204],
   [#1205], [#1212]).
-* **Faster:** `\` with a `Symmetric` or `Hermitian` sparse matrix that CHOLMOD does not
-  take, such as a view or a complex symmetric or integer matrix, factorizes it as a sparse
-  matrix instead of a dense one. `det`, `logdet` and `logabsdet` of a `Symmetric` or
-  `Hermitian` sparse matrix take the same sparse factorization as `\` ([#1230], [#1239]).
+* **Faster:** `\` and `factorize` with a `Symmetric` or `Hermitian` sparse matrix that
+  CHOLMOD does not take, such as a view or a complex symmetric or integer matrix, factorize
+  it as a sparse matrix instead of by LinearAlgebra's generic Bunch-Kaufman, in O(n³).
+  `factorize` returns the factorization that `\` takes, of any eltype, and a `Diagonal` for
+  a diagonal matrix. `det`, `logdet` and `logabsdet` of a `Symmetric` or `Hermitian` sparse
+  matrix take the same sparse factorization as `\`, with or without a solver ([#1230],
+  [#1239], [#1294], [#1296], [#1297]).
 * **Faster:** `sortslices` of a sparse matrix or vector compares slices through their
   stored entries and moves them in O(nnz), hundreds of times faster. Its result stores
   just the entries of its argument ([#1266]).
@@ -57,8 +55,17 @@ Changes on `main` that no release branch has yet.
   written in Julia, for any element type, on builds with or without the GPL libraries.
   `\` and `factorize` use it for a square matrix that UMFPACK and CHOLMOD do not take, such
   as one of `BigFloat` or of dual numbers, which overflowed the stack or threw, and on
-  builds without them for every square matrix; `lu` of such a matrix returns a
-  `LinearAlgebra.LU` from the same code ([#999]).
+  builds without them for every square matrix, and so does `lu` of such a matrix, which
+  returns its `SparseArrays.SparseLU`. `qr`, `lq` and `cholesky` of a matrix that no solver
+  takes, such as one of `BigFloat` or of dual numbers, and `factorize` and `\` of such a
+  matrix that is rectangular, factorize a dense copy of it by LinearAlgebra's dense methods
+  and return their factorization, as for a `Matrix`; they threw ([#999], [#1299], [#1315],
+  [JuliaSparse/SuiteSparse.jl#104]).
+* **New:** Sparse `lu` takes `allowsingular`, as dense `lu` does, for every element type:
+  with `allowsingular = true` a singular matrix is not an error, and
+  `issuccess(F; allowsingular = true)` is `true` for it. A keyword that the solver of `lu`,
+  `cholesky`, `ldlt` or `qr` does not take throws an `ArgumentError` that names the ones it
+  takes, instead of a `MethodError` ([#1289], [JuliaSparse/SuiteSparse.jl#101]).
 * **Changed:** `\` and `/` with a sparse matrix, or a factorization of one from `lu`,
   `cholesky` or `qr`, and a sparse right-hand side return a sparse solution instead of a
   dense one, and a `Symmetric` or `Hermitian` sparse matrix no longer throws there ([#999],
@@ -66,6 +73,37 @@ Changes on `main` that no release branch has yet.
 * **Changed:** `det`, `logdet` and `logabsdet` of a sparse matrix of `Float16`, `Float32` or
   their complex types return the eltype of the matrix, as for a dense one. They returned
   double precision unless the matrix was triangular ([#1271]).
+* **New:** An experimental interface for sparse solvers: `lu`, `cholesky`, `ldlt`, `qr` and
+  `bunchkaufman` of a sparse matrix take a solver from any package as the keyword `alg`, and
+  `sparselu` an ordering as `ordering`. A project chooses the default solver of each
+  factorization with a preference of SparseArrays, which `\`, `factorize` and the
+  determinants take too. `SparseArrays.GenericSparseLU`, which
+  computes `sparselu`, is the solver of `lu` for a matrix that no other solver takes, and
+  `SparseArrays.DenseSolver`, which factorizes a dense copy, that of `cholesky`, `qr` and
+  `bunchkaufman`. `SparseArrays.SupernodalSolver` is a supernodal LU written in Julia, for a
+  square or rectangular matrix of any number type, which a call or a project names.
+  `rank` works for the transpose of a sparse factorization,
+  `SparseArrays.rcond` gives a solver's own estimate of the reciprocal condition number, and
+  `SparseArrays.sparse_workspace(F)` gives the workspace with which `ldiv!` and `rdiv!` solve
+  without allocating, for a factorization of any solver ([#1278], [#1279], [#1286], [#1290], [#1303],
+  [#1304], [#1306], [#1307], [#1311], [#1318], [#1322]).
+* **New:** `rank` of a sparse matrix takes `atol` and `rtol`, as dense `rank` does, with a
+  tolerance measured on the norms of columns rather than on singular values ([#1309]).
+* **Changed:** `rank` and `cond` of a view, an adjoint or transpose, or a `Symmetric` or
+  `Hermitian` sparse matrix work as for the sparse matrix, where `rank` and `cond(A', 1)`
+  threw. `cond(A, 1)` and `cond(A, Inf)` of a view or a `Symmetric` or `Hermitian` sparse
+  matrix are the estimate of sparse `cond`, which can fall below the exact value, instead
+  of the exact value from a dense inverse ([#1310]).
+* **Changed:** The `Q` of a sparse `qr` or `lq` is a `SparseArrays.SparseQ`, and `Matrix` of
+  the `Q` of `lq` is the thin `Q`, its first `min(m, n)` rows, as for dense `lq`, instead of
+  the square `Q`. `lmul!` and `rmul!` with it take any strided or sparse operand, such as an
+  adjoint or a sparse matrix, and a product with an operand of an eltype such as `BigFloat` is
+  computed in the eltype of `Q`, as `F \ B` is. `det(Q)`, which threw, is `±1` or a complex
+  number of modulus one, as for a dense `Q` ([#1311], [#1314], [JuliaSparse/SuiteSparse.jl#117],
+  [JuliaSparse/SuiteSparse.jl#120]).
+* **Faster:** Products with the `Q` of a sparse `qr` or `lq`, and solves with a rectangular
+  sparse matrix, most of all with many columns ([JuliaSparse/SuiteSparse.jl#111],
+  [JuliaSparse/SuiteSparse.jl#117]).
 
 ### Upgrading from v1.14
 
@@ -86,8 +124,28 @@ A \ Array(B)  # Matrix{Float64}, as in v1.14
   are factorized in Julia in their own arithmetic; convert the matrix to `Float64` to use
   UMFPACK. On builds without the GPL libraries, `factorize` of a square sparse matrix
   returns a `SparseArrays.SparseLU` instead of a `LinearAlgebra.LU` ([#999]).
+* `lu` of a `Symmetric` or `Hermitian` sparse matrix that no solver takes, such as one of
+  `BigFloat`, returns a `SparseArrays.SparseLU`. v1.14 threw for it; v1.13 and earlier
+  returned a `LinearAlgebra.LU` from LinearAlgebra's dense algorithm on the sparse storage.
+  A `SparseLU` also permutes the columns, `F.L * F.U == A[F.p, F.q]`, and has no `F.P` or
+  `F.factors` ([#1304]).
+* `bunchkaufman` of a sparse matrix, such as `bunchkaufman(Symmetric(A))`, factorizes a dense
+  copy and returns a `BunchKaufman` of a `Matrix`, as `bunchkaufman(Symmetric(Matrix(A)))`
+  does. v1.14 returned one of a `SparseMatrixCSC`, from the same algorithm run on the sparse
+  storage, which fills it in; `bunchkaufman!(Symmetric(copy(A)))` still does that ([#1316]).
 * `det` of a `Float32` sparse matrix is a `Float32`, and is `Inf` beyond its range. Use
   `logabsdet(A)` or `det(Float64.(A))` there ([#1271]).
+* `rank` of a sparse matrix and of its `qr` factorization returns an `Int`, as dense `rank`
+  does. It returned the index type of the matrix, such as `Int32` ([#1307]).
+* `cond(A, 1)` and `cond(A, Inf)` of a view or a `Symmetric` or `Hermitian` sparse matrix are
+  the estimate of sparse `cond`, which can fall below the exact value. Use
+  `cond(Matrix(A), p)` for the exact value ([#1310]).
+* `Matrix(lq(A).Q)` of a sparse `m×n` `A` is `min(m, n)×n`, as for dense `lq`; it was `n×n`.
+  `lq(A).Q` is no longer an `AdjointQ` of the `Q` of `qr(A')`, so `parent(lq(A).Q)` throws, as
+  for dense `lq`, and `lq(A).Q'` is an `AdjointQ`; use `lq(A)'.Q` for the `Q` of `qr(A')`.
+  The `Q` of a sparse `qr` is a `SparseArrays.SparseQ`. `SuiteSparse.SPQR.QRSparseQ` remains
+  as an alias of its type, with `Q.factors`, `Q.τ` and `Q.n`, but has no constructor, and a
+  `QRSparse` has no field `Q` ([#1311], [JuliaSparse/SuiteSparse.jl#117]).
 
 ## Julia v1.14
 
@@ -1027,9 +1085,29 @@ Released with Julia v1.0.0 on 2018-08-08. SuiteSparse 4.4.5.
 [#1266]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1266
 [#1268]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1268
 [#1271]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1271
+[#1278]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1278
+[#1279]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1279
 [#1283]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1283
 [#1284]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1284
 [#1286]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1286
+[#1289]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1289
+[#1290]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1290
+[#1294]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1294
+[#1296]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1296
+[#1297]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1297
+[#1299]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1299
+[#1303]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1303
+[#1304]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1304
+[#1306]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1306
+[#1307]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1307
+[#1309]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1309
+[#1310]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1310
+[#1311]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1311
+[#1314]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1314
+[#1315]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1315
+[#1316]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1316
+[#1318]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1318
+[#1322]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1322
 [JuliaLang/julia#24980]: https://github.com/JuliaLang/julia/pull/24980
 [JuliaLang/julia#28242]: https://github.com/JuliaLang/julia/pull/28242
 [JuliaLang/julia#28469]: https://github.com/JuliaLang/julia/pull/28469
@@ -1104,3 +1182,8 @@ Released with Julia v1.0.0 on 2018-08-08. SuiteSparse 4.4.5.
 [JuliaLang/julia#44247]: https://github.com/JuliaLang/julia/pull/44247
 [JuliaLang/julia#48979]: https://github.com/JuliaLang/julia/pull/48979
 [JuliaLang/julia#49266]: https://github.com/JuliaLang/julia/pull/49266
+[JuliaSparse/SuiteSparse.jl#101]: https://github.com/JuliaSparse/SuiteSparse.jl/pull/101
+[JuliaSparse/SuiteSparse.jl#104]: https://github.com/JuliaSparse/SuiteSparse.jl/pull/104
+[JuliaSparse/SuiteSparse.jl#111]: https://github.com/JuliaSparse/SuiteSparse.jl/pull/111
+[JuliaSparse/SuiteSparse.jl#117]: https://github.com/JuliaSparse/SuiteSparse.jl/pull/117
+[JuliaSparse/SuiteSparse.jl#120]: https://github.com/JuliaSparse/SuiteSparse.jl/pull/120

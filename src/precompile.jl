@@ -33,7 +33,7 @@ if Base.generating_output()
             if T <: Real
                 A[A .> 2.5]; maximum(A); findmax(A); sprand(3, 3, 0.5)
             end
-            # the supernodal LU; SuiteSparse.jl's UMFPACK is the default for these eltypes
+            # the supernodal LU, which a call names
             F = lu(A; alg = SupernodalSolver()); F \ x; F' \ x; lu!(F, A); det(F)
         end
     end

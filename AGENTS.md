@@ -19,7 +19,8 @@ Procedures for particular tasks live in skills. Read the one that fits before yo
   restructure code: moves within and between files, renames, merged kernels, operand
   normalization, each step proven behaviour-neutral.
 - [`manual-page`](.agents/skills/manual-page/SKILL.md): `docs/src/index.md`, which is
-  `SparseArrays.md` in Julia's manual, and the docstrings it lists.
+  `SparseArrays.md` in Julia's manual, `docs/src/devdocs.md`, the page for the authors of
+  solvers and orderings, and the docstrings they list.
 - [`fixed-pattern`](.agents/skills/fixed-pattern/SKILL.md): `FixedSparseCSC` and
   `FixedSparseVector`. The helpers are `_checkpatternwritable`, `_is_fixed` and
   `_writablecopy`, in `src/fixed.jl`.
@@ -59,8 +60,8 @@ loaded, as Julia loads an extension. SuiteSparse.jl owns `UMFPACK`, `CHOLMOD`, `
 compatibility; those are not constants, so new code uses
 `SuiteSparse.CHOLMOD`. SparseArrays loads it also while a `juliac` app is compiled, which
 bundles the libraries of the packages in its manifest only, so an app that calls the solvers
-adds SuiteSparse.jl to its project. If it cannot be loaded, `lu` and `\` of a square
-matrix take the supernodal LU, whose columns keep their natural order.
+adds SuiteSparse.jl to its project. If it cannot be loaded,
+`lu` and `\` of a square matrix take `sparselu`, whose blocks keep their natural order.
 
 The tests here must pass whether or not SuiteSparse.jl is loaded. A test of a sparse `lu`,
 `qr`, `cholesky`, `ldlt` or `factorize` of a floating-point, integer or rational eltype, of
@@ -84,8 +85,8 @@ solve and LU behind `\` with a sparse right-hand side, and `lu` of an eltype tha
 takes;
 `linalg.jl` holds `dot`, `kron`, norms and the LinearAlgebra wrappers; the shared dispatch
 aliases live in `SparseArrays.jl`. `src/supernodal/` is the submodule `Supernodal`, the
-supernodal LU of `SupernodalSolver`, the default `lu` of the eltypes that SuiteSparse.jl
-does not take; its matching and analysis are ported from LinearSolve.jl, and its suite is
+supernodal LU of `SupernodalSolver`, a solver of `lu` that a call or a project's
+preference names; its matching and analysis are ported from LinearSolve.jl, and its suite is
 `test/supernodal.jl`.
 
 ## Commands

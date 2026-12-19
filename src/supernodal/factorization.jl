@@ -17,8 +17,9 @@
 
 The supernodal LU of SparseArrays, for the keyword `alg` of `lu`, written in Julia. It
 factorizes a sparse matrix of any number type, such as `Float32`, `BigFloat` or a dual
-number of automatic differentiation, in the element type that dense `lu` takes, and is
-the default `lu` of a matrix that no solver of SuiteSparse.jl takes.
+number of automatic differentiation, in the element type that dense `lu` takes, square or
+rectangular. It is not a default solver: a call names it as `alg`, or a project as its
+default solver of `lu`, with the preference `lu = "SparseArrays.SupernodalSolver"`.
 
 The factorization is a left-looking supernodal LU with threshold partial pivoting over all
 rows, after SuperLU[^DEGLL99]. A square `A` with a nearly symmetric pattern is ordered by
@@ -72,16 +73,16 @@ struct SupernodalSolver <: SparseSolver end
 _lueltype(::Type{Tv}) where {Tv} = isconcretetype(Tv) && isconcretetype(LinearAlgebra.lutype(Tv)) ?
     LinearAlgebra.lutype(Tv) : nothing
 
-function solver_matrixtype(::typeof(lu), ::SupernodalSolver, ::Type{<:SparseMatrixCSC{Tv,Ti}}) where {Tv<:Number,Ti}
+function sparse_matrixtype(::typeof(lu), ::SupernodalSolver, ::Type{<:SparseMatrixCSC{Tv,Ti}}) where {Tv<:Number,Ti}
     T = _lueltype(Tv)
     return T === nothing ? nothing : SparseMatrixCSC{T,Ti}
 end
-solver_factorize(::typeof(lu), ::SupernodalSolver, A::SparseMatrixCSC; check::Bool = true,
-                 allowsingular::Bool = false, q::Union{Nothing, AbstractVector{<:Integer}} = nothing) =
-    supernodal_lu(A; check, allowsingular, q)
-# SuiteSparse.jl's UMFPACK, more specific, takes the eltypes and index types it factorizes
-default_solver(::typeof(lu), ::Type{MT}) where {MT<:SparseMatrixCSC{<:Number}} =
-    _lueltype(eltype(MT)) === nothing ? nothing : SupernodalSolver()
+function sparse_factorize(f::typeof(lu), alg::SupernodalSolver, A::SparseMatrixCSC; check::Bool = true,
+                          allowsingular::Bool = false,
+                          q::Union{Nothing, AbstractVector{<:Integer}} = nothing, kws...)
+    isempty(kws) || throw_solver_keywords(f, alg, kws, (:check, :allowsingular, :q))
+    return supernodal_lu(A; check, allowsingular, q)
+end
 
 
 # ---- The factorization ----
@@ -264,11 +265,13 @@ end
 # `reuse_symbolic = true` and no `q` is given, the ordering, matching and scaling of `F` are
 # kept and only the numerical factorization is redone; otherwise `A` is analyzed afresh, in
 # the column order `q` when given.
-function solver_refactorize!(
+function sparse_refactorize!(
         ::typeof(lu), F::SupernodalLU{Tv, Ti}, A::SparseMatrixCSC; check::Bool = true,
         allowsingular::Bool = false, reuse_symbolic::Bool = true,
-        q::Union{Nothing, AbstractVector{<:Integer}} = nothing
+        q::Union{Nothing, AbstractVector{<:Integer}} = nothing, kws...
     ) where {Tv, Ti}
+    isempty(kws) || throw_solver_keywords(lu!, SupernodalSolver(), kws,
+                                          (:check, :allowsingular, :reuse_symbolic, :q))
     Tv <: Real && !(eltype(A) <: Real) && throw(ArgumentError(
         "cannot refactorize the real $(typeof(F)) with a matrix of eltype $(eltype(A)); use lu(A) instead"))
     qinit = q === nothing ? nothing : _column_order(q, size(A, 2))
@@ -296,7 +299,7 @@ end
 # ---- Solving ----
 
 # X := op(F) \ B, whose sizes the interface has checked. Only a square matrix is solved.
-function solver_solve!(X::StridedVecOrMat{T}, F::SupernodalLU{T}, B::StridedVecOrMat{T}, op) where {T}
+function sparse_ldiv!(X::StridedVecOrMat{T}, F::SupernodalLU{T}, B::StridedVecOrMat{T}, op) where {T}
     F.m == F.n || throw(DimensionMismatch(
         "a solve needs the LU factorization of a square matrix, not of a $(F.m)×$(F.n) one; use qr instead"))
     _checksuccess(F)
@@ -326,9 +329,9 @@ end
 
 # P·B·Q = L·U with B = (Dr·A·Dc)[rowperm, :], so det(A) is the product of the pivots
 # times the signs of the three permutations, divided by the scalings. `det` takes that
-# product as dense `det(lu(A))` does, so that a number type without `log` has one.
-function LinearAlgebra.det(F::SupernodalLU{Tv}) where {Tv}
-    LinearAlgebra.checksquare(F)
+# product as dense `det(lu(A))` does, so that a number type without `log` has one. The
+# interface has checked that `F` is square.
+function sparse_det(F::SupernodalLU{Tv}) where {Tv}
     d = one(Tv)
     (; xsup, sn) = F
     for s in 1:nsuper(F)
@@ -346,8 +349,7 @@ function LinearAlgebra.det(F::SupernodalLU{Tv}) where {Tv}
     end
     return _permsign(F.pivrow) * _permsign(F.qfac) * _permsign(F.rowperm) * d
 end
-function LinearAlgebra.logabsdet(F::SupernodalLU{Tv}) where {Tv}
-    LinearAlgebra.checksquare(F)
+function sparse_logabsdet(F::SupernodalLU{Tv}) where {Tv}
     R = real(Tv)
     la = zero(R)
     sg = one(Tv)

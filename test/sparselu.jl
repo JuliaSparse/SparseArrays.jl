@@ -41,6 +41,9 @@ end
     # the adjoint and the transpose, with a dense and a sparse right-hand side
     @test F' \ b ≈ D' \ b
     @test transpose(F) \ b ≈ transpose(D) \ b
+    # one workspace serves `F` and its adjoint
+    ws = SparseArrays.sparse_workspace(F)
+    @test ldiv!(similar(b), F, b; workspace = ws) ≈ D \ b && ldiv!(F', copy(b); workspace = ws) ≈ D' \ b
     B = sparse([1, 4, 9, 15, 2, 11], [1, 1, 2, 3, 4, 4], T.(1:6), n, 4)
     @test mismatch(F \ B, D \ Matrix(B); approx=true) === nothing
     @test mismatch(F' \ B, D' \ Matrix(B); approx=true) === nothing
@@ -90,13 +93,27 @@ end
     A = sparse([1:n; fill(1, n - 1); 2:n], [1:n; 2:n; fill(1, n - 1)], [fill(4.0, n); fill(1.0, 2n - 2)])
     b = collect(1.0:n)
     for ord in (MockSymmetricOrdering(3n, true), MockSymmetricOrdering(missing, true), MockColumnOrdering())
-        F = lu(A; alg = SparseArrays.GilbertPeierls(), ordering = ord)
+        F = lu(A; alg = SparseArrays.GenericSparseLU(), ordering = ord)
         @test F.q == n:-1:1 && nnz(F.L) == 2n - 1 && F \ b ≈ Matrix(A) \ b
     end
     # a failed ordering keeps the natural order
     @test sparselu(A; ordering = MockSymmetricOrdering(nothing, true)).q == 1:n
     @test_throws "must write a permutation" sparselu(A; ordering = MockSymmetricOrdering(3n, false))
     @test_throws "must return an integer" sparselu(A; ordering = MockSymmetricOrdering(1.5, true))
+end
+
+@testset "ordering_permute!: a column ordering of a rectangular pattern" begin
+    # a tall 5×3 pattern is ordered padded with two empty columns, which are dropped
+    colptr, rowval = [1, 3, 4, 6], [1, 5, 2, 3, 4]
+    perm = zeros(Int, 3)
+    @test SparseArrays.ordering_permute!(perm, MockColumnOrdering(), copy(colptr), copy(rowval), 5) === missing
+    padded = zeros(Int, 5)
+    SparseArrays.ordering_permute!(padded, MockColumnOrdering(), [colptr; 6; 6], copy(rowval))
+    @test perm == filter(<=(3), padded) == 3:-1:1
+    # a wide 2×4 pattern is ordered as it is
+    perm = zeros(Int, 4)
+    @test SparseArrays.ordering_permute!(perm, MockColumnOrdering(), [1, 2, 3, 3, 4], [2, 1, 2], 2) === missing
+    @test perm == 4:-1:1
 end
 
 @testset "sparse solves cost their reach" begin
@@ -141,6 +158,8 @@ end
             @test mismatch(F \ b, D \ Vector(b); approx=true) === nothing
             @test F \ Matrix(B) ≈ D \ Matrix(B)
         end
+        # the determinant takes the signs of both permutations
+        @test all(logabsdet(sparselu(A)) .≈ logabsdet(D)) && det(sparselu(A)) ≈ det(D)
         @test mismatch(A \ B, D \ Matrix(B); approx=true) === nothing
         @test mismatch(A' \ B, D' \ Matrix(B); approx=true) === nothing
         @test mismatch(transpose(A) \ b, transpose(D) \ Vector(b); approx=true) === nothing
@@ -177,6 +196,9 @@ end
     S = blockdiag(fill(sparse([4.0 1; 2 3]), 100)...)
     b = sparsevec([5, 6], [1.0, 2.0], 200)
     @test mismatch(sparselu(S) \ b, Matrix(S) \ Vector(b); approx=true) === nothing
+    # `F \ B` for a sparse `B` takes the sparse solve of `SparseLU`, not that of any factorization
+    @test which(SparseArrays.sparse_ldiv, Tuple{SparseLU{Float64,Int},SparseMatrixCSC{Float64,Int},typeof(identity)}).sig <:
+        Tuple{Any,SparseLU,Any,Any}
 end
 
 @testset "sparselu: pruning changes the work, not the factors" begin
@@ -230,9 +252,10 @@ end
     @test_throws DimensionMismatch sparse(1.0I, 3, 3) \ spzeros(4, 2)
     @test_throws DimensionMismatch LowerTriangular(sparse(1.0I, 3, 3)) \ spzeros(4)
     @test_throws DimensionMismatch ldiv!(sparselu(sparse(1.0I, 3, 3)), ones(4))
-    # a real right-hand side cannot hold a complex solution, and is left as it was
+    # a real right-hand side cannot hold a complex solution, as for a dense factorization, and
+    # is left as it was
     Bre = [1.0 2; 0 1]
-    @test_throws ArgumentError ldiv!(sparselu(sparse(ComplexF64[1 0; 0 im])), Bre)
+    @test_throws InexactError ldiv!(sparselu(sparse(ComplexF64[1 0; 0 im])), Bre)
     @test Bre == [1.0 2; 0 1]
 end
 
@@ -346,6 +369,16 @@ end
     X = A32 \ SparseMatrixCSC{Float32,Int32}(B)
     @test mismatch(X, Matrix(A32) \ Matrix{Float32}(B); approx=true, Ti=Int32) === nothing
     @test sparselu(A32) isa SparseLU{Float32,Int32}
+    # an output of a wider eltype is solved for in its precision, as `\` solves
+    F32 = sparselu(A32)
+    b64 = collect(1.0:size(A, 1))
+    @test ldiv!(zeros(size(A, 1)), F32, b64) == F32 \ b64
+    # which `SparseLU` solves in that precision without converting its factors
+    @test SparseArrays._ldivfactor(F32', Float64) === F32'
+    # nor rounds a right-hand side of a wider eltype to its own, which would overflow
+    @test all(isfinite, F32' \ (big"1e50" .* b64))
+    # a right-hand side with no columns, through the blocked solve of the adjoint
+    @test size(F32' \ spzeros(Float32, Int32, size(A, 1), 0)) == (size(A, 1), 0)
     @test mismatch(A \ SparseMatrixCSC{ComplexF64,Int32}(B), D \ Matrix(B); Tv=ComplexF64, Ti=Int, approx=true) === nothing
     # a Hermitian matrix takes the same path, definite or not, and so does a wrapper of a view
     H = A + A'
@@ -401,14 +434,24 @@ end
 end
 end
 
-@testset "lu of an eltype that SuiteSparse.jl does not take, $T" for T in (DualNumber, (@static COMPREHENSIVE ? (BigFloat, Complex{BigFloat}) : ())...)
-    # the first pivot is below the diagonal; the derivative of a `DualNumber` entry is its row
+@testset "lu of an eltype that no solver takes, $T" for T in (DualNumber, (@static COMPREHENSIVE ? (BigFloat, Complex{BigFloat}) : ())...)
+    # A[p, q] = LU in exact arithmetic, with the first pivot below the diagonal and fill-in
+    # that cancels; the derivative of a `DualNumber` entry is its row
     M = [0 1 2.5 1; 4 2 0 1; 1 0.5 1 4.75; 2 3 1 0.5]
     A = sparse(T <: DualNumber ? DualNumber.(M, [i * !iszero(M[i, j]) for i in 1:4, j in 1:4]) : T.(M))
+    # `lu`, `\` and `factorize` take `GenericSparseLU`, which is `sparselu`
     F = lu(A)
-    @test F isa SparseArrays.Supernodal.SupernodalLU{T}
+    @test F isa SparseLU{T,Int}
+    @test mismatch(F.L * F.U, Matrix(A)[F.p, F.q]) === nothing
+    # so does `lu` of every form of such a matrix, of a `Hermitian` one too, whose `lu`
+    # LinearAlgebra's dense method computed; a rectangular one has no LU factorization here
+    @test lu(view(A, :, :)) isa SparseLU{T,Int} && lu(A') isa SparseLU{T,Int}
+    A16 = SparseMatrixCSC{T,Int16}(A)
+    @test lu(A16) isa SparseLU{T,Int16}
+    @test lu(Hermitian(A + A')) isa SparseLU{T}
+    @test_throws DimensionMismatch lu(A[:, 1:3])
     x = T.(1:4)
-    @test factorize(A) isa SparseArrays.Supernodal.SupernodalLU{T}
+    @test factorize(A) isa SparseLU{T}
     @test (A \ (A * x))::Vector{T} ≈ x
     # a sparse right-hand side has a sparse solution, as with the solvers
     Bs = sparse(T.([1 0; 0 0; 0 0; 0 2]))
@@ -417,25 +460,37 @@ end
         @test mismatch(B / op(F), Matrix(B) / op(Matrix(A)); approx=true, Ti=Int) === nothing
     end
     @static if COMPREHENSIVE
-        @test F.L * F.U ≈ (F.Rs .* A)[F.p, F.q]
-        @test A' \ (A' * x) ≈ x
-        @test transpose(A) \ (transpose(A) * x) ≈ x
-        @test det(F) ≈ det(Matrix(A))
+        # a `Hermitian` matrix is factorized as `\` solves it, by `sparselu` (#1295)
+        H = Hermitian(A + A')
+        @test factorize(H) isa SparseLU{T}
+        @test factorize(H) \ x ≈ Matrix(H) \ x
+        @test A' \ (A' * x) == x
+        @test transpose(A) \ (transpose(A) * x) == x
+        @test det(F) == det(Matrix(A))
         S = sparse(T[1 1; 1 1])
-        @test_throws SingularException lu(S)
+        # the determinant of a `Hermitian` matrix takes `sparselu`, singular or not
+        H = Hermitian(A + A')
+        @test SparseArrays._symherm_lu(H) isa SparseLU{T}
+        @test det(H) ≈ det(Matrix(H))
+        @test SparseArrays._symherm_lu(Hermitian(S)) isa SparseLU{T}
+        @test iszero(det(Hermitian(S)))
+        @test_throws SingularException(2) lu(S)
         @test !issuccess(lu(S; check = false))
         @test S == sparse(T[1 1; 1 1])
+        # the keywords of UMFPACK are not taken
+        @test_throws "`GenericSparseLU` takes the keywords" lu(A; q = [1, 2, 3, 4])
         # an abstract eltype takes the eltype of its values
         N = SparseMatrixCSC{Number}(A)
-        @test lu(N) isa SparseArrays.Supernodal.SupernodalLU{T}
+        @test lu(N) isa SparseLU{T}
         # a number without `float` takes the same route
         O = sparse(OpCount.(M))
-        @test lu(O) isa SparseArrays.Supernodal.SupernodalLU{OpCount{Float64}}
+        @test lu(O) isa SparseLU{OpCount{Float64}}
         @test getfield.(O \ OpCount.(1.0:4.0), :x) ≈ M \ (1:4)
-        # a narrow index type; the supernodal LU orders the arrow so that it does not fill
-        arrow = sparse([1:12; fill(1, 11); 2:12], [1:12; 2:12; fill(1, 11)], T.([fill(4, 12); fill(1, 22)]))
+        # the factors of `lu` are counted by the index type too: an arrow, in its natural
+        # order, fills in completely, past what `Int8` counts in `L`
+        arrow = sparse([1:16; fill(1, 15); 2:16], [1:16; 2:16; fill(1, 15)], T.([fill(4, 16); fill(1, 30)]))
         A8 = SparseMatrixCSC{T,Int8}(arrow)
-        @test lu(A8) \ T.(1:12) ≈ Matrix(arrow) \ T.(1:12)
+        @test_throws ArgumentError lu(A8; ordering = :natural)
     end
 end
 
@@ -452,7 +507,9 @@ end
     x0 = A0 \ (1:n)
     @test getfield.(x, :v) ≈ x0
     @test getfield.(x, :d) ≈ -(A0 \ x0)
-    @test lu(A) isa SparseArrays.Supernodal.SupernodalLU{DualNumber}
+    F = lu(A)
+    @test F isa SparseLU{DualNumber,Int}
+    @test nnz(F.L) + nnz(F.U) == nnz(A) + n
 end
 
 end # module SparseLUTests

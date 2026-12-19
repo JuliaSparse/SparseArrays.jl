@@ -10,8 +10,9 @@ export COMPREHENSIVE, STD_ELTYPES, itypes, core_itypes, eachvalue, pairwise,
     same_pattern, exact_equal, WrappedSparseVector, OpCount, mulcount, eqcount,
     opcount_sparse, CountedReads, hasunionlocal, quaternion_type, SimpleSMatrix,
     NonCSCSparse, LegacyCSC, ConcatArray, KeysVector, AllBut, MockTropical, Variable, Expression, Meters,
-    DualNumber, MockSolver, MockFactorization, MockLU, MockQR, MockSymmetricOrdering, MockColumnOrdering,
-    OneSided, Tagged, NotFloat, CustomType, UndefElt, Positive,
+    DualNumber, MockSolver, MockFactorization, MockLU, MockQR, MockWidening,
+    MockSymmetricOrdering, MockColumnOrdering,
+    MockSymmetricSolver, MockWorkspace, OneSided, Tagged, NotFloat, CustomType, UndefElt, Positive,
     check_trisolve, check_scalar_broadcast, allocated_bytes,
     show_plain, show_contents,
     mismatch, fixture, fixturevec, fixturepair, fixturedense, fixturestrided, FIXTURE_SHAPES
@@ -309,15 +310,30 @@ struct MockFactorization{T,F,M<:AbstractMatrix{T},K} <: LinearAlgebra.Factorizat
     A::M
     kws::K
 end
-SparseArrays.solver_matrixtype(::Union{typeof(LinearAlgebra.lu),typeof(LinearAlgebra.qr)}, ::MockSolver,
+SparseArrays.sparse_matrixtype(::Union{typeof(LinearAlgebra.lu),typeof(LinearAlgebra.qr)}, ::MockSolver,
     ::Type{<:SparseMatrixCSC{<:Real,Ti}}) where {Ti} = SparseMatrixCSC{Float64,Ti}
-SparseArrays.solver_matrixtype(::Union{typeof(LinearAlgebra.cholesky),typeof(LinearAlgebra.ldlt)}, ::MockSolver,
+SparseArrays.sparse_matrixtype(::Union{typeof(LinearAlgebra.cholesky),
+    typeof(LinearAlgebra.ldlt),typeof(LinearAlgebra.bunchkaufman)}, ::MockSolver,
     ::Type{<:LinearAlgebra.Hermitian{<:Real,<:SparseMatrixCSC{<:Any,Ti}}}) where {Ti} =
     LinearAlgebra.Hermitian{Float64,SparseMatrixCSC{Float64,Ti}}
-SparseArrays.solver_factorize(f, ::MockSolver, A; kws...) =
+SparseArrays.sparse_factorize(f, ::MockSolver, A; kws...) =
+    MockFactorization{Float64,typeof(f),typeof(A),typeof(values(kws))}(f, A, values(kws))
+# A default solver, of the eltype that the tests own, that does not take the matrices it is
+# the default for, as SPQR's default for `qr` does not take `BigFloat`
+SparseArrays.sparse_solver_default(::typeof(LinearAlgebra.qr), ::Type{<:SparseMatrixCSC{Meters}}) = MockSolver()
+
+# A solver whose `lu` takes a `Symmetric` or `Hermitian` real matrix as it is, and any other
+# real matrix as the full one
+struct MockSymmetricSolver <: SparseArrays.SparseSolver end
+SparseArrays.sparse_matrixtype(::typeof(LinearAlgebra.lu), ::MockSymmetricSolver,
+    ::Type{<:LinearAlgebra.Hermitian{<:Real,<:SparseMatrixCSC{<:Any,Ti}}}) where {Ti} =
+    LinearAlgebra.Hermitian{Float64,SparseMatrixCSC{Float64,Ti}}
+SparseArrays.sparse_matrixtype(::typeof(LinearAlgebra.lu), ::MockSymmetricSolver,
+    ::Type{<:SparseMatrixCSC{<:Real,Ti}}) where {Ti} = SparseMatrixCSC{Float64,Ti}
+SparseArrays.sparse_factorize(f, ::MockSymmetricSolver, A; kws...) =
     MockFactorization{Float64,typeof(f),typeof(A),typeof(values(kws))}(f, A, values(kws))
 
-# A factorization that solves through `SparseArrays.solver_solve!` with a dense `lu`, and
+# A factorization that solves through `SparseArrays.sparse_ldiv!` with a dense `lu`, and
 # checks that it is handed the arrays that the interface promises.
 mutable struct MockLU{T,Ti,F} <: SparseArrays.SparseFactorization{T,Ti}
     lu::F
@@ -326,20 +342,42 @@ MockLU(A::SparseMatrixCSC{T,Ti}) where {T,Ti} =
     (F = LinearAlgebra.lu(Matrix(A)); MockLU{T,Ti,typeof(F)}(F))
 Base.size(F::MockLU) = size(F.lu)
 LinearAlgebra.aliasparts(F::MockLU) = (F.lu.factors,)
-function SparseArrays.solver_solve!(X::StridedVecOrMat{T}, F::MockLU{T}, B::StridedVecOrMat{T}, op) where {T}
+function SparseArrays.sparse_ldiv!(X::StridedVecOrMat{T}, F::MockLU{T}, B::StridedVecOrMat{T}, op) where {T}
     size(X) == size(B) && (X === B || !Base.mightalias(X, B)) &&
         all(Y -> (size(Y, 1) <= 1 || stride(Y, 1) == 1) &&
             (size(Y, 2) <= 1 || stride(Y, 2) >= size(Y, 1)), (X, B)) || error("not the arrays promised")
     X === B || copyto!(X, B)
     return LinearAlgebra.ldiv!(op(F.lu), X)
 end
-function SparseArrays.solver_refactorize!(::typeof(LinearAlgebra.lu), F::MockLU{T},
+SparseArrays.sparse_logabsdet(F::MockLU) = LinearAlgebra.logabsdet(F.lu)
+SparseArrays.sparse_rcond(F::MockLU) = (d = abs.(LinearAlgebra.diag(F.lu.U)); minimum(d) / maximum(d))
+LinearAlgebra.issuccess(F::MockLU) = LinearAlgebra.issuccess(F.lu)
+function SparseArrays.sparse_refactorize!(::typeof(LinearAlgebra.lu), F::MockLU{T},
                                           A::SparseMatrixCSC) where {T}
     F.lu = LinearAlgebra.lu(Matrix{T}(A))
     return F
 end
+# low-rank updates, by factorizing the modified matrix anew
+Base.copy(F::MockLU{T,Ti,G}) where {T,Ti,G} = MockLU{T,Ti,G}(copy(F.lu))
+LinearAlgebra.Factorization{S}(F::MockLU{<:Any,Ti}) where {S,Ti} =
+    (G = LinearAlgebra.Factorization{S}(F.lu); MockLU{S,Ti,typeof(G)}(G))
+LinearAlgebra.Factorization{T}(F::MockLU{T}) where {T} = F
+function SparseArrays.sparse_lowrankupdate!(F::MockLU{T,Ti}, C::SparseMatrixCSC{T,Ti}) where {T,Ti}
+    F.lu = LinearAlgebra.lu(Matrix(F.lu) + C * C')
+    return F
+end
+function SparseArrays.sparse_lowrankdowndate!(F::MockLU{T,Ti}, C::SparseMatrixCSC{T,Ti}) where {T,Ti}
+    F.lu = LinearAlgebra.lu(Matrix(F.lu) - C * C')
+    return F
+end
 
-# A factorization of any shape that solves through `SparseArrays.solver_solve!` with dense
+# A workspace that holds the array `w`, which the aliasing checks of a solve see
+struct MockWorkspace{V<:AbstractArray}
+    w::V
+end
+LinearAlgebra.aliasparts(ws::MockWorkspace) = (ws.w,)
+
+# A factorization of any shape that solves through `SparseArrays.sparse_ldiv!` with dense
 # `\`, least squares for a tall matrix, and checks that it is handed the arrays promised.
 # It converts to a wider eltype as a dense factorization does.
 struct MockQR{T,Ti} <: SparseArrays.SparseFactorization{T,Ti}
@@ -350,12 +388,35 @@ LinearAlgebra.Factorization{S}(F::MockQR{<:Any,Ti}) where {S,Ti} = MockQR{S,Ti}(
 LinearAlgebra.Factorization{T}(F::MockQR{T}) where {T} = F
 Base.size(F::MockQR) = size(F.A)
 LinearAlgebra.aliasparts(F::MockQR) = (F.A,)
-function SparseArrays.solver_solve!(X::StridedVecOrMat{T}, F::MockQR{T}, B::StridedVecOrMat{T}, op) where {T}
+SparseArrays.sparse_rank(F::MockQR{<:Any,Ti}) where {Ti} = Ti(LinearAlgebra.rank(F.A))
+function SparseArrays.sparse_ldiv!(X::StridedVecOrMat{T}, F::MockQR{T}, B::StridedVecOrMat{T}, op) where {T}
     m, n = size(op(F.A))
     size(B, 1) == m && size(X, 1) == n && size(X, 2) == size(B, 2) &&
         (m == n && X === B || !Base.mightalias(X, B)) || error("not the arrays promised")
     return copyto!(X, op(F.A) \ B)
 end
+# its `Q` is that of the dense QR factorization of `A`
+Base.getproperty(F::MockQR, d::Symbol) = d === :Q ? SparseArrays.SparseQ(F) : getfield(F, d)
+function SparseArrays.sparse_qmul!(B::StridedVecOrMat{T}, F::MockQR{T}, op) where {T}
+    size(B, 1) == size(F, 1) && (size(B, 1) <= 1 || stride(B, 1) == 1) || error("not the array promised")
+    return LinearAlgebra.lmul!(op(LinearAlgebra.qr(F.A).Q), B)
+end
+function SparseArrays.sparse_rmulq!(C::StridedMatrix{T}, F::MockQR{T}, op) where {T}
+    size(C, 2) == size(F, 1) && (size(C, 1) <= 1 || stride(C, 1) == 1) || error("not the array promised")
+    return LinearAlgebra.rmul!(C, op(LinearAlgebra.qr(F.A).Q))
+end
+SparseArrays.sparse_qdet(F::MockQR) = LinearAlgebra.det(LinearAlgebra.qr(F.A).Q)
+
+# A factorization whose `SparseArrays.sparse_ldiv!` takes arrays of any eltype, as its
+# `SparseArrays.sparse_ldiv_widens` declares, and which converts to no other eltype.
+struct MockWidening{T,Ti} <: SparseArrays.SparseFactorization{T,Ti}
+    A::Matrix{T}
+end
+MockWidening(A::SparseMatrixCSC{T,Ti}) where {T,Ti} = MockWidening{T,Ti}(Matrix(A))
+Base.size(F::MockWidening) = size(F.A)
+SparseArrays.sparse_ldiv_widens(::MockWidening) = true
+SparseArrays.sparse_ldiv!(X::StridedVecOrMat{T}, F::MockWidening, B::StridedVecOrMat{T},
+                          op) where {T} = copyto!(X, op(Matrix{T}(F.A)) \ B)
 
 # Orderings that reverse the columns of a block, and check that they are handed the
 # one-based pattern that the interface promises. The symmetric one returns `result`, and

@@ -67,18 +67,14 @@ function amd_perm(cp::Vector{Int}, ri::Vector{Int}, n::Int)
 end
 
 # The default column ordering, COLAMD, of the m×n `A`, for a factorization with row
-# pivoting. The interface orders a square pattern, so a tall `A` gains empty columns,
-# which are dropped from the order, and a wide one empty rows, which change nothing.
+# pivoting, through the rectangular form of the ordering interface.
 function colamd_perm(A::SparseMatrixCSC)
     m, n = size(A)
     ord = default_ordering(ColumnOrdering)
     (n == 0 || ord === nothing) && return collect(1:n)
-    N = max(m, n)
-    cp = Vector{Int}(undef, N + 1)
-    copyto!(cp, getcolptr(A))
-    fill!(view(cp, (n + 2):(N + 1)), cp[n + 1])
+    cp = Vector{Int}(getcolptr(A))
     ri = Vector{Int}(rowvals(A)[1:nnz(A)])
-    perm = Vector{Int}(undef, N)
-    ordering_permute!(perm, ord, cp, ri) === nothing && return collect(1:n)
-    return N == n ? perm : filter!(<=(n), perm)
+    perm = Vector{Int}(undef, n)
+    ordering_permute!(perm, ord, cp, ri, m) === nothing && return collect(1:n)
+    return perm
 end

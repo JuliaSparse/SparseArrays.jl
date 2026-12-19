@@ -15,8 +15,8 @@
 # the columns keep their natural order.
 #
 # The factorization is a `SparseFactorization` of the solver interface in `solvers.jl`,
-# which gives it `\`, `/`, `ldiv!` and `rdiv!` from `solver_solve!`, and `lu!` from
-# `solver_refactorize!`.
+# which gives it `\`, `/`, `ldiv!` and `rdiv!` from `sparse_ldiv!`, `lu!` from
+# `sparse_refactorize!`, and its determinants from `sparse_det` and `sparse_logabsdet`.
 
 module Supernodal
 
@@ -25,8 +25,8 @@ using LinearAlgebra: SingularException
 using ..SparseArrays: SparseArrays, SparseMatrixCSC, AbstractSparseMatrixCSC, getcolptr,
     rowvals, nonzeros, nnz, SparseSolver, SparseFactorization, SymmetricOrdering,
     ColumnOrdering, default_ordering, ordering_permute!
-import ..SparseArrays: solver_matrixtype, solver_factorize, default_solver, solver_solve!,
-    solver_refactorize!
+import ..SparseArrays: sparse_matrixtype, sparse_factorize, sparse_ldiv!,
+    sparse_refactorize!, sparse_det, sparse_logabsdet, throw_solver_keywords
 
 include("ordering.jl")
 include("symbolic.jl")

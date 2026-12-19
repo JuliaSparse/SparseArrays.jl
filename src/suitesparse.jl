@@ -12,6 +12,9 @@
 # `SuiteSparse.CHOLMOD`, or a name from `using SparseArrays.CHOLMOD: Sparse`, is.
 global LibSuiteSparse::Module, UMFPACK::Module, CHOLMOD::Module, SPQR::Module
 
+# whether SuiteSparse.jl is loaded, and its solvers with it
+_suitesparse_loaded() = isdefined(@__MODULE__, :UMFPACK)
+
 const _SuiteSparse = Base.PkgId(Base.UUID("4607b0f0-06f3-5cda-b6b1-a6196a1729e9"), "SuiteSparse")
 
 # Called as each package is loaded. SuiteSparse.jl itself loads SparseArrays, and is then

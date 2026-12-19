@@ -8,8 +8,11 @@ using SparseArrays: Supernodal
 using SparseArrays.Supernodal: supernodal_lu
 using LinearAlgebra
 include("testhelpers.jl")
+isdefined(Main, :SolverInterfaceTests) ||
+    Base.include(Main, joinpath(@__DIR__, "SolverInterfaceTests.jl"))
+using Main.SolverInterfaceTests
 
-# `lu` with the supernodal solver, which is the default only where SuiteSparse.jl has none
+# `lu` with the supernodal solver, which is not a default one
 slu(A; kws...) = lu(A; alg = SparseArrays.SupernodalSolver(), kws...)
 
 # A k²×k² five-point grid with unsymmetric values (complex ones for a complex `T`), whose
@@ -136,22 +139,22 @@ end
 end
 end
 
-# the default `lu` of an eltype that SuiteSparse.jl's UMFPACK does not take
-@testset "lu, \\ and factorize, $T" for T in (BigFloat, (@static COMPREHENSIVE ? (Complex{BigFloat},) : ())...)
+# an eltype that SuiteSparse.jl's UMFPACK does not take
+@testset "lu of $T" for T in (BigFloat, (@static COMPREHENSIVE ? (Complex{BigFloat},) : ())...)
     A = grid(T, 6)
     Ad = Matrix(A)
     b = rhs(T, size(A, 1))
-    @test lu(A) isa Supernodal.SupernodalLU{T}
-    @test factorize(A) isa Supernodal.SupernodalLU{T}
-    @test A \ b ≈ Ad \ b
-    @test A' \ b ≈ Ad' \ b
-    @test lu(transpose(A)) \ b ≈ transpose(Ad) \ b
+    F = slu(A)
+    @test F isa Supernodal.SupernodalLU{T}
+    @test F \ b ≈ Ad \ b
+    @test F' \ b ≈ Ad' \ b
+    @test slu(transpose(A)) \ b ≈ transpose(Ad) \ b
     W = T <: Real ? Symmetric(A) : Hermitian(A)
-    @test lu(W) isa Supernodal.SupernodalLU{T}
+    @test slu(W) isa Supernodal.SupernodalLU{T}
     @test slu(W) \ b ≈ Matrix(W) \ b
     S = copy(A)
     S[:, 2] = S[:, 1]
-    @test_throws SingularException S \ b
+    @test_throws SingularException slu(S)
 end
 
 @testset "rectangular, $shape" for (shape, m, n) in (("tall", 60, 25), (@static COMPREHENSIVE ? (("wide", 25, 60),) : ())...)
@@ -300,9 +303,9 @@ end
     @test_throws SingularException F \ T[1, 2]
     @test_throws SingularException lu!(F, A)
     @test lu!(F, A; allowsingular = true) === F
-    # the default `lu` of an eltype that UMFPACK does not take keeps the keyword
+    # an eltype that UMFPACK does not take keeps the keyword
     Abig = SparseMatrixCSC{big(T)}(A)
-    @test issuccess(lu(Abig; allowsingular = true); allowsingular = true)
+    @test issuccess(slu(Abig; allowsingular = true); allowsingular = true)
 end
 
 @testset "refactorization, reuse_symbolic = $reuse" for reuse in (true, false)
@@ -387,8 +390,10 @@ end
     X = fill(7.0, 3)
     @test_throws DimensionMismatch ldiv!(X, F, [1.0, 2])
     @test_throws r"3×3.*2 rows" ldiv!(X, F, [1.0, 2])
-    @test_throws r"\(3,\).*\(3, 1\)" ldiv!(X, F, reshape([1.0, 2, 3], 3, 1))
+    @test_throws r"\(3, 2\).*\(3,\)" ldiv!(fill(7.0, 3, 2), F, [1.0, 2, 3])
     @test X == fill(7.0, 3)
+    # a vector takes the solution of a matrix of one column
+    @test ldiv!(X, F, reshape([1.0, 2, 3], 3, 1)) ≈ F \ [1.0, 2, 3]
 end
 
 @testset "calls that only read do not take the lock" begin
@@ -494,7 +499,7 @@ end
     # no diagonal entry is stored, so that a float eltype would take the matching
     M = [0.0 2 0 0 1; 3 0 1 0 0; 0 1 0 4 0; 0 0 5 0 1; 1 0 0 2 0]
     N = sparse(NotFloat.(M))
-    x = lu(N) \ NotFloat.(1.0:5.0)
+    x = slu(N) \ NotFloat.(1.0:5.0)
     @test [y.x for y in x] ≈ M \ (1.0:5.0)
     @static if COMPREHENSIVE
         F = slu(SparseMatrixCSC{Any,Int}(sparse(M)))
@@ -505,16 +510,34 @@ end
 
 @testset "complex BigFloat" begin
     A = sparse(Complex{BigFloat}[2 1im; -1im 3])
-    @test lu(A) \ Complex{BigFloat}[1, 2] ≈ Matrix(A) \ Complex{BigFloat}[1, 2]
+    @test slu(A) \ Complex{BigFloat}[1, 2] ≈ Matrix(A) \ Complex{BigFloat}[1, 2]
 end
 
-@testset "factorize of a symmetric BigFloat matrix is a sparse LU" begin
+@testset "a symmetric BigFloat matrix" begin
     A = sparse(BigFloat[4 1 0; 1 -3 1; 0 1 2])
     b = BigFloat[1, 2, 3]
-    F = factorize(A)
+    F = slu(Symmetric(A))
     @test F isa Supernodal.SupernodalLU{BigFloat}
     @test F \ b ≈ Matrix(A) \ b
-    @test det(Symmetric(A)) ≈ det(Matrix(A))
+    @test det(F) ≈ det(Matrix(A))
+end
+
+@testset "the solver interface" begin
+    # it is not a default solver, and takes only its own keywords
+    @test SparseArrays.sparse_solver_default(lu, SparseMatrixCSC{BigFloat,Int}) === nothing
+    B = grid(BigFloat, 2)
+    @test lu(B) isa SparseArrays.SparseLU
+    # a project names it as its default solver of `lu`
+    @test SparseArrays._defaultsolver(lu, typeof(B), SparseArrays.SupernodalSolver()) isa SparseArrays.SupernodalSolver
+    A = grid(Float64, 3)
+    @test_throws "`SupernodalSolver` takes the keywords" slu(A; ordering = :natural)
+    @test_throws "`SupernodalSolver` takes the keywords" lu!(slu(A), A; ordering = :natural)
+    @test SparseArrays.sparse_matrixtype(qr, SparseArrays.SupernodalSolver(), typeof(A)) === nothing
+    test_solver(SparseArrays.SupernodalSolver(), lu; default = true)
+    @static if COMPREHENSIVE
+        test_solver(SparseArrays.SupernodalSolver(), lu; eltype = ComplexF64, indtype = Int32, default = true)
+        test_solver(SparseArrays.SupernodalSolver(), lu; eltype = BigFloat, default = true)
+    end
 end
 
 @testset "lu with a custom column order" begin

@@ -24,7 +24,7 @@ import Base: Matrix, Vector
 import LinearAlgebra: mul!, ldiv!, rdiv!, cholesky, adjoint!, diag, eigen, dot,
     issymmetric, istril, istriu, ldlt, lu, qr, lq, rank, lu!, cholesky!, ldlt!, tr, transpose!, tril!, triu!, isdiag,
     cond, factorize, ishermitian, norm, opnorm, lmul!, rmul!, tril, triu,
-    matop_dest, copytrito!, nonzeroinds
+    matop_dest, copytrito!, nonzeroinds, bunchkaufman
 
 import Base: adjoint, argmin, argmax, Array, broadcast, circshift, circshift!, complex, Complex,
     conj, conj!, convert, copy, copy!, copyto!, count, diff, findall, findmax, findmin, findnext, findprev,
@@ -41,8 +41,12 @@ export AbstractSparseArray, AbstractSparseMatrix, AbstractSparseVector, Abstract
     sparse_hcat, sparse_vcat, sparse_hvcat, getcolptr, getrowval, getnzval, btfperm, sprank
 
 public sparse!, spzeros!, sparselu, SparseLU, BTFPermutation,
-    SparseSolver, GilbertPeierls, SupernodalSolver, solver_matrixtype, solver_factorize, default_solver,
-    SparseFactorization, solver_solve!, solver_refactorize!,
+    SparseSolver, GenericSparseLU, DenseSolver, SupernodalSolver, sparse_matrixtype, sparse_factorize,
+    throw_solver_keywords, sparse_solver_default, SparseFactorization, sparse_ldiv!,
+    sparse_ldiv, sparse_ldiv_widens, sparse_refactorize!,
+    sparse_logabsdet, sparse_det, sparse_rank, sparse_rcond, rcond, sparse_workspace,
+    sparse_lowrankupdate!, sparse_lowrankdowndate!, SparseQ, sparse_qmul!, sparse_rmulq!,
+    sparse_qdet,
     SparseOrdering, SymmetricOrdering, ColumnOrdering, ordering_permute!, default_ordering
 
 # helper function needed in sparsematrix, sparsevector and higherorderfns
@@ -173,8 +177,9 @@ const SparseTriangular{Tv,Ti} = UpperOrLowerTriangular{Tv,<:SparseMatrixCSCOrVie
 const SparseOrTri{Tv,Ti} = Union{SparseMatrixCSCOrView{Tv,Ti}, SparseTriangular{Tv,Ti}}
 const SparseMatrixCSCSymmHerm{Tv,Ti} = HermOrSym{Tv,<:SparseMatrixCSCOrView{Tv,Ti}}
 
-# Any form of sparse matrix that `lu`, `cholesky`, `ldlt` and `qr` hand to a solver: a view, an
-# adjoint or transpose, or a `Symmetric` or `Hermitian` wrapper, and those with the matrix itself
+# Any form of sparse matrix that `lu`, `cholesky`, `ldlt`, `qr` and `bunchkaufman` hand to
+# a solver: a view, an adjoint or transpose, or a `Symmetric` or `Hermitian` wrapper, and
+# those with the matrix itself
 const SparseWrappedOrView{Tv} = Union{SparseMatrixCSCSubArray{Tv}, AdjOrTrans{Tv,<:SparseMatrixCSCOrSubArray},
                                       HermOrSym{Tv,<:SparseMatrixCSCOrSubArray}}
 const SparseMaybeWrappedOrView{Tv} = Union{AbstractSparseMatrixCSC{Tv}, SparseWrappedOrView{Tv}}
@@ -497,6 +502,9 @@ include("btfperm.jl")
 include("sparselu.jl")
 include("supernodal/Supernodal.jl")
 using .Supernodal: SupernodalSolver
+
+# the default solvers that the project's preferences choose, see `solvers.jl`
+const _PROJECT_SOLVERS = _projectsolvers()
 
 zero(a::AbstractSparseArray{Tv,Ti}) where {Tv,Ti} = spzeros(Tv, Ti, size(a)...)
 

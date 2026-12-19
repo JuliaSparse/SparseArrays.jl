@@ -10,16 +10,16 @@
 #
 # Names: `_sptrisolve` is the triangular solve with a sparse right-hand side; `_gplu!` factors
 # the diagonal blocks a column at a time into a `GPState`, `_sparselu` orders and factors a
-# matrix into a `SparseLU`, and `_generic_lu` factors one into LinearAlgebra's `LU` for `lu`;
+# matrix into a `SparseLU`;
 # `_lusolve!` solves with a `SparseLU` in place for a dense right-hand side and `_lusolve`
 # into a new sparse solution for a sparse one.
 #
 # Sections, in order:
 # - Triangular solve with a sparse right-hand side
 # - LU factorization
-# - LU factorization with partial pivoting in the natural column order
 # - Fill-reducing ordering of the diagonal blocks
 # - Solves with the factorization
+# - Determinant
 
 # Sort the row indices of every column of `A` in place. Insertion sort costs the square of
 # the length of each column that is out of order; transposing twice costs O(nnz + m + n)
@@ -235,10 +235,15 @@ satisfy `F.L * F.U ≈ A[F.p, F.q]`, where `A[F.p, F.q]` is block upper triangul
 is block diagonal.
 
 `F \\ B`, `F' \\ B` and `transpose(F) \\ B` solve with `A`, its adjoint and its transpose,
-and return a sparse solution when `B` is sparse. `ldiv!(F, B)` solves in place for a
-dense `B`.
+and return a sparse solution when `B` is sparse. `ldiv!(F, B)` solves in place for a dense
+`B`, and `ldiv!(x, F, b; workspace)` with the workspace that
+[`SparseArrays.sparse_workspace`](@ref)`(F)` returns solves without allocating. `det(F)`,
+`logdet(F)` and `logabsdet(F)` are those of `A`. A factorization of a singular matrix, which
+`lu(A; alg = SparseArrays.GenericSparseLU(), check = false)` returns, has a zero on the
+diagonal of `U`: `issuccess(F)` is `false`, its determinant is zero, and a solve with it
+throws a `SingularException`.
 """
-struct SparseLU{Tv,Ti<:Integer} <: Factorization{Tv}
+struct SparseLU{Tv,Ti<:Integer} <: SparseFactorization{Tv,Ti}
     # unit lower triangular and block diagonal, with the diagonal stored
     lower::SparseMatrixCSC{Tv,Ti}
     # block upper triangular: the U factors of the diagonal blocks, and above them the
@@ -256,10 +261,25 @@ struct SparseLU{Tv,Ti<:Integer} <: Factorization{Tv}
     # the blocks that the solution in block b feeds are graphadj[graphptr[b]:graphptr[b+1]-1]
     graphptr::Vector{Ti}
     graphadj::Vector{Ti}
+    # the first column of U whose pivot is zero, or 0 for a nonsingular matrix
+    info::Int
 end
 
 Base.size(F::SparseLU) = size(getfield(F, :lower))
-Base.size(F::SparseLU, d::Integer) = size(getfield(F, :lower), d)
+LinearAlgebra.issuccess(F::SparseLU; allowsingular::Bool = false) = getfield(F, :info) == 0 || allowsingular
+# a solve divides by every pivot, so it needs a nonsingular factorization, as a dense one does;
+# it names the column of `A` with the zero pivot, as `sparselu` does
+_checknonsingular(F::SparseLU) = (info = getfield(F, :info)) == 0 ||
+    throw(LinearAlgebra.SingularException(Int(getfield(F, :q)[info])))
+LinearAlgebra.aliasparts(F::SparseLU) = (nonzeros(getfield(F, :lower)), nonzeros(getfield(F, :upper)))
+# the factorization in a wider eltype, with which `F \ B` solves for a `B` of that eltype
+LinearAlgebra.Factorization{T}(F::SparseLU{T}) where {T} = F
+function LinearAlgebra.Factorization{T}(F::SparseLU{<:Any,Ti}) where {T,Ti}
+    return SparseLU{T,Ti}(convert(SparseMatrixCSC{T,Ti}, getfield(F, :lower)),
+        convert(SparseMatrixCSC{T,Ti}, getfield(F, :upper)), getfield(F, :p), getfield(F, :q),
+        getfield(F, :pinv), getfield(F, :blockptr), getfield(F, :blockof), getfield(F, :solveptr),
+        getfield(F, :graphptr), getfield(F, :graphadj), getfield(F, :info))
+end
 
 function Base.getproperty(F::SparseLU{Tv,Ti}, s::Symbol) where {Tv,Ti}
     if s === :L
@@ -649,68 +669,6 @@ function _columnbuffers(A::AbstractSparseMatrixCSC{Tv}) where {Tv}
     return Vector{Int}(undef, 2maxcol), Vector{Tv}(undef, 2maxcol), Vector{Int}(undef, maxcol)
 end
 
-## LU factorization with partial pivoting in the natural column order
-
-# The LU factorization with partial pivoting of a sparse matrix that no solver takes, in its
-# eltype's own arithmetic, for `lu`: `A` factored as one block in its natural column order
-# with `tol = 1`. The columns are not reordered to reduce fill-in, so that the factors fit the
-# `LU` of LinearAlgebra, laid out as LAPACK's are, with the same pivot and `info` types as its
-# generic `lu`, in the eltype `T`. `check` and `allowsingular` are those of LinearAlgebra's
-# `lu`.
-function _generic_lu(A::AbstractSparseMatrixCSC{<:Any,Ti}, ::Type{T}; check::Bool = true,
-                     allowsingular::Bool = false) where {Ti,T}
-    m, n = size(A)
-    mn = min(m, n)
-    S = GPState{T,Ti}(m, n, nnz(A))
-    crow, cval, perm = _columnbuffers(A)
-    _gplu!(S, A, collect(1:m), [1, n + 1], 1, [0], [1.0], true, collect(1:n), crow, cval, perm,
-          check && !allowsingular)
-    L, U, pinv = _gpfinish!(S)
-    Li = rowvals(L); Lx = nonzeros(L); Ui = rowvals(U); Ux = nonzeros(U)
-    # the first zero pivot; the diagonal entry is the last of its column of U
-    info = 0
-    @inbounds for k in 1:mn
-        if _iszero(Ux[last(nzrange(U, k))])
-            info = k
-            break
-        end
-    end
-    # `ipiv` gives the pivot rows as the row swaps that LAPACK records, and those swaps place
-    # the rows that a tall `A` leaves without a pivot
-    prow = Vector{Int}(undef, m)
-    @inbounds for i in 1:m
-        prow[pinv[i]] = i
-    end
-    rowperm, pos = collect(1:m), collect(1:m)
-    ipiv = Vector{LinearAlgebra.BlasInt}(undef, mn)
-    @inbounds for k in 1:mn
-        r = prow[k]
-        j = pos[r]
-        ipiv[k] = j
-        s = rowperm[k]
-        rowperm[k], rowperm[j] = r, s
-        pos[r], pos[s] = k, j
-    end
-    # U and the strict lower triangle of L, whose diagonal is the first entry of a column
-    nU = length(Ui)
-    nz = nU + length(Li) - mn
-    nz < typemax(Ti) || _throw_factor_overflow(Ti)
-    rows = Vector{Ti}(undef, nz)
-    cols = Vector{Ti}(undef, nz)
-    vals = Vector{T}(undef, nz)
-    @inbounds for k in 1:n, p in nzrange(U, k)
-        rows[p], cols[p], vals[p] = Ui[p], k, Ux[p]
-    end
-    t = nU
-    @inbounds for k in 1:mn, p in (first(nzrange(L, k)) + 1):last(nzrange(L, k))
-        t += 1
-        r = Int(Li[p])
-        rows[t], cols[t], vals[t] = r <= mn ? r : pos[prow[r]], k, Lx[p]
-    end
-    factors = sparse(rows, cols, vals, m, n)
-    return LU{T,typeof(factors),typeof(ipiv)}(factors, ipiv, convert(LinearAlgebra.BlasInt, info))
-end
-
 ## Fill-reducing ordering of the diagonal blocks
 
 
@@ -748,11 +706,12 @@ _threshold(tol::Float64, amax) = amax
 """
     SparseArrays.SparseOrdering
 
-Supertype of the fill-reducing orderings of the diagonal blocks of
-[`SparseArrays.sparselu`](@ref), passed as its keyword `ordering`, or as that of
-`lu(A; alg = SparseArrays.GilbertPeierls())`. An ordering subtypes
-[`SparseArrays.SymmetricOrdering`](@ref) or [`SparseArrays.ColumnOrdering`](@ref), and defines
-[`SparseArrays.ordering_permute!`](@ref); its fields can hold options.
+Supertype of the fill-reducing orderings that sparse solvers written in Julia take, such as
+[`SparseArrays.sparselu`](@ref), which orders each of its diagonal blocks. An ordering
+subtypes [`SparseArrays.SymmetricOrdering`](@ref) or [`SparseArrays.ColumnOrdering`](@ref),
+and defines [`SparseArrays.ordering_permute!`](@ref); its fields can hold options. A solver
+that takes an ordering from its caller takes it as the keyword `ordering`, as `sparselu` and
+`lu(A; alg = SparseArrays.GenericSparseLU())` do.
 
 !!! warning "Experimental"
     The interface for orderings is new in Julia 1.15 and may still change.
@@ -764,9 +723,10 @@ abstract type SparseOrdering end
 """
     SparseArrays.SymmetricOrdering <: SparseArrays.SparseOrdering
 
-Supertype of the orderings of the pattern of a block plus its transpose, such as AMD, for
-pivots that stay on the diagonal. `sparselu` gives a block it orders the pivot tolerance
-0.001 by default, and `ordering = :amd` takes the default one.
+Supertype of the orderings of a square pattern `B` that order the symmetric pattern of
+`B + Bᵀ`, such as AMD. The rows are permuted with the columns, so they suit a
+factorization whose pivots stay on the diagonal. Such an ordering is given the pattern of
+`B`, which need not be symmetric, and forms that of `B + Bᵀ` itself where it needs to.
 
 !!! warning "Experimental"
     The interface for orderings is new in Julia 1.15 and may still change.
@@ -776,9 +736,9 @@ abstract type SymmetricOrdering <: SparseOrdering end
 """
     SparseArrays.ColumnOrdering <: SparseArrays.SparseOrdering
 
-Supertype of the orderings of the columns of a block for any row pivoting, such as COLAMD.
-`sparselu` gives a block it orders the pivot tolerance 0.1 by default, and
-`ordering = :colamd` takes the default one.
+Supertype of the orderings of the columns of a pattern, square or rectangular, for a
+factorization that pivots on rows freely, such as an LU factorization with partial pivoting
+or a QR factorization. COLAMD is one.
 
 !!! warning "Experimental"
     The interface for orderings is new in Julia 1.15 and may still change.
@@ -788,33 +748,69 @@ abstract type ColumnOrdering <: SparseOrdering end
 """
     SparseArrays.ordering_permute!(perm::Vector{Int}, ord::SparseArrays.SparseOrdering,
                                    colptr::Vector{Int}, rowval::Vector{Int})
+    SparseArrays.ordering_permute!(perm::Vector{Int}, ord::SparseArrays.ColumnOrdering,
+                                   colptr::Vector{Int}, rowval::Vector{Int}, m::Int)
 
-Write to `perm` the order in which `ord` takes the columns of a square block of `n =
-length(perm)` columns: column `perm[k]` comes `k`-th, and its row with it. `colptr`, of length
-`n + 1`, and `rowval` hold the pattern of the block as a `SparseMatrixCSC` does, with the rows
-of each column in any order and without duplicates. A method may overwrite and resize
-`colptr` and `rowval`, which are not read again.
+Write to `perm` the order in which `ord` takes the `n = length(perm)` columns of a pattern,
+that of a matrix or of a block of one: column `perm[k]` comes `k`-th. `colptr`, of length
+`n + 1`, and `rowval` hold the pattern as a `SparseMatrixCSC` does, with the rows of each
+column in any order and without duplicates. The diagonal may or may not be present, and the
+pattern need not be symmetric. A method may overwrite and resize `colptr` and `rowval`, which
+are not read again.
 
-Return `nothing` if the ordering failed, and the block keeps its natural order. Otherwise
-return, for a [`SparseArrays.SymmetricOrdering`](@ref), the number of entries that it predicts
-below the diagonal of the Cholesky factor of the ordered pattern plus its transpose, or
-`missing` if it predicts none. For `ordering = :auto`, a block whose factors outgrow that
-prediction is ordered again with the default column ordering. A column ordering returns
-`missing`.
+With four arguments the pattern is square, n×n. With five it is m×n, its rows in `1:m`, which
+a [`SparseArrays.ColumnOrdering`](@ref) orders. A provider defines the four-argument method;
+for a tall pattern the five-argument form falls back to it on the pattern padded with empty
+columns to `m` columns, which it drops from `perm`, and for any other pattern it calls it as
+it is. A provider that orders a rectangular pattern directly also defines the five-argument
+method.
+
+A [`SparseArrays.SymmetricOrdering`](@ref) orders the pattern of `B + Bᵀ`, where `B` is the
+pattern given, and the rows are taken in the order of the columns.
+
+Return `nothing` if the ordering failed, and the solver keeps the natural order. Otherwise
+return, for a symmetric ordering, the number of entries that it predicts below the diagonal
+of the Cholesky factor of the ordered `B + Bᵀ`, or `missing` if it predicts none. A column
+ordering returns `missing`.
 
 !!! warning "Experimental"
     The interface for orderings is new in Julia 1.15 and may still change.
 """
 ordering_permute!(perm::Vector{Int}, ::SparseOrdering, colptr::Vector{Int}, rowval::Vector{Int}) = nothing
 
+# A column ordering of an m×n pattern through the square form. A wide pattern is already an
+# n×n one whose last rows are empty. A tall one gains m - n empty columns, which the ordering
+# places anywhere among the others, so dropping them leaves the order of the columns given.
+function ordering_permute!(perm::Vector{Int}, ord::ColumnOrdering, colptr::Vector{Int},
+                           rowval::Vector{Int}, m::Int)
+    n = length(perm)
+    m >= 0 || throw(ArgumentError(lazy"a pattern cannot have $m rows"))
+    length(colptr) == n + 1 ||
+        throw(DimensionMismatch(lazy"a pattern of $n columns needs `colptr` of length $(n + 1), got $(length(colptr))"))
+    m <= n && return ordering_permute!(perm, ord, colptr, rowval)
+    stop = colptr[n + 1]
+    resize!(colptr, m + 1)
+    @inbounds for j in (n + 2):(m + 1)
+        colptr[j] = stop
+    end
+    result = ordering_permute!(resize!(perm, m), ord, colptr, rowval)
+    if result === nothing
+        resize!(perm, n)
+    else
+        filter!(<=(n), perm)
+    end
+    return result
+end
+
 """
     SparseArrays.default_ordering(::Type{SparseArrays.SymmetricOrdering})
     SparseArrays.default_ordering(::Type{SparseArrays.ColumnOrdering})
 
-The ordering of each kind that `sparselu` takes for `ordering = :auto`, and for `:amd` and
-`:colamd`, or `nothing` if there is none, and the blocks keep their natural order. SuiteSparse.jl
-gives AMD and COLAMD. Only SparseArrays and SuiteSparse.jl add methods to this function, so
-that loading another package does not change the result of `sparselu(A)`.
+The ordering of each kind that a solver written in Julia takes when its caller names none,
+or `nothing` if there is none, and the solver keeps the natural order. SuiteSparse.jl gives
+AMD and COLAMD; `sparselu` takes them for `ordering = :auto`, `:amd` and `:colamd`. Only
+SparseArrays and SuiteSparse.jl add methods to this function, so that loading another
+package does not change what a solver computes by default.
 
 !!! warning "Experimental"
     The interface for orderings is new in Julia 1.15 and may still change.
@@ -1087,8 +1083,10 @@ end
 """
     SparseArrays.sparselu(A; tol, ordering = :auto, prune = true) -> F::SparseArrays.SparseLU
 
-Compute the LU factorization of the square sparse matrix `A` in Julia, for any element type
-with division. `F.L * F.U ≈ A[F.p, F.q]`; see [`SparseArrays.SparseLU`](@ref).
+Compute the LU factorization of the square sparse matrix `A` in Julia, for any concrete
+element type with division. `F.L * F.U ≈ A[F.p, F.q]`; see [`SparseArrays.SparseLU`](@ref).
+`A` is a sparse matrix or a view of whole columns of one; copy an adjoint, a transpose or a
+`Symmetric` or `Hermitian` wrapper with `sparse` first, or call `lu`, which takes them.
 
 `A` is permuted to block upper triangular form by [`btfperm`](@ref), and only the diagonal
 blocks are factored. Each block is ordered to reduce fill, then factored a column at a time
@@ -1099,14 +1097,18 @@ Keywords:
 
 * `tol`: the diagonal entry is the pivot when it is at least `tol` times the largest
   candidate in its column; `tol = 1` is partial pivoting. By default it is 0.001 for a
-  block ordered by AMD, whose ordering assumes pivots on the diagonal, and 0.1 otherwise.
+  block ordered by a `SparseArrays.SymmetricOrdering` such as AMD, which assumes
+  pivots on the diagonal, and 0.1 otherwise.
 * `ordering`: the column ordering of each block: `:amd`, `:colamd`, `:natural`, or `:auto`,
-  the default, which chooses AMD or COLAMD for each block. AMD and COLAMD are SuiteSparse's,
-  and come with SuiteSparse.jl; without it every block keeps its natural order. It may also
-  be a [`SparseArrays.SparseOrdering`](@ref), applied to each block of at least 16 columns as
-  AMD or COLAMD is, or a function, which is called on each diagonal block with more than one
-  column, as a sparse matrix `B`, and returns a permutation of `1:size(B, 2)`, the order of
-  its columns; the rows follow.
+  the default, which chooses AMD or COLAMD for each block, and orders a block again with
+  COLAMD when its factors hold well over the entries that AMD predicted. AMD and COLAMD are
+  SuiteSparse's, the `SparseArrays.default_ordering` of each kind once SuiteSparse.jl
+  is loaded; without it every block keeps its natural order. It may also be a
+  `SparseArrays.SparseOrdering`, applied as AMD or COLAMD is to the pattern of each
+  block of at least 16 columns, or a function, which is called on each diagonal block with
+  more than one column, as a sparse matrix `B`, and returns a permutation of `1:size(B, 2)`,
+  the order of its columns. Either way the rows follow the columns, keeping the diagonal
+  that `btfperm` matched.
 * `prune`: `false` turns pruning off, which changes the work and the rounding, not the
   factorization.
 
@@ -1133,28 +1135,37 @@ julia> F \\ sparsevec([3], [10.0], 3)
   [3]  =  2.0
 ```
 """
-function sparselu(A::AbstractSparseMatrixCSC; tol::Union{Real,Nothing} = nothing,
-                  ordering::Union{Symbol,Function,SparseOrdering} = :auto, prune::Bool = true)
+sparselu(A::AbstractSparseMatrixCSC; tol::Union{Real,Nothing} = nothing,
+         ordering::Union{Symbol,Function,SparseOrdering} = :auto, prune::Bool = true) =
+    _checkedsparselu(A, tol, ordering, prune, true)
+# `sparselu(A)` with its keywords checked; with `check = false`, a singular `A` gives a
+# factorization with a zero pivot instead of a `SingularException`
+function _checkedsparselu(A::AbstractSparseMatrixCSC, tol::Union{Real,Nothing}, ordering, prune::Bool, check::Bool)
     require_one_based_indexing(A)
     checksquare(A)
     tol === nothing || 0 <= tol <= 1 ||
         throw(ArgumentError(lazy"the pivot tolerance must be in [0, 1], got $tol"))
     ordering isa Symbol && !(ordering in (:auto, :colamd, :amd, :natural)) &&
         throw(ArgumentError(lazy"the ordering must be :auto, :colamd, :amd, :natural, a `SparseArrays.SparseOrdering` or a function, got :$ordering"))
-    return _sparselu(A, tol === nothing ? nothing : Float64(tol), ordering, prune)
+    return _sparselu(A, tol === nothing ? nothing : Float64(tol), ordering, prune, check)
 end
 sparselu(A::SparseMatrixCSCView; tol::Union{Real,Nothing} = nothing,
          ordering::Union{Symbol,Function,SparseOrdering} = :auto, prune::Bool = true) =
     sparselu(SparseMatrixCSC(A); tol, ordering, prune)
 
 """
-    SparseArrays.GilbertPeierls()
+    SparseArrays.GenericSparseLU()
 
-The solver behind [`SparseArrays.sparselu`](@ref), for the keyword `alg` of `lu`:
-`lu(A; alg = SparseArrays.GilbertPeierls())` returns the [`SparseArrays.SparseLU`](@ref) that
-`sparselu(A)` does, and takes its keywords. It factorizes a square matrix of any concrete
-element type with division. It cannot return a failed factorization, so it does not take
-`check = false`.
+SparseArrays' solver of `lu`, written in Julia for a square matrix of any concrete element
+type with division, and the default solver of `lu` for a matrix that no other solver takes,
+such as one of `BigFloat`, of dual numbers or with `Int16` indices, also wrapped in
+`Symmetric` or `Hermitian`. `lu(A; alg = SparseArrays.GenericSparseLU())` returns the
+[`SparseArrays.SparseLU`](@ref) that [`SparseArrays.sparselu`](@ref)`(A)` does, and takes its
+keywords and `check` and `allowsingular`. With `check = false` or `allowsingular = true`, a
+singular matrix gives a factorization with a zero on the diagonal of `U` rather than an
+error; a structurally singular one is then factored as one block, ordered to reduce fill as a
+block is, and fails even where rounding leaves its pivots nonzero. A rectangular matrix
+throws a `DimensionMismatch`; `qr` factorizes one.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
@@ -1163,31 +1174,45 @@ element type with division. It cannot return a failed factorization, so it does 
 ```jldoctest
 julia> A = sparse([2//1 0 1; 4 1 0; 0 0 5]);
 
-julia> F = lu(A; alg = SparseArrays.GilbertPeierls());
+julia> F = lu(A; alg = SparseArrays.GenericSparseLU());
 
 julia> F.L * F.U == A[F.p, F.q]
 true
 ```
 """
-struct GilbertPeierls <: SparseSolver end
-solver_matrixtype(::typeof(lu), ::GilbertPeierls, ::Type{MT}) where {MT<:SparseMatrixCSC} =
+struct GenericSparseLU <: SparseSolver end
+sparse_matrixtype(::typeof(lu), ::GenericSparseLU, ::Type{MT}) where {MT<:SparseMatrixCSC} =
     isconcretetype(eltype(MT)) ? MT : nothing
-function solver_factorize(::typeof(lu), ::GilbertPeierls, A::SparseMatrixCSC; check::Bool = true, kws...)
-    check || throw(ArgumentError("`GilbertPeierls` cannot return a failed factorization, so it does not take `check = false`"))
-    return sparselu(A; kws...)
+function sparse_factorize(f::typeof(lu), alg::GenericSparseLU, A::SparseMatrixCSC; check::Bool = true,
+                          allowsingular::Bool = false, tol::Union{Real,Nothing} = nothing,
+                          ordering::Union{Symbol,Function,SparseOrdering} = :auto, prune::Bool = true, kws...)
+    isempty(kws) || throw_solver_keywords(f, alg, kws, (:check, :allowsingular, :tol, :ordering, :prune))
+    m, n = size(A)
+    m == n || throw(DimensionMismatch(lazy"`GenericSparseLU` factorizes a square matrix, not a $m×$n one; `qr` factorizes a rectangular one"))
+    check && !allowsingular && return sparselu(A; tol, ordering, prune)
+    # `allowsingular` makes a singular matrix a success, so `check` throws for none
+    return _checkedsparselu(A, tol, ordering, prune, false)
 end
 
+# A structurally singular matrix, which has no block triangular form, throws before any
+# arithmetic, naming a column that the matching leaves unmatched. With `check = false` it is
+# factored as one block, ordered as a block is, and fails at that column whatever its pivots
+# round to, so a solve names it too. Another singular matrix fails at its first zero pivot:
+# with `check = false` it keeps the zero, and otherwise it throws, naming its column of `A`,
+# as a solve does.
 function _sparselu(A::AbstractSparseMatrixCSC{TvA,Ti}, tol::Union{Float64,Nothing}, ordering::O,
-                   prune::Bool) where {TvA,Ti,O}
+                   prune::Bool, check::Bool = true) where {TvA,Ti,O}
     n = size(A, 2)
     Tv = typeof(oneunit(TvA) / oneunit(TvA))
     p, q, k = _peelrows(A)
+    # the column of A that the matching leaves unmatched, if any
+    structural = 0
     if k == 0
         # a permuted triangular matrix is its own U factor, in n blocks of one
         upper = convert(SparseMatrixCSC{Tv,Ti}, permute(A, p, q))
         Ux = nonzeros(upper)
         @inbounds for j in 1:n
-            _iszero(Ux[last(nzrange(upper, j))]) && throw(LinearAlgebra.SingularException(q[j]))
+            check && _iszero(Ux[last(nzrange(upper, j))]) && throw(LinearAlgebra.SingularException(q[j]))
         end
         lower = SparseMatrixCSC{Tv,Ti}(n, n, Vector{Ti}(1:(n + 1)), Vector{Ti}(1:n), ones(Tv, n))
         bp = collect(1:(n + 1))
@@ -1197,14 +1222,23 @@ function _sparselu(A::AbstractSparseMatrixCSC{TvA,Ti}, tol::Union{Float64,Nothin
             # most of A peels into blocks of one: find the blocks of the core alone
             pc, qc, bpc, _, _, _, _, colmatch = _btfperm(A[p[1:k], q[1:k]])
             unmatched = findfirst(iszero, colmatch)
-            unmatched === nothing || throw(LinearAlgebra.SingularException(q[unmatched]))
-            p[1:k] = p[pc]
-            q[1:k] = q[qc]
-            bp = append!(bpc, (k + 2):(n + 1))
+            if unmatched !== nothing
+                structural = Int(q[unmatched])
+                check && throw(LinearAlgebra.SingularException(structural))
+                p, q, bp = collect(1:n), collect(1:n), [1, n + 1]
+            else
+                p[1:k] = p[pc]
+                q[1:k] = q[qc]
+                bp = append!(bpc, (k + 2):(n + 1))
+            end
         else
             p, q, bp, _, _, _, _, colmatch = _btfperm(A)
             unmatched = findfirst(iszero, colmatch)
-            unmatched === nothing || throw(LinearAlgebra.SingularException(unmatched))
+            if unmatched !== nothing
+                structural = unmatched
+                check && throw(LinearAlgebra.SingularException(structural))
+                p, q, bp = collect(1:n), collect(1:n), [1, n + 1]
+            end
         end
         limit = zeros(Int, length(bp) - 1)
         rowpos = Vector{Int}(undef, n)
@@ -1222,7 +1256,7 @@ function _sparselu(A::AbstractSparseMatrixCSC{TvA,Ti}, tol::Union{Float64,Nothin
         crow, cval, perm = _columnbuffers(A)
         first = 1
         while true
-            blown = _gplu!(S, A, rowpos, bp, first, limit, btol, prune, q, crow, cval, perm, true)
+            blown = _gplu!(S, A, rowpos, bp, first, limit, btol, prune, q, crow, cval, perm, check)
             blown == 0 && break
             # AMD's prediction failed for this block: its pivots left the diagonal
             _orderblocks!(limit, p, q, rowpos, btol, A, bp, :colamd, tolamd, tolother, blown:blown)
@@ -1234,16 +1268,18 @@ function _sparselu(A::AbstractSparseMatrixCSC{TvA,Ti}, tol::Union{Float64,Nothin
             pfinal[pinv[i]] = p[i]
         end
     end
-    return _sparselu(lower, upper, pfinal, convert(Vector{Ti}, q), bp)
+    return _sparselu(lower, upper, pfinal, convert(Vector{Ti}, q), bp, structural)
 end
-
 # the factorization object, from the factors, the permutations and the block boundaries
 #
 # Every array of the object is in the index type `Ti` of the factors. Its largest entries,
 # n + 1 in `blockptr` and `solveptr` and the number of block edges plus one in `graphptr`,
 # are at most the column pointers of `lower` and `upper` end with, which fit.
+#
+# A structurally singular matrix fails at the position of its unmatched column `structural`
+# in `q`, which rounding can leave with a nonzero pivot; another fails at its first zero pivot.
 function _sparselu(lower::SparseMatrixCSC{Tv,Ti}, upper::SparseMatrixCSC{Tv,Ti}, p::Vector{Ti},
-                   q::Vector{Ti}, bp::Vector{Int}) where {Tv,Ti}
+                   q::Vector{Ti}, bp::Vector{Int}, structural::Int = 0) where {Tv,Ti}
     n = size(upper, 2)
     Ui = rowvals(upper)
     rowpos = Vector{Ti}(undef, n)
@@ -1288,8 +1324,15 @@ function _sparselu(lower::SparseMatrixCSC{Tv,Ti}, upper::SparseMatrixCSC{Tv,Ti},
         end
     end
     graphptr[nb + 1] = length(graphadj) + 1
+    # the pivot of column j is its last entry in U
+    Ux = nonzeros(upper)
+    info = structural == 0 ? 0 : findfirst(==(structural), q)::Int
+    @inbounds for j in 1:n
+        info == 0 || break
+        _iszero(Ux[last(nzrange(upper, j))]) && (info = j)
+    end
     return SparseLU{Tv,Ti}(lower, upper, p, q, rowpos, convert(Vector{Ti}, bp), blockof,
-                           solveptr, graphptr, graphadj)
+                           solveptr, graphptr, graphadj, info)
 end
 
 ## Solves with the factorization
@@ -1383,34 +1426,41 @@ function _lusolve!(b::AbstractVector, F::SparseLU, y::Vector, op::Op) where {Op}
     return b
 end
 
+# The workspace of a `SparseLU` holds the vector that a solve in the eltype of `F` permutes
+# the right-hand side into; a solve in a wider eltype allocates its own.
+struct _SparseLUWorkspace{T}
+    y::Vector{T}
+end
+LinearAlgebra.aliasparts(ws::_SparseLUWorkspace) = (ws.y,)
+sparse_workspace(F::SparseLU{Tv}) where {Tv} = _SparseLUWorkspace(Vector{Tv}(undef, size(F, 1)))
+_lu_scratch(ws::_SparseLUWorkspace{T}, ::Type{T}, n) where {T} = resize!(ws.y, n)
+_lu_scratch(ws, ::Type{T}, n) where {T} = Vector{T}(undef, n)
+
 # `op` is `nothing` for F itself
-function _ldiv_lu!(F::SparseLU, B::StridedVecOrMat, op)
+function _ldiv_lu!(F::SparseLU, B::StridedVecOrMat, op, workspace = nothing)
     require_one_based_indexing(B)
+    _checknonsingular(F)
     n = size(F, 1)
     size(B, 1) == n ||
         throw(DimensionMismatch(lazy"the factorization has $n rows, but the right-hand side has $(size(B, 1))"))
-    # B is written a column at a time, so a solution it cannot hold throws before the first
-    eltype(B) <: Real && !(promote_type(eltype(F), eltype(B)) <: Real) &&
-        throw(ArgumentError(string("a real right-hand side of eltype ", eltype(B), " cannot hold the ",
-            "solution with a factorization of eltype ", eltype(F), "; use a complex right-hand side")))
-    y = Vector{eltype(B)}(undef, n)
+    y = _lu_scratch(workspace, eltype(B), n)
     for c in axes(B, 2)
         op === nothing ? _lusolve!(view(B, :, c), F, y) : _lusolve!(view(B, :, c), F, y, op)
     end
     return B
 end
-ldiv!(F::SparseLU, B::StridedVecOrMat) = _ldiv_lu!(F, B, nothing)
-ldiv!(F::AdjointFactorization{<:Any,<:SparseLU}, B::StridedVecOrMat) = _ldiv_lu!(parent(F), B, adjoint)
-ldiv!(F::TransposeFactorization{<:Any,<:SparseLU}, B::StridedVecOrMat) = _ldiv_lu!(parent(F), B, transpose)
-
-# With a sparse right-hand side, the adjoint and transpose solve as with a dense one, and
-# their solution is stored sparse, as that of `F \ B` is.
-function \(F::Union{AdjointFactorization{<:Any,<:SparseLU{<:Any,Ti}},TransposeFactorization{<:Any,<:SparseLU{<:Any,Ti}}},
-           B::SparseSolveRHS) where {Ti}
-    Bm = _rhs_matrix(B)
-    X = F \ Matrix(Bm)
-    return _rhs_shape(_sparse_solution(X, eltype(X), promote_type(Ti, _rhs_indtype(Bm))), B)
+# A `SparseLU` is a `SparseFactorization`, which takes `\`, `/`, `ldiv!` and `rdiv!` from these.
+# With a sparse right-hand side, `F` itself solves without making it dense; the adjoint and
+# transpose take the solve of any factorization, a block of dense columns at a time.
+# It solves in the eltype of `X` and `B`, which may be wider than that of `F`, as
+# `sparse_ldiv_widens` declares.
+function sparse_ldiv!(X::StridedVecOrMat{T}, F::SparseLU, B::StridedVecOrMat{T}, op::Op;
+                      workspace::Union{Nothing,_SparseLUWorkspace} = nothing) where {T,Op}
+    X === B || copyto!(X, B)
+    return _ldiv_lu!(F, X, op === identity ? nothing : op, workspace)
 end
+sparse_ldiv(F::SparseLU, B::SparseMatrixCSC{S,Ti}, ::typeof(identity)) where {S,Ti} = _lusolve(F, B, S, Ti)
+sparse_ldiv_widens(::SparseLU) = true
 
 # X = F \ B for a sparse B. A block of the solution is nonzero when the column of B has
 # an entry in it or a nonzero later block has entries in its rows, and it is then full,
@@ -1419,6 +1469,7 @@ end
 # search of the triangular solve, a block at a time.
 function _lusolve(F::SparseLU, B::SparseMatrixCSCOrView, ::Type{T}, ::Type{Ti}) where {T,Ti}
     require_one_based_indexing(B)
+    _checknonsingular(F)
     n = size(F, 1)
     size(B, 1) == n ||
         throw(DimensionMismatch(lazy"the factorization has $n rows, but the right-hand side has $(size(B, 1))"))
@@ -1550,8 +1601,52 @@ _rhs_matrix(b::SparseVectorPartialView) = _rhs_matrix(SparseVector(b))
 _rhs_shape(X::SparseMatrixCSC, B::AbstractMatrix) = X
 _rhs_shape(X::SparseMatrixCSC, b::AbstractVector) = SparseVector(size(X, 1), rowvals(X), nonzeros(X))
 
-function \(F::SparseLU{<:Any,Ti}, B::SparseSolveRHS) where {Ti}
-    Bm = _rhs_matrix(B)
-    return _rhs_shape(_lusolve(F, Bm, _solve_eltype(eltype(F), eltype(Bm)),
-                               promote_type(Ti, _rhs_indtype(Bm))), B)
+
+
+## Determinant
+
+# A[p, q] = L * U, with L unit lower triangular, so det(A) is the product of the diagonal of
+# U, the last entry of each of its columns, times the signs of `p` and `q`. These follow
+# LinearAlgebra's for `LU`: a singular matrix has a determinant of zero and a sign of zero,
+# a positive zero, whose `log` is -Inf + 0im, whatever the signs of the other pivots.
+function sparse_det(F::SparseLU{Tv}) where {Tv}
+    getfield(F, :info) == 0 || return zero(Tv)
+    upper = getfield(F, :upper)
+    Ux = nonzeros(upper)
+    d = one(Tv)
+    @inbounds for j in axes(upper, 2)
+        d *= Ux[last(nzrange(upper, j))]
+    end
+    return _isoddperm(F) ? -d : d
+end
+function sparse_logabsdet(F::SparseLU{Tv}) where {Tv}
+    getfield(F, :info) == 0 || return log(zero(real(Tv))), zero(Tv)
+    upper = getfield(F, :upper)
+    Ux = nonzeros(upper)
+    s = one(Tv)
+    d = zero(real(Tv))
+    @inbounds for j in axes(upper, 2)
+        u = Ux[last(nzrange(upper, j))]
+        s *= sign(u)
+        d += log(abs(u))
+    end
+    return d, _isoddperm(F) ? -s : s
+end
+_isoddperm(F::SparseLU) = _isoddperm(getfield(F, :p)) ⊻ _isoddperm(getfield(F, :q))
+# whether the permutation `p` is odd: a cycle of even length is an odd permutation
+function _isoddperm(p::Vector{<:Integer})
+    seen = falses(length(p))
+    odd = false
+    @inbounds for i in eachindex(p)
+        seen[i] && continue
+        len = 0
+        j = i
+        while !seen[j]
+            seen[j] = true
+            j = Int(p[j])
+            len += 1
+        end
+        odd ⊻= iseven(len)
+    end
+    return odd
 end
