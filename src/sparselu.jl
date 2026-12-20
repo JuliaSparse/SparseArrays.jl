@@ -919,11 +919,20 @@ function _blockorder!(perm::Vector{Int}, ord::SparseOrdering, ptr::Vector{Int}, 
                       nblk::Int, mark::Vector{Int})
     result = ordering_permute!(resize!(perm, nblk), ord, ptr, ind)
     result === nothing && return nothing
+    _check_ordering_result(result, ord, perm, nblk, mark, "block")
+    return result
+end
+
+# Throws unless `ordering_permute!` with `ord` returned a `result` that it may, and wrote in
+# `perm` a permutation of the `n` columns of what it ordered, a "block" or a "matrix".
+# `mark` is work space.
+function _check_ordering_result(result, ord::SparseOrdering, perm::Vector{Int}, n::Int,
+                                mark::Vector{Int}, ordered::String)
     result isa Union{Integer,Missing} ||
         throw(ArgumentError(lazy"`ordering_permute!` with a $(nameof(typeof(ord))) must return an integer, `missing` or `nothing`"))
-    _isperm!(mark, perm, nblk) ||
-        throw(ArgumentError(lazy"`ordering_permute!` with a $(nameof(typeof(ord))) must write a permutation of 1:$nblk for a block of $nblk columns"))
-    return result
+    _isperm!(mark, perm, n) ||
+        throw(ArgumentError(lazy"`ordering_permute!` with a $(nameof(typeof(ord))) must write a permutation of 1:$n for a $ordered of $n columns"))
+    return nothing
 end
 
 # whether `perm` is a permutation of 1:n; `mark` is work space

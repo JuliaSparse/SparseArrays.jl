@@ -82,7 +82,9 @@ of SuiteSparse.jl only through the generic functions; `solvers.jl` holds the int
 solvers plug into and the methods of `cholesky`, `ldlt` and `qr`; `btfperm.jl` holds the block triangular form, and
 `sparselu.jl` the factorization and solves written in Julia: `sparselu`, the triangular
 solve and LU behind `\` with a sparse right-hand side, and `lu` of an eltype that no solver
-takes;
+takes; `symbolic.jl` holds the symbolic analysis that the factorizations written in Julia
+share: elimination trees, column counts, symmetric patterns and the fill-reducing order of
+a whole matrix;
 `linalg.jl` holds `dot`, `kron`, norms and the LinearAlgebra wrappers; the shared dispatch
 aliases live in `SparseArrays.jl`.
 
@@ -205,10 +207,10 @@ How an operation dispatches:
 - Placement: triangular products and solves in `triangular.jl`; all concatenation in
   `concatenation.jl`; every other product in `matmul.jl`, except the vector `axpy!` and
   `dot` in `sparsevector.jl`; `transpose`, `adjoint` and `permute` in `sparsematrix.jl`;
-  `btfperm` and `sprank` in `btfperm.jl`; `sparselu`, `lu` of an eltype that no solver
-  takes, and `\` with a sparse matrix and a sparse right-hand side in `sparselu.jl`, except
-  the routes to SuiteSparse above; the interface for solvers, with a mock solver, in
-  `solvers.jl`.
+  `btfperm` and `sprank` in `btfperm.jl`; the symbolic analysis in `symbolic.jl`;
+  `sparselu`, `lu` of an eltype that no solver takes, and `\` with a sparse matrix and a
+  sparse right-hand side in `sparselu.jl`, except the routes to SuiteSparse above; the
+  interface for solvers, with a mock solver, in `solvers.jl`.
 - `test/trim/` is not a suite but an app the `trim` job builds with `juliac --trim=safe`.
   It cannot use `show`, which does not trim, or BLAS.
 
