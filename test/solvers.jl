@@ -4,7 +4,7 @@ module SolverTests
 
 using Test
 using SparseArrays
-using SparseArrays: DenseSolver, GenericSparseLU, SparseLU, fixed, sparse_matrixtype, sparse_solver_default, sparselu
+using SparseArrays: DenseSolver, GenericSparseCholesky, GenericSparseLU, SparseLU, fixed, sparse_matrixtype, sparse_solver_default, sparselu
 using LinearAlgebra
 include("testhelpers.jl")
 # the tests that a package runs on its own solver, which define a module
@@ -98,8 +98,8 @@ end
 @testset "a matrix that no solver takes is factorized as a dense copy" begin
     D = BigFloat[4 1 0; 1 3 1; 0 1 5]
     A = sparse(D)
-    F = @inferred cholesky(A)
-    @test F isa Cholesky{BigFloat,Matrix{BigFloat}} && F.U == cholesky(D).U
+    F = @inferred cholesky(A, RowMaximum())
+    @test F isa CholeskyPivoted{BigFloat,Matrix{BigFloat}} && F.p == cholesky(D, RowMaximum()).p
     F = @inferred qr(A[:, 1:2])
     @test F isa QR{BigFloat,Matrix{BigFloat}} && F.R == qr(D[:, 1:2]).R
     F = @inferred lq(A[1:2, :])
@@ -110,8 +110,10 @@ end
     # itself could not be solved with
     W = SparseMatrixCSC{Float64,Int16}(sparse([1.0 0 2; 0 3 4]))
     @test W \ [1.0, 2.0] ≈ Matrix(W) \ [1.0, 2.0]
-    # `DenseSolver` is that default solver, and factorizes any matrix as `alg`
-    @test SparseArrays._defaultsolver(cholesky, Hermitian{BigFloat,typeof(A)}) === DenseSolver()
+    # `DenseSolver` is that default solver, for `cholesky` of a matrix of an abstract eltype
+    # only, and factorizes any matrix as `alg`
+    @test SparseArrays._defaultsolver(cholesky, Hermitian{Any,SparseMatrixCSC{Any,Int}}) === DenseSolver()
+    @test SparseArrays._defaultsolver(cholesky, Hermitian{BigFloat,typeof(A)}) === GenericSparseCholesky()
     S = sparse(Float64.(D))
     F = @inferred cholesky(S; alg=DenseSolver())
     @test F isa Cholesky{Float64,Matrix{Float64}} && F.U == cholesky(Float64.(D)).U
@@ -122,22 +124,20 @@ end
         @test bunchkaufman(S; alg=DenseSolver()) isa BunchKaufman{Float64,Matrix{Float64}}
         @test_throws "DenseSolver does not compute the `ldlt`" ldlt(S; alg=DenseSolver())
         @test_throws "computes without keywords, not `tol`" qr(S; alg=DenseSolver(), tol=0.1)
-        @test_throws "`DenseSolver` takes the keywords `check`, `pivot` and `tol`" cholesky(A; tol=0.1, shift=1)
+        @test_throws "`DenseSolver` takes the keywords `check`, `pivot` and `tol`" cholesky(A; alg=DenseSolver(), tol=0.1, shift=1)
         @test cholesky(A, RowMaximum(); tol=0.0) isa CholeskyPivoted{BigFloat,Matrix{BigFloat}}
         R = sparse(BigFloat[1 2; 2 4])
         @test !issuccess(lu(R, RowMaximum(); check=false))
         # pivoting strategies, the wrappers that LinearAlgebra's copies keep, and its errors
-        F = @inferred cholesky(A, RowMaximum())
-        @test F isa CholeskyPivoted{BigFloat,Matrix{BigFloat}} && F.p == cholesky(D, RowMaximum()).p
         F = @inferred qr(A[:, 1:2], ColumnNorm())
         @test F isa QRPivoted{BigFloat,Matrix{BigFloat}} && F.R == qr(D[:, 1:2], ColumnNorm()).R
-        @test cholesky(Hermitian(A, :L)).L == cholesky(Hermitian(D, :L)).L
+        @test cholesky(Hermitian(A, :L); alg=DenseSolver()).L == cholesky(Hermitian(D, :L)).L
         @test isposdef(A) && !isposdef(-A)
         @test_throws PosDefException cholesky(-A)
         F = bunchkaufman(Hermitian(A, :L), true)
         @test F isa BunchKaufman{BigFloat,Matrix{BigFloat}} && F.D == bunchkaufman(Hermitian(D, :L), true).D
         X = sparse(DualNumber.(D))
-        @test cholesky(X) isa Cholesky{DualNumber,Matrix{DualNumber}}
+        @test cholesky(X; alg=DenseSolver()) isa Cholesky{DualNumber,Matrix{DualNumber}}
         @test lq(X[1:2, :]) isa LQ{DualNumber,Matrix{DualNumber}}
     end
 end

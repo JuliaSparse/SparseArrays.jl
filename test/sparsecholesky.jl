@@ -4,7 +4,7 @@ module SparseCholeskyTests
 
 using Test
 using SparseArrays
-using SparseArrays: GenericSparseLDLt, SparseCholesky
+using SparseArrays: DenseSolver, GenericSparseCholesky, GenericSparseLDLt, SparseCholesky, SparseLU
 using LinearAlgebra
 include("testhelpers.jl")
 # the tests that a package runs on its own solver, which define a module
@@ -25,6 +25,14 @@ function indefinite(::Type{T}) where {T}
     end
     for i in 1:16
         A[i, i] = isodd(i) ? T(6 + i) : -T(6 + i)
+    end
+    return A
+end
+# the same with a positive diagonal, which makes it positive definite
+function definite(::Type{T}) where {T}
+    A = indefinite(T)
+    for i in 2:2:16
+        A[i, i] = -A[i, i]
     end
     return A
 end
@@ -50,6 +58,31 @@ end
     # `ldlt!` factorizes another matrix in the same object
     @test ldlt!(G, A) === G && G \ b ≈ D \ b
     @test_throws "takes the keywords `check`, `perm` and `ordering` of `ldlt`, not `shift`" ldlt(A; shift=1)
+end
+
+@testset "cholesky of a matrix that no other solver takes" begin
+    A = definite(BigFloat)
+    D = Matrix(A)
+    F = @inferred cholesky(A)
+    @test F isa SparseCholesky{BigFloat,Int} && issuccess(F) && isposdef(F)
+    L = F.L
+    @test mismatch(L, LowerTriangular(Matrix(L))) === nothing
+    @test L * F.U ≈ A[F.p, F.p] && F.U == L' && nnz(L) > nnz(tril(A))
+    b = BigFloat.(1:16)
+    @test @inferred(F \ b) ≈ D \ b
+    @test logdet(F) ≈ logdet(D)
+    # a matrix that is not positive definite throws, or with `check = false` fails; `ldlt!`
+    # then computes its LDLᴴ factorization in the same object, and `cholesky!` another
+    N = indefinite(BigFloat)
+    @test isposdef(A) && !isposdef(N)
+    @test_throws PosDefException cholesky(N)
+    G = cholesky(N; check=false)
+    @test !issuccess(G) && !isposdef(G)
+    @test_throws PosDefException G \ b
+    @test ldlt!(G, N) === G && issuccess(G) && !isposdef(G) && G \ b ≈ Matrix(N) \ b
+    @test cholesky!(G, A) === G && isposdef(G) && G \ b ≈ D \ b
+    # a pivoting strategy still takes LinearAlgebra's method for a dense copy
+    @test cholesky(A, RowMaximum()) isa CholeskyPivoted{BigFloat,Matrix{BigFloat}}
 end
 
 @static if COMPREHENSIVE
@@ -178,10 +211,53 @@ end
     @test ldlt!(F, A) === F && F \ b ≈ D \ b
 end
 
+@testset "cholesky: element types, triangles and failures" begin
+    alg = GenericSparseCholesky()
+    # integers and rationals are factorized in floating point, and `Float16` in its own type
+    for (T, S) in ((Int, Float64), (Rational{Int}, Float64), (Float16, Float16), (DualNumber, DualNumber))
+        @test @inferred(cholesky(definite(T); alg)) isa SparseCholesky{S,Int}
+    end
+    # either triangle of a complex Hermitian matrix
+    C = definite(ComplexF64)
+    Cd = Matrix(C)
+    b = complex.(1.0:16, 16:-1.0:1)
+    for uplo in (:U, :L)
+        P = (uplo === :U ? triu(C) + 7 * tril(C, -1) : tril(C) + 7 * triu(C, 1)) + im * I
+        F = cholesky(Hermitian(P, uplo); alg)
+        @test F.L * F.L' ≈ C[F.p, F.p] && all(x -> isreal(x) && real(x) > 0, diag(F.L))
+        @test F \ b ≈ Cd \ b && F' \ b ≈ Cd \ b && transpose(F) \ b ≈ transpose(Cd) \ b
+        @test det(F) ≈ det(Cd) && all(logabsdet(F) .≈ logabsdet(Cd))
+    end
+    F = cholesky(C; alg, perm=16:-1:1)
+    @test F.p == 16:-1:1 && propertynames(F) == (:L, :U, :p)
+    @test_throws "has no `D`" F.D
+    @test occursin("A[p, p] = L * L'", sprint(show, MIME"text/plain"(), F))
+    @test_throws "`check`, `perm` and `ordering` of `cholesky`, not `shift`" cholesky(C; alg, shift=1)
+    @test_throws "`reuse_symbolic` of `cholesky!`, not `shift`" cholesky!(F, C; shift=1)
+    # the second pivot is zero, and one that is NaN is not positive either
+    Z = sparse(BigFloat[4 2 0; 2 1 1; 0 1 3])
+    @test_throws PosDefException(2) cholesky(Z)
+    F = cholesky(Z; check=false)
+    @test !issuccess(F) && mismatch(F.L, LowerTriangular(Matrix(F.L))) === nothing
+    @test_throws PosDefException(2) det(F)
+    @test startswith(sprint(show, MIME"text/plain"(), F), "Failed factorization")
+    Zn = Hermitian(sparse(BigFloat[NaN 0; 0 1]))
+    @test !issuccess(cholesky(Zn; check=false))
+    # an LDLᴴ factorization is positive definite where its `D` is positive
+    @test isposdef(ldlt(definite(BigFloat))) && !isposdef(ldlt(Symmetric(triu(definite(Complex{BigFloat})))))
+    # Hermitian `\` and `factorize` keep the LU factorization, and an abstract eltype a dense copy
+    A = definite(BigFloat)
+    @test factorize(Hermitian(A)) isa SparseLU{BigFloat,Int} && factorize(A) isa SparseLU{BigFloat,Int}
+    @test SparseArrays._defaultsolver(cholesky, Hermitian{Any,SparseMatrixCSC{Any,Int}}) === DenseSolver()
+end
+
 @testset "the tests of the interface that a solver's package runs" begin
     test_solver(GenericSparseLDLt(), ldlt; default=true)
     test_solver(GenericSparseLDLt(), ldlt; eltype=Complex{BigFloat}, indtype=Int32, default=true)
     test_solver(GenericSparseLDLt(), ldlt; eltype=Float32, default=true)
+    test_solver(GenericSparseCholesky(), cholesky; default=true)
+    test_solver(GenericSparseCholesky(), cholesky; eltype=Complex{BigFloat}, indtype=Int32, default=true)
+    test_solver(GenericSparseCholesky(), cholesky; eltype=Float32, default=true)
 end
 end
 

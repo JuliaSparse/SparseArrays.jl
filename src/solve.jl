@@ -376,7 +376,7 @@ function _sparsematrix_ldiv(op::F, A::AbstractSparseMatrixCSC, B::AbstractVecOrM
                         A -> solve(UpperTriangular(A)), herm, square, tall, wide)
 end
 # Whether `\` and `factorize` take a Hermitian `A` as `Hermitian(A)`: `lu` of its type has a
-# default solver other than `GenericSparseLU`, or `cholesky` of it has one. A matrix of an
+# default solver other than SparseArrays' own, or `cholesky` of it has one. A matrix of an
 # abstract eltype takes it too: `lu` narrows it to the values stored.
 _hermitian_route(A::AbstractSparseMatrixCSC) =
     !(isconcretetype(eltype(A)) && _has_builtin_default(lu, SparseMatrixCSC{eltype(A),indtype(A)})) ||
@@ -403,9 +403,10 @@ function _hermitian_ldiv(A::HermOrSym{<:Any,<:SparseMatrixCSC}, B)
 end
 
 # `\` for a `Symmetric` or `Hermitian` sparse matrix: a Hermitian matrix of floating-point
-# numbers whose `cholesky` has a default solver, which takes its index type, takes
-# `_hermitian_ldiv`, and any other is solved as the full sparse matrix by its structure, with
-# the LU where it is not triangular, as `\` of a sparse matrix that is not Hermitian.
+# numbers whose `cholesky` has a default solver other than SparseArrays' own, which takes its
+# index type, takes `_hermitian_ldiv`, and any other is solved as the full sparse matrix by
+# its structure, with the LU where it is not triangular, as `\` of a sparse matrix that is
+# not Hermitian.
 # The right-hand sides are the strided ones, with a method for vectors and one for matrices,
 # as in LinearAlgebra; any other, such as a range, keeps LinearAlgebra's method.
 \(A::HermOrSym{<:Any,<:SparseMatrixCSCOrSubArray}, B::StridedVector) =
@@ -428,15 +429,16 @@ function _symherm_full(A::HermOrSym)
     return !_lu_solves(T, Ti) && _lu_solves(T, Int) ? convert(SparseMatrixCSC{T,Int}, S) : S
 end
 # Whether `\` of `A` takes `_hermitian_ldiv`: `A` is Hermitian, of floating-point numbers, and
-# `cholesky` has a default solver for its type that keeps its index type. A matrix whose index
-# type that solver would widen takes the LU, as it always has.
+# `cholesky` has a default solver for its type, other than SparseArrays' own, that keeps its
+# index type. A matrix whose index type that solver would widen takes the LU, as it always
+# has, and so does one that only `GenericSparseCholesky` or `DenseSolver` takes.
 _cholesky_solves(A::HermOrSym) =
     A isa RealHermSymComplexHerm && _cholesky_solves(eltype(A), _solverindtype(A))
 function _cholesky_solves(::Type{T}, ::Type{Ti}) where {T,Ti}
     T <: Union{AbstractFloat,Complex{<:AbstractFloat}} || return false
     MT = Hermitian{T,SparseMatrixCSC{T,Ti}}
     alg = _defaultsolver(cholesky, MT)
-    _densedefault(alg) && return false
+    _is_builtin_solver(alg) && return false
     return _keepsindtype(sparse_matrixtype(cholesky, alg, MT), Ti)
 end
 _keepsindtype(::Type{<:HermOrSym{<:Any,<:AbstractSparseMatrixCSC{<:Any,Ti}}}, ::Type{Ti}) where {Ti} = true
@@ -717,7 +719,7 @@ function _symherm_bysolver(g::G, f::F, A) where {G,F}
         return _symherm_real(A, f(_symherm_lu(_symherm_csc(A, float(eltype(A))))))
     return _symherm_real(A, f(LinearAlgebra._factorize(A; check = false)))
 end
-# Whether `lu` has a default solver other than `GenericSparseLU` for a matrix of `float(T)` with
+# Whether `lu` has a default solver other than SparseArrays' own for a matrix of `float(T)` with
 # indices of type `Ti`. The
 # determinants above convert `A` to that eltype before they factorize it; `_symherm_full`
 # asks it for `\` too, which factorizes `A` in its own eltype, so a number type without
@@ -727,8 +729,8 @@ _lu_solves(::Type{T}, ::Type{Ti}) where {T<:Number,Ti} =
 _lu_solves(::Type, ::Type) = false
 
 function _symherm_detfactor(A::RealHermSymComplexHerm{<:Any,<:SparseMatrixCSC})
-    # without a solver, `cholesky` would factorize a dense copy
-    _densedefault(_defaultsolver(cholesky, _solvertype(cholesky, A))) && return _symherm_lu(A)
+    # a matrix that only the solvers of SparseArrays take is factorized by `sparselu`
+    _is_builtin_solver(_defaultsolver(cholesky, _solvertype(cholesky, A))) && return _symherm_lu(A)
     F = cholesky(A; check = false)
     LinearAlgebra.issuccess(F) && return F
     return _symherm_lu(A)

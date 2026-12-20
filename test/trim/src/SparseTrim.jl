@@ -365,6 +365,7 @@ function generic_factorizations()
     bad = 0
     F = ldlt(H)
     bad += check(F isa SparseArrays.SparseCholesky{BigFloat,Int} && near(F \ b, [1, 1, 1]))
+    bad += check(cholesky!(F, H) === F && isposdef(F) && near(cholesky(H) \ b, [1, 1, 1]))
     return bad
 end
 

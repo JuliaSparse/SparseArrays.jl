@@ -212,7 +212,7 @@ end
 _builtinsolver(f, ::Type) = nothing
 _builtinsolver(::typeof(lu), ::Type{<:SparseMatrixCSC}) = GenericSparseLU()
 _builtinsolver(f::typeof(ldlt), ::Type{MT}) where {MT} = _generic_or(f, GenericSparseLDLt(), nothing, MT)
-_builtinsolver(::typeof(cholesky), ::Type) = DenseSolver()
+_builtinsolver(f::typeof(cholesky), ::Type{MT}) where {MT} = _generic_or(f, GenericSparseCholesky(), DenseSolver(), MT)
 _builtinsolver(::typeof(qr), ::Type) = DenseSolver()
 _builtinsolver(::typeof(bunchkaufman), ::Type) = DenseSolver()
 # `solver` where it takes a matrix of type `MT`, and `fallback` otherwise
