@@ -9,8 +9,8 @@
 # blocks of the block triangular form that `btfperm` finds.
 #
 # Names: `_sptrisolve` is the triangular solve with a sparse right-hand side; `_gplu!` factors
-# the diagonal blocks a column at a time into a `GPState`, `_sparselu` orders and factors a
-# matrix into a `SparseLU`;
+# the diagonal blocks a column at a time into a `GPState`, each column a call of
+# `_gilbert_peierls_column!`; `_sparselu` orders and factors a matrix into a `SparseLU`;
 # `_lusolve!` solves with a `SparseLU` in place for a dense right-hand side and `_lusolve`
 # into a new sparse solution for a sparse one.
 #
@@ -450,65 +450,21 @@ function _gplu!(S::GPState{Tv,Ti}, A::AbstractSparseMatrixCSC, rowpos::Vector{In
             _checkfactorsize(Ti, Li, Ui)
             Lp[j] = length(Li) + 1
             Up[j] = length(Ui) + 1
-            top = m + 1
-            ncand = 0
             cnt = _permutedcolumn!(crow, cval, perm, A, Ai, Ax, rowpos, Int(q[j]))
-            for t in 1:cnt
-                i = crow[t]
-                if i < lo
-                    push!(Ui, pinv[i]); push!(Ux, cval[t])
-                    continue
-                end
-                x[i] = cval[t]
-                mark[i] == j && continue
-                mark[i] = j
-                if pinv[i] == 0
-                    ncand += 1
-                    cand[ncand] = i
-                    continue
-                end
-                head = 1
-                nodes[1] = i
-                pos[1] = Lp[pinv[i]] + 1
-                while head > 0
-                    stop = lend[pinv[nodes[head]]]
-                    p = pos[head]
-                    descended = false
-                    while p <= stop
-                        r = Li[p]
-                        p += 1
-                        mark[r] == j && continue
-                        mark[r] = j
-                        if pinv[r] == 0
-                            ncand += 1
-                            cand[ncand] = r
-                        else
-                            pos[head] = p
-                            head += 1
-                            nodes[head] = r
-                            pos[head] = Lp[pinv[r]] + 1
-                            descended = true
-                            break
-                        end
-                    end
-                    if !descended
-                        top -= 1
-                        order[top] = nodes[head]
-                        head -= 1
-                    end
-                end
+            # the rows before the block have their pivots and, the column being sorted, come
+            # first: their entries are entries of U as they are
+            inblock = 1
+            while inblock <= cnt && crow[inblock] < lo
+                push!(Ui, pinv[crow[inblock]]); push!(Ux, cval[inblock])
+                inblock += 1
             end
+            top, ncand = _gilbert_peierls_column!(x, order, cand, mark, nodes, pos, Lp, Li, Lx, pinv,
+                                                  lend, crow, cval, inblock, cnt, j)
             ublock = length(Ui) + 1
             for t in top:m
                 i = order[t]
-                k = pinv[i]
-                ukj = x[i]
+                push!(Ui, pinv[i]); push!(Ux, x[i])
                 x[i] = zero(Tv)
-                push!(Ui, k); push!(Ux, ukj)
-                _iszero(ukj) && continue
-                for p in (Lp[k] + 1):(Lp[k + 1] - 1)
-                    x[Li[p]] -= Lx[p] * ukj
-                end
             end
             if j > m
                 nupper += length(Ui) - ublock + 1
@@ -584,6 +540,88 @@ function _gplu!(S::GPState{Tv,Ti}, A::AbstractSparseMatrixCSC, rowpos::Vector{In
         end
     end
     return 0
+end
+
+# The column step of Gilbert and Peierls: solve L*x = b for one sparse column b, whose
+# entries are the rows column_rows[from:upto] with the values column_values[from:upto], with
+# the columns of the unit lower triangular L found so far, and commit nothing.
+#
+# Column k of L is `L_rowval` and `L_nzval` at L_colptr[k]:(L_colptr[k + 1] - 1), so the
+# pointer past its last column is set, with its pivot row first and its rows numbered as
+# those of b are; the search scans its rows up to pruned_end[k] only. pinv[i] is the column
+# that row i is the pivot of, and 0 for a row without a pivot, a candidate.
+#
+# The entries of b are scattered into `x`, and a depth-first search of the graph of the
+# pruned columns of L from each of them marks the rows it reaches with `tag`. The rows with
+# a pivot that it reaches are left in reach[reach_start:end] in a topological order, the
+# reverse of the postorder of the search, and the candidates in candidates[1:ncandidates]
+# in the order it met them. The solve along that order then leaves in `x`, at a row of the
+# reach, the entry of U of the column of its pivot, and at a candidate the entry of the
+# column of the Schur complement. Returns `reach_start` and `ncandidates`.
+#
+# `x`, `mark`, `pinv`, `reach`, `candidates` and the stacks of the search, `search_rows`
+# and `search_positions`, have an entry for each row. The caller passes `x` zero and a
+# `tag` that no entry of `mark` has, and zeroes `x` again at the rows of the reach and at
+# the candidates, which are the only entries written.
+@inline function _gilbert_peierls_column!(x::Vector, reach::Vector{Int}, candidates::Vector{Int},
+                                          mark::Vector{Int}, search_rows::Vector{Int},
+                                          search_positions::Vector{Int}, L_colptr::Vector,
+                                          L_rowval::Vector, L_nzval::Vector, pinv::Vector{Int},
+                                          pruned_end::Vector{Int}, column_rows::Vector{Int},
+                                          column_values::Vector, from::Int, upto::Int, tag::Int)
+    reach_start = length(reach) + 1
+    ncandidates = 0
+    @inbounds for t in from:upto
+        root = column_rows[t]
+        x[root] = column_values[t]
+        mark[root] == tag && continue
+        mark[root] = tag
+        if pinv[root] == 0
+            ncandidates += 1
+            candidates[ncandidates] = root
+            continue
+        end
+        depth = 1
+        search_rows[1] = root
+        search_positions[1] = L_colptr[pinv[root]] + 1
+        while depth > 0
+            last_position = pruned_end[pinv[search_rows[depth]]]
+            position = search_positions[depth]
+            descended = false
+            while position <= last_position
+                row = L_rowval[position]
+                position += 1
+                mark[row] == tag && continue
+                mark[row] = tag
+                if pinv[row] == 0
+                    ncandidates += 1
+                    candidates[ncandidates] = row
+                else
+                    search_positions[depth] = position
+                    depth += 1
+                    search_rows[depth] = row
+                    search_positions[depth] = L_colptr[pinv[row]] + 1
+                    descended = true
+                    break
+                end
+            end
+            if !descended
+                reach_start -= 1
+                reach[reach_start] = search_rows[depth]
+                depth -= 1
+            end
+        end
+    end
+    @inbounds for t in reach_start:length(reach)
+        row = reach[t]
+        multiplier = x[row]
+        _iszero(multiplier) && continue
+        column = pinv[row]
+        for position in (L_colptr[column] + 1):(L_colptr[column + 1] - 1)
+            x[L_rowval[position]] -= L_nzval[position] * multiplier
+        end
+    end
+    return reach_start, ncandidates
 end
 
 # column c of A with its rows renumbered by `rowpos`, sorted, in crow[1:cnt] and cval[1:cnt]
