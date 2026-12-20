@@ -83,8 +83,8 @@ end
     @test_throws "is not symmetric or Hermitian" cholesky(view(A, :, 1:2); alg=MockSolver())
     @test_throws DimensionMismatch cholesky(view(A, :, 1:1); alg=MockSolver())
     @test_throws TypeError lu(A; alg=lu)
-    # an eltype that no solver takes
-    @test_throws "no solver computes the `ldlt` factorization" ldlt(Meters.(A))
+    # an abstract eltype, which no solver takes
+    @test_throws "no solver computes the `ldlt` factorization" ldlt(Symmetric(SparseMatrixCSC{Complex,Int}(A)))
     # loading a solver does not make it the default
     @test !(sparse_solver_default(lu, typeof(A)) isa MockSolver)
     # a default solver that does not take the matrix is passed over, for SparseArrays' own

@@ -332,8 +332,8 @@ function SparseArrays.sparse_ldiv!(X::StridedVecOrMat{T}, F::DiagonalFactorizati
     return X
 end
 
-# the routes of a solve that SparseArrays builds on a solver's factorization, and `\` and
-# `factorize` of a `Hermitian` matrix whose eltype no solver takes
+# the routes of a solve that SparseArrays builds on a solver's factorization, and `\`,
+# `factorize` and `ldlt` of a `Hermitian` matrix whose eltype no solver takes
 function solver_interface()
     A = sparse([1, 2, 3], [1, 2, 3], [2.0, 4.0, 5.0], 3, 3)
     F = lu(A; alg = DiagonalSolver())
@@ -353,6 +353,8 @@ function solver_interface()
     H = Hermitian(sparse(BigFloat[4 1 0; 1 3 1; 0 1 5]))
     b = BigFloat[5, 5, 6]
     bad += check(near(H \ b, [1, 1, 1]) && near(factorize(H) \ b, [1, 1, 1]))
+    G = ldlt(H)
+    bad += check(G isa SparseArrays.SparseCholesky{BigFloat,Int} && near(G \ b, [1, 1, 1]))
     return bad
 end
 

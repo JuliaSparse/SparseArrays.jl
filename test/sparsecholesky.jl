@@ -1,0 +1,176 @@
+# This file is a part of Julia. License is MIT: https://julialang.org/license
+
+module SparseCholeskyTests
+
+using Test
+using SparseArrays
+using SparseArrays: GenericSparseLDLt, SparseCholesky
+using LinearAlgebra
+include("testhelpers.jl")
+# the tests that a package runs on its own solver, which define a module
+isdefined(Main, :SolverInterfaceTests) ||
+    Base.include(Main, joinpath(@__DIR__, "SolverInterfaceTests.jl"))
+using Main.SolverInterfaceTests
+
+# A Hermitian matrix of order 16 that is not positive definite. It is strictly diagonally
+# dominant with diagonal entries of both signs, so that it has an LDLᴴ factorization in
+# every order of its columns: the solver takes another order with SuiteSparse.jl than
+# without. Its factor fills in, and no complex entry equals its conjugate.
+function indefinite(::Type{T}) where {T}
+    A = spzeros(T, 16, 16)
+    edges = ((1, 4), (1, 8), (2, 5), (2, 8), (3, 4), (3, 7), (4, 6), (5, 8), (6, 7))
+    for (i, j) in (edges..., (8, 9), map(e -> e .+ 8, edges)...)
+        A[i, j] = T <: Complex ? T(1, isodd(i) ? 1 : -1) : T(1)
+        A[j, i] = conj(A[i, j])
+    end
+    for i in 1:16
+        A[i, i] = isodd(i) ? T(6 + i) : -T(6 + i)
+    end
+    return A
+end
+
+@testset "ldlt of a matrix that no other solver takes" begin
+    A = indefinite(BigFloat)
+    D = Matrix(A)
+    F = @inferred ldlt(A)
+    @test F isa SparseCholesky{BigFloat,Int} && issuccess(F) && size(F) == (16, 16)
+    L = F.L
+    @test mismatch(L, UnitLowerTriangular(Matrix(L))) === nothing
+    @test L * F.D * F.U ≈ A[F.p, F.p] && F.U == L'
+    @test any(<(0), F.D.diag) && nnz(L) > nnz(tril(A))
+    b = BigFloat.(1:16)
+    @test @inferred(F \ b) ≈ D \ b
+    @test det(F) ≈ det(D)
+    # a zero pivot throws, or with `check = false` gives a factorization that failed
+    Z = sparse(BigFloat[0 1; 1 0])
+    @test_throws ZeroPivotException(1) ldlt(Z)
+    G = ldlt(Z; check=false)
+    @test !issuccess(G)
+    @test_throws ZeroPivotException(1) G \ b[1:2]
+    # `ldlt!` factorizes another matrix in the same object
+    @test ldlt!(G, A) === G && G \ b ≈ D \ b
+    @test_throws "takes the keywords `check`, `perm` and `ordering` of `ldlt`, not `shift`" ldlt(A; shift=1)
+end
+
+@static if COMPREHENSIVE
+@testset "element types, triangles and complex symmetric matrices" begin
+    alg = GenericSparseLDLt()
+    # exact for rationals, and in floating point for integers
+    A = indefinite(Rational{BigInt})
+    F = @inferred ldlt(A; alg)
+    @test F isa SparseCholesky{Rational{BigInt},Int} && F.L * F.D * F.L' == A[F.p, F.p]
+    @test det(F) == det(Matrix(A)) && F \ (A * (1:16)) == 1:16
+    @test ldlt(indefinite(Int); alg) isa SparseCholesky{Float64,Int}
+    X = indefinite(DualNumber)
+    @test ldlt(X) \ DualNumber.(1:16) ≈ Matrix(X) \ DualNumber.(1:16)
+    # either triangle of a complex Hermitian matrix: the other one and the imaginary part
+    # of the diagonal are not read
+    C = indefinite(ComplexF64)
+    Cd = Matrix(C)
+    b = complex.(1.0:16, 16:-1.0:1)
+    for uplo in (:U, :L)
+        P = (uplo === :U ? triu(C) + 7 * tril(C, -1) : tril(C) + 7 * triu(C, 1)) + im * I
+        F = ldlt(Hermitian(P, uplo); alg)
+        @test F.L * F.D * F.L' ≈ C[F.p, F.p] && isreal(F.D)
+        @test F \ b ≈ Cd \ b && F' \ b ≈ Cd \ b && transpose(F) \ b ≈ transpose(Cd) \ b
+        @test all(logabsdet(F) .≈ logabsdet(Cd))
+    end
+    # a complex symmetric matrix is factorized as L * D * transpose(L)
+    S = Symmetric(triu(C) + 7 * tril(C, -1) + im * I)
+    Sd = Matrix(S)
+    F = @inferred ldlt(S)
+    @test F isa SparseCholesky{ComplexF64,Int} && F.L * F.D * transpose(F.L) ≈ Sd[F.p, F.p]
+    @test F.U == transpose(F.L) && !isreal(F.D) && det(F) ≈ det(Sd)
+    @test F \ b ≈ Sd \ b && F' \ b ≈ Sd' \ b && transpose(F) \ b ≈ Sd \ b
+    @test occursin("L * D * transpose(L)", sprint(show, MIME"text/plain"(), F))
+    # a solve with a workspace does not allocate
+    R = indefinite(Float64)
+    F = ldlt(R; alg)
+    x, r = zeros(16), collect(1.0:16)
+    @test allocated_bytes(ldiv!, x, F, r; workspace=SparseArrays.sparse_workspace(F)) == 0
+    @test x ≈ Matrix(R) \ r
+    # sizes 0 and 1, and a stored zero, which is an entry of the pattern
+    E = spzeros(BigFloat, 0, 0)
+    @test isone(det(ldlt(E))) && ldlt(E) \ BigFloat[] == BigFloat[]
+    O = sparse(fill(big(-2.0), 1, 1))
+    @test ldlt(O) \ [1] == [-0.5]
+    Sz = sparse([1, 2, 3, 1, 3], [1, 2, 3, 3, 1], Rational{Int}[2, 3, 4, 0, 0])
+    @test nnz(ldlt(Sz; alg, perm=1:3).L) == 4
+    # an element type without the arithmetic throws from that arithmetic, as for `lu`
+    M = Hermitian(sparse(Meters.([1 2; 2 1])))
+    @test_throws MethodError ldlt(M)
+end
+
+@testset "the order of the columns" begin
+    A = indefinite(BigFloat)
+    perm = mod1.(7 .* (1:16), 16)
+    F = ldlt(A; perm)
+    @test F.p == perm && F.L * F.D * F.L' ≈ A[perm, perm]
+    @test ldlt(A; ordering=:natural).p == 1:16
+    @test ldlt(A; ordering=MockSymmetricOrdering(missing, true)).p == 16:-1:1
+    F = ldlt(A; ordering=:amd)
+    @test isperm(F.p) && F.L * F.D * F.L' ≈ A[F.p, F.p]
+    # a matrix of fewer than 16 columns keeps its natural order, unless `perm` is given
+    S = A[1:8, 1:8]
+    @test ldlt(S; ordering=MockSymmetricOrdering(missing, true)).p == 1:8 && ldlt(S; perm=8:-1:1).p == 8:-1:1
+    @test_throws "must be a permutation of 1:16" ldlt(A; perm=1:15)
+    @test_throws "pass one of them" ldlt(A; perm, ordering=:natural)
+    @test_throws "the ordering must be" ldlt(S; ordering=:colamd)
+end
+
+@testset "a zero pivot" begin
+    # the third pivot is zero in the natural order
+    A = sparse(Rational{Int}[2 1 0 0; 1 1 1 0; 0 1 2 1; 0 0 1 3])
+    alg = GenericSparseLDLt()
+    @test_throws ZeroPivotException(3) ldlt(A; alg, perm=1:4)
+    F = ldlt(A; alg, perm=1:4, check=false)
+    @test !issuccess(F) && !issuccess(F')
+    # the factors of the rows before the pivot, in a valid pattern
+    L = F.L
+    @test mismatch(L, UnitLowerTriangular(Matrix(L))) === nothing
+    @test (L * F.D * L')[1:2, 1:2] == A[1:2, 1:2]
+    @test_throws ZeroPivotException(3) det(F)
+    @test_throws ZeroPivotException(3) logabsdet(F)
+    @test_throws ZeroPivotException(3) F \ sparse([1, 2, 3, 4])
+    @test startswith(sprint(show, MIME"text/plain"(), F), "Failed factorization")
+end
+
+@testset "ldlt! reuses the analysis of a matrix with the same pattern" begin
+    A = indefinite(BigFloat)
+    D = Matrix(A)
+    b = BigFloat.(1:16)
+    F = ldlt(A)
+    L, p = F.L, F.p
+    @test ldlt!(F, 2A) === F && F.L === L && F.p === p && F \ b ≈ 2D \ b
+    G = copy(F)
+    # another pattern, a given order and `reuse_symbolic = false` analyze the matrix anew
+    T = sparse(SymTridiagonal(BigFloat.(4:19), ones(BigFloat, 15)))
+    @test ldlt!(F, T) === F && F.L !== L && F \ b ≈ Matrix(T) \ b
+    @test G \ b ≈ 2D \ b
+    @test ldlt!(F, A; perm=16:-1:1).p == 16:-1:1 && F \ b ≈ D \ b
+    L = F.L
+    @test ldlt!(F, A; reuse_symbolic=false).L !== L && F \ b ≈ D \ b
+    # a complex symmetric matrix in the factorization of a Hermitian one
+    C = indefinite(Complex{BigFloat})
+    S = Symmetric(triu(C))
+    H = ldlt(Hermitian(C))
+    @test ldlt!(H, S) === H && H.L * H.D * transpose(H.L) ≈ S[H.p, H.p]
+    # a matrix whose values do not convert leaves the factorization as it was
+    L = F.L
+    @test_throws InexactError ldlt!(F, Hermitian(C))
+    @test F.L === L && F \ b ≈ D \ b
+    @test_throws "`reuse_symbolic` of `ldlt!`, not `shift`" ldlt!(F, A; shift=1)
+    # a zero pivot leaves it failed
+    Z = sparse(BigFloat[0 1; 1 0])
+    @test_throws ZeroPivotException(1) ldlt!(F, Z)
+    @test !issuccess(F) && !issuccess(ldlt!(F, Z; check=false))
+end
+
+@testset "the tests of the interface that a solver's package runs" begin
+    test_solver(GenericSparseLDLt(), ldlt; default=true)
+    test_solver(GenericSparseLDLt(), ldlt; eltype=Complex{BigFloat}, indtype=Int32, default=true)
+    test_solver(GenericSparseLDLt(), ldlt; eltype=Float32, default=true)
+end
+end
+
+end # module
