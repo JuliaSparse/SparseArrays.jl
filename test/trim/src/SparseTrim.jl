@@ -356,6 +356,18 @@ function solver_interface()
     return bad
 end
 
+# The factorizations written in Julia, of matrices that no other solver takes. The matrices
+# have fewer than 16 columns, which keep their natural order: a fill-reducing ordering is
+# SuiteSparse.jl's, whose libraries this app does not bundle.
+function generic_factorizations()
+    H = Hermitian(sparse(BigFloat[4 1 0; 1 3 1; 0 1 5]))
+    b = BigFloat[5, 5, 6]
+    bad = 0
+    F = ldlt(H)
+    bad += check(F isa SparseArrays.SparseCholesky{BigFloat,Int} && near(F \ b, [1, 1, 1]))
+    return bad
+end
+
 function inplace()
     A = sparse([1, 2, 3, 3], [1, 2, 1, 3], [2.0, 3.0, 4.0, 5.0], 3, 3)
     x = [1.0, 1.0, 1.0]
@@ -461,7 +473,8 @@ end
 function @main(args::Vector{String})::Cint
     bad = dense_cat() + sparse_cat() + construction() + indexing() + algebra() +
         structure() + transposing() + vectors() + eltypes() + wrappers() + triangular() + inplace() +
-        kernels() + search() + reshaping() + broadcasting() + equality() + sparse_rhs() + solver_interface()
+        kernels() + search() + reshaping() + broadcasting() + equality() + sparse_rhs() + solver_interface() +
+        generic_factorizations()
     println(Core.stdout, bad == 0 ? "ok" : "$bad checks failed")
     return bad == 0 ? 0 : 1
 end

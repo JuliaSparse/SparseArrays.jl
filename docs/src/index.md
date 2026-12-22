@@ -772,7 +772,7 @@ every matrix where SuiteSparse.jl is not loaded, the solvers of SparseArrays com
 |:--------------|:---------------|:-------------|
 | `lu` | UMFPACK | [`GenericSparseLU`](@ref SparseArrays.GenericSparseLU): sparse, in the element type of the matrix |
 | `cholesky` | CHOLMOD | `DenseSolver`: a dense factorization of a dense copy |
-| `ldlt` | CHOLMOD | none: it throws |
+| `ldlt` | CHOLMOD | [`GenericSparseLDLt`](@ref SparseArrays.GenericSparseLDLt): sparse, in the element type of the matrix, also for a complex symmetric one |
 | `qr`, and `lq` through it | SPQR | `DenseSolver` |
 | `bunchkaufman` | none | `DenseSolver`, for every matrix |
 
@@ -933,6 +933,7 @@ SparseArrays.FixedSparseVector
 
 ```@docs
 SparseArrays.GenericSparseLU
+SparseArrays.GenericSparseLDLt
 SparseArrays.DenseSolver
 SparseArrays.rcond
 SparseArrays.sparse_workspace
@@ -955,6 +956,7 @@ SparseArrays.lq(::SparseArrays.SparseMatrixCSC)
 Base.inv(::SparseArrays.AbstractSparseMatrixCSC)
 SparseArrays.sparselu
 SparseArrays.SparseLU
+SparseArrays.SparseCholesky
 ```
 
 ## [Noteworthy External Sparse Packages](@id man-sparse-external)

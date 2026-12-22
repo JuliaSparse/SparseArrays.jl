@@ -1,0 +1,685 @@
+# This file is a part of Julia. License is MIT: https://julialang.org/license
+
+# The LDLᴴ factorization of a sparse Hermitian or complex symmetric matrix, written in Julia
+# for any element type with division: `GenericSparseLDLt`, the solver of `ldlt`, and
+# `SparseCholesky`, the factorization that it returns.
+#
+# With a fill-reducing order p, A[p, p] = L D Lᴴ, or L D Lᵀ for a complex symmetric matrix,
+# where L is unit lower triangular and D diagonal. The pivots stay on the diagonal, so the
+# pattern of L is known before any arithmetic: the elimination tree of A[p, p] and the
+# column counts of L (`symbolic.jl`) give the room that each column of L needs. L is then
+# computed a row at a time. Row k is the solution of a triangular system with the rows above
+# it, and its pattern is the row subtree of k, the columns on the paths of the tree from the
+# entries of column k of the upper triangle of A[p, p] up to k (J. W. H. Liu, "A compact row
+# storage scheme for Cholesky factors using elimination trees", ACM Trans. Math. Softw.
+# 12(2), 1986, pp. 127-148; "The role of elimination trees in sparse factorization", SIAM J.
+# Matrix Anal. Appl. 11(1), 1990, pp. 134-172). Each row is appended to the columns of L,
+# which are so filled in increasing order of the rows.
+#
+# The kernel takes the kind of the factorization as a parameter: with a square root of each
+# pivot on the diagonal of L instead of D, the same loop computes the Cholesky factorization
+# L Lᴴ, which a `SparseCholesky` can hold too.
+#
+# Names: `_permuted_upper_triangle` is the upper triangle of A[p, p] in the order p that
+# `_symmetric_factor_order` of `symbolic.jl` gives;
+# `_cholesky_symbolic` adds the tree and the column counts, which a factorization keeps;
+# `_cholesky_factorize` factorizes a matrix into a new `SparseCholesky` and
+# `_cholesky_refactorize!` into an existing one; `_cholesky_rows!` is the kernel, and
+# `_row_subtree!` finds the pattern of one of its rows; `_cholesky_ldiv!` solves in place
+# with a dense right-hand side, through `_ldl_ldiv!` and `_ldl_solve!`, the solve of any
+# factorization L D Lᴴ, whose sweeps are `_lower_forward_solve!` and `_lower_backward_solve!`.
+#
+# Sections, in order:
+# - The factorization
+# - Symbolic analysis
+# - Numeric factorization
+# - The solver of `ldlt`
+# - Solves with the factorization
+# - Determinant
+
+
+# ---- The factorization ----
+
+# What the pattern of A[p, p] gives before any arithmetic: the pattern `colptr`, `rowval` of
+# its upper triangle, with the diagonal, as `_permuted_upper_triangle` builds it, its
+# elimination tree, and the number of entries below the diagonal of each column of L. A
+# factorization keeps it for the next one of a matrix with that pattern, and neither
+# changes it nor hands it out.
+struct _CholeskySymbolic
+    colptr::Vector{Int}
+    rowval::Vector{Int}
+    tree::Vector{Int}
+    counts::Vector{Int}
+end
+
+"""
+    SparseArrays.SparseCholesky{Tv,Ti} <: SparseArrays.SparseFactorization{Tv,Ti}
+
+The factorization of a sparse Hermitian or complex symmetric matrix `A` without pivoting
+that [`SparseArrays.GenericSparseLDLt`](@ref) computes in Julia: an LDLᴴ factorization, for
+which
+
+| Property | Description                                        |
+|:-------- |:-------------------------------------------------- |
+| `F.L`    | unit lower triangular factor                       |
+| `F.D`    | diagonal factor, a `Diagonal`                      |
+| `F.U`    | a copy of `F.L'`, or of `transpose(F.L)` for a complex symmetric `A` |
+| `F.p`    | fill-reducing permutation                          |
+
+satisfy `F.L * F.D * F.U ≈ A[F.p, F.p]`. The entries of `F.D` are real for a Hermitian `A`,
+and of either sign for one that is not positive definite.
+
+`F \\ B`, `F' \\ B` and `transpose(F) \\ B` solve with `A`, its adjoint and its transpose, for
+a dense or a sparse `B`, and `ldiv!(x, F, b; workspace)` with the workspace that
+[`SparseArrays.sparse_workspace`](@ref)`(F)` returns solves without allocating. `det(F)`,
+`logdet(F)` and `logabsdet(F)` are those of `A`; `det(F)` is the product of the pivots,
+which is exact for a matrix of rationals.
+
+A factorization that met a zero pivot, which `ldlt(A; check = false)` returns rather than
+throwing, has `issuccess(F) == false`: its factors are those of the leading rows and columns
+before the pivot only, and a solve or a determinant throws a `ZeroPivotException`. The
+exception names the row and column of `A` with that pivot, which is `F.p[F.info]`: `F.info`
+is its position in the order of the factorization, or zero.
+
+`ldlt!(F, A)` factorizes another matrix in `F`, whose kind it sets. Where `A` has the
+pattern of the matrix that `F` factorized, it keeps the order, the analysis of the pattern
+and the arrays of the factors, and computes only their values. Otherwise it orders and
+analyzes `A` anew, as with `reuse_symbolic = false` or a given `perm` or `ordering`.
+
+!!! warning "Experimental"
+    The interface for solvers is new in Julia 1.15 and may still change.
+"""
+mutable struct SparseCholesky{Tv,Ti<:Integer} <: SparseFactorization{Tv,Ti}
+    # L, lower triangular, with the diagonal stored first in each column and the rows of
+    # each column in increasing order: ones for LDLᴴ
+    lower::SparseMatrixCSC{Tv,Ti}
+    # the pivots: D of LDLᴴ, or the diagonal of L of LLᴴ
+    diagonal::Vector{Tv}
+    # A[p, p] is the matrix factorized
+    p::Vector{Ti}
+    # the pattern of A[p, p], its elimination tree and the column counts of L
+    symbolic::_CholeskySymbolic
+    # whether this is L D Lᴴ, with a unit L, rather than L Lᴴ
+    is_ldlt::Bool
+    # whether A is Hermitian, and the right factor Lᴴ, rather than complex symmetric, with Lᵀ
+    is_hermitian::Bool
+    # the first column of L whose pivot failed, a position in `p`, or 0
+    info::Int
+end
+
+Base.size(F::SparseCholesky) = size(getfield(F, :lower))
+LinearAlgebra.issuccess(F::SparseCholesky) = getfield(F, :info) == 0
+LinearAlgebra.aliasparts(F::SparseCholesky) = (nonzeros(getfield(F, :lower)), getfield(F, :diagonal))
+Base.copy(F::SparseCholesky{Tv,Ti}) where {Tv,Ti} =
+    SparseCholesky{Tv,Ti}(copy(getfield(F, :lower)), copy(getfield(F, :diagonal)), copy(getfield(F, :p)),
+        getfield(F, :symbolic), getfield(F, :is_ldlt), getfield(F, :is_hermitian), getfield(F, :info))
+
+# a solve and a determinant need every pivot, so a factorization that failed throws what
+# its factorization throws with `check = true`, which names the row and column of A whose
+# pivot failed, as `sparselu` does
+_check_success(F::SparseCholesky) = issuccess(F) || throw(_failure(F))
+function _failure(F::SparseCholesky)
+    index = Int(getfield(F, :p)[getfield(F, :info)])
+    return getfield(F, :is_ldlt) ? LinearAlgebra.ZeroPivotException(index) :
+                                   LinearAlgebra.PosDefException(index)
+end
+
+function Base.getproperty(F::SparseCholesky, name::Symbol)
+    if name === :L
+        return getfield(F, :lower)
+    elseif name === :U
+        lower = getfield(F, :lower)
+        return getfield(F, :is_hermitian) ? copy(adjoint(lower)) : copy(transpose(lower))
+    elseif name === :D
+        return Diagonal(getfield(F, :diagonal))
+    end
+    return getfield(F, name)
+end
+Base.propertynames(F::SparseCholesky, private::Bool = false) =
+    private ? (:L, :U, :D, fieldnames(SparseCholesky)...) : (:L, :U, :D, :p)
+
+function Base.show(io::IO, mime::MIME"text/plain", F::SparseCholesky)
+    if !issuccess(F)
+        # as LinearAlgebra shows a `Cholesky` that failed
+        print(io, "Failed factorization of type ", typeof(F))
+        return
+    end
+    summary(io, F)
+    right = getfield(F, :is_hermitian) ? "L'" : "transpose(L)"
+    print(io, " of a ", size(F, 1), "×", size(F, 2), " matrix, A[p, p] = ",
+          getfield(F, :is_ldlt) ? "L * D * " : "L * ", right)
+    print(io, "\nL factor:\n")
+    show(io, mime, F.L)
+    if getfield(F, :is_ldlt)
+        print(io, "\nD factor:\n")
+        show(io, mime, F.D)
+    end
+end
+
+
+# ---- Symbolic analysis ----
+
+# The upper triangle of `A[order, order]`, with its diagonal, as the pattern `colptr`,
+# `rowval` and the values in the eltype `Tv`, in O(nnz), from the triangle of its parent
+# that the `Symmetric` or `Hermitian` `A` reads. An entry that the permutation moves across
+# the diagonal is the transpose of the one stored, conjugated for a `Hermitian` matrix, whose
+# diagonal is real. A stored zero is an entry. The rows of a column are in no order.
+function _permuted_upper_triangle(A::HermOrSym{<:Any,<:AbstractSparseMatrixCSC}, order::Vector{Int},
+                                  ::Type{Tv}) where {Tv}
+    stored = parent(A)
+    n = size(stored, 2)
+    rows = rowvals(stored)
+    values = nonzeros(stored)
+    upper = A.uplo == 'U'
+    hermitian = A isa Hermitian
+    new_index = invperm(order)
+    colptr = zeros(Int, n + 1)
+    for j in 1:n, position in nzrange(stored, j)
+        i = Int(rows[position])
+        (upper ? i <= j : i >= j) || continue
+        colptr[max(new_index[i], new_index[j]) + 1] += 1
+    end
+    colptr[1] = 1
+    for j in 1:n
+        colptr[j + 1] += colptr[j]
+    end
+    next_in_column = colptr[1:n]
+    rowval = Vector{Int}(undef, colptr[n + 1] - 1)
+    nzval = Vector{Tv}(undef, colptr[n + 1] - 1)
+    for j in 1:n, position in nzrange(stored, j)
+        i = Int(rows[position])
+        (upper ? i <= j : i >= j) || continue
+        new_row, new_column = new_index[i], new_index[j]
+        value = values[position]
+        if i == j
+            value = hermitian ? real(value) : value
+        elseif new_row > new_column
+            new_row, new_column = new_column, new_row
+            value = hermitian ? conj(value) : value
+        end
+        destination = next_in_column[new_column]
+        rowval[destination] = new_row
+        nzval[destination] = value
+        next_in_column[new_column] = destination + 1
+    end
+    return colptr, rowval, nzval
+end
+
+# The elimination tree and the column counts of L for the upper triangle `colptr`, `rowval`
+# of a matrix of order `n`.
+function _cholesky_symbolic(colptr::Vector{Int}, rowval::Vector{Int}, n::Int)
+    tree = _elimination_tree(colptr, rowval, n)
+    return _CholeskySymbolic(colptr, rowval, tree, _cholesky_column_counts(colptr, rowval, tree, n))
+end
+
+# The number of entries of L, with its diagonal, from the counts below the diagonal. It
+# throws, before a factorization is written, for an L with more entries than `Ti` counts.
+function _cholesky_entries(::Type{Ti}, counts::Vector{Int}) where {Ti}
+    entries = length(counts)
+    for count in counts
+        entries += count
+    end
+    # the last column pointer of L is one more than its entries
+    entries < typemax(Ti) || _throw_factor_overflow(Ti, "columns of the factor L")
+    return entries
+end
+
+# the column pointers of L, with its diagonal, from the counts below the diagonal
+function _cholesky_colptr(::Type{Ti}, counts::Vector{Int}) where {Ti}
+    n = length(counts)
+    colptr = Vector{Ti}(undef, n + 1)
+    next = 1
+    for j in 1:n
+        colptr[j] = next
+        next += counts[j] + 1
+    end
+    colptr[n + 1] = next
+    return colptr
+end
+
+# Whether the arrays of the factors of `F` have the room that the column counts `counts`
+# ask for, so that the kernel can write them in place. `F` hands these arrays out, as `F.L`
+# and `F.D`, so their lengths are those of its analysis only until a caller changes them.
+function _has_room(F::SparseCholesky, counts::Vector{Int})
+    lower = getfield(F, :lower)
+    lower_colptr = getcolptr(lower)
+    n = length(counts)
+    length(lower_colptr) == n + 1 && length(getfield(F, :diagonal)) == n && lower_colptr[1] == 1 ||
+        return false
+    for j in 1:n
+        lower_colptr[j + 1] - lower_colptr[j] == counts[j] + 1 || return false
+    end
+    entries = Int(lower_colptr[n + 1]) - 1
+    return length(rowvals(lower)) == entries && length(nonzeros(lower)) == entries
+end
+
+
+# ---- Numeric factorization ----
+
+# The pattern of row `k` of L, without its diagonal: its row subtree, the columns on the
+# paths of the elimination tree `tree` from each entry of column `k` of the upper triangle
+# `colptr`, `rowval` up to `k`, which `_tree_path!` walks. `pattern[top:n]`, for the `top`
+# returned, has every column before its ancestors: the order in which a triangular solve
+# takes them. `in_row[j] == k` marks a column of row k; it holds only earlier rows on entry.
+@inline function _row_subtree!(pattern::Vector{Int}, in_row::Vector{Int}, colptr::Vector{Int},
+                               rowval::Vector{Int}, tree::Vector{Int}, k::Int)
+    top = length(pattern) + 1
+    # the tree is that of this pattern, in which k is an ancestor of every row above the
+    # diagonal of its column, so each walk ends at a marked column
+    @inbounds begin
+        in_row[k] = k
+        for position in colptr[k]:(colptr[k + 1] - 1)
+            i = rowval[position]
+            i < k && (top = _tree_path!(pattern, in_row, tree, i, k, top))
+        end
+    end
+    return top
+end
+
+# The factorization of the matrix whose upper triangle is `colptr`, `rowval`, `nzval`, with
+# the elimination tree `tree`, into the columns `lower_colptr` of L, which have room for the
+# column counts of that tree: the rows `lower_rowval`, the values `lower_nzval` and the
+# pivots `diagonal`. It returns 0, or the row whose pivot failed.
+#
+# Row k of L, left of the diagonal, solves a triangular system with the rows above it,
+# whose right-hand side is column k of the upper triangle. With C = A[p, p] and c = C[1:k-1, k]:
+#
+#   L D f(L)ᵀ = C, unit L:  L[1:k-1, 1:k-1] y = c,  L[k, j] = f(D[j] \ y[j]),
+#                           D[k] = C[k, k] - Σ L[k, j] y[j]
+#   L Lᴴ = C:               L[1:k-1, 1:k-1] y = c,  L[k, j] = conj(y[j]),
+#                           L[k, k]² = C[k, k] - Σ L[k, j] y[j]
+#
+# where f is `symmetric_conj`, `conj` for a Hermitian matrix and `identity` for a complex
+# symmetric one. In the second system y[j] is divided by L[j, j] as it is solved, so both
+# are one loop over the row subtree: the quotient `diagonal[j] \ y[j]` gives the entry, and
+# `is_ldlt` tells which of y[j] and the quotient the rows below take.
+#
+# A zero pivot of L D Lᴴ, or a pivot of L Lᴴ that is not positive, as LinearAlgebra's
+# `_chol!` decides for a number, stops the factorization. The rows from there on are then
+# stored as zeros, so that L keeps a valid pattern.
+function _cholesky_rows!(lower_colptr::Vector{Ti}, lower_rowval::Vector{Ti}, lower_nzval::Vector{Tv},
+                         diagonal::Vector{Tv}, colptr::Vector{Int}, rowval::Vector{Int},
+                         nzval::Vector{Tv}, tree::Vector{Int}, is_ldlt::Bool,
+                         symmetric_conj::F) where {Tv,Ti,F}
+    n = length(diagonal)
+    # one zero and one unit are stored wherever an entry is one of them: no element is
+    # changed in place
+    zero_entry = zero(Tv)
+    unit_entry = one(Tv)
+    # the right-hand side and solution of the triangular system of a row, zero between rows
+    solution = fill(zero_entry, n)
+    in_row = zeros(Int, n)
+    pattern = Vector{Int}(undef, n)
+    # where the next row of each column of L goes: after its diagonal, at first
+    next_in_column = Vector{Int}(undef, n)
+    for j in 1:n
+        next_in_column[j] = Int(lower_colptr[j]) + 1
+    end
+    # Every index is one of the patterns built from the same analysis: the rows of the
+    # upper triangle and the columns of a row subtree are in 1:n, and column j of L has
+    # room for one entry in every row whose subtree holds j, which is its column count.
+    @inbounds for k in 1:n
+        pivot = zero_entry
+        for position in colptr[k]:(colptr[k + 1] - 1)
+            i = rowval[position]
+            if i == k
+                pivot = nzval[position]
+            else
+                solution[i] = nzval[position]
+            end
+        end
+        top = _row_subtree!(pattern, in_row, colptr, rowval, tree, k)
+        for t in top:n
+            j = pattern[t]
+            solved = solution[j]
+            solution[j] = zero_entry
+            quotient = diagonal[j] \ solved
+            is_ldlt || (solved = quotient)
+            if !_iszero(solved)
+                for position in (Int(lower_colptr[j]) + 1):(next_in_column[j] - 1)
+                    solution[lower_rowval[position]] -= lower_nzval[position] * solved
+                end
+            end
+            entry = symmetric_conj(quotient)
+            pivot -= entry * solved
+            position = next_in_column[j]
+            lower_rowval[position] = k
+            lower_nzval[position] = entry
+            next_in_column[j] = position + 1
+        end
+        first_in_column = Int(lower_colptr[k])
+        lower_rowval[first_in_column] = k
+        pivot = _hermitian_pivot(symmetric_conj, pivot)
+        if is_ldlt
+            lower_nzval[first_in_column] = unit_entry
+            diagonal[k] = pivot
+            failed = _iszero(pivot)
+        else
+            real_pivot = real(pivot)
+            # zero, negative or NaN
+            failed = iszero(real_pivot) || real_pivot != abs(real_pivot)
+            root = failed ? zero_entry : convert(Tv, sqrt(real_pivot))
+            lower_nzval[first_in_column] = root
+            diagonal[k] = root
+        end
+        if failed
+            for row in (k + 1):n
+                top = _row_subtree!(pattern, in_row, colptr, rowval, tree, row)
+                for t in top:n
+                    j = pattern[t]
+                    position = next_in_column[j]
+                    lower_rowval[position] = row
+                    lower_nzval[position] = zero_entry
+                    next_in_column[j] = position + 1
+                end
+                first_in_column = Int(lower_colptr[row])
+                lower_rowval[first_in_column] = row
+                lower_nzval[first_in_column] = is_ldlt ? unit_entry : zero_entry
+                diagonal[row] = zero_entry
+            end
+            return k
+        end
+    end
+    return 0
+end
+# the pivots of a Hermitian matrix are real, whatever rounding leaves of an imaginary part
+_hermitian_pivot(::typeof(conj), pivot) = oftype(pivot, real(pivot))
+_hermitian_pivot(::typeof(identity), pivot) = pivot
+
+# the function that takes an entry of the left factor to that of the right one, transposed
+_symmetric_conj(::Hermitian) = conj
+_symmetric_conj(::Symmetric) = identity
+
+# The factorization of `A` in the eltype `Tv`, L D Lᴴ if `is_ldlt` and L Lᴴ otherwise, with
+# the columns in the order `order`.
+function _cholesky_factorize(A::HermOrSym{<:Any,<:AbstractSparseMatrixCSC{<:Any,Ti}}, ::Type{Tv},
+                             is_ldlt::Bool, order::Vector{Int}) where {Tv,Ti}
+    n = size(A, 1)
+    colptr, rowval, nzval = _permuted_upper_triangle(A, order, Tv)
+    symbolic = _cholesky_symbolic(colptr, rowval, n)
+    entries = _cholesky_entries(Ti, symbolic.counts)
+    lower_colptr = _cholesky_colptr(Ti, symbolic.counts)
+    lower_rowval = Vector{Ti}(undef, entries)
+    lower_nzval = Vector{Tv}(undef, entries)
+    diagonal = Vector{Tv}(undef, n)
+    info = _cholesky_rows!(lower_colptr, lower_rowval, lower_nzval, diagonal, colptr, rowval, nzval,
+                           symbolic.tree, is_ldlt, _symmetric_conj(A))
+    lower = SparseMatrixCSC{Tv,Ti}(n, n, lower_colptr, lower_rowval, lower_nzval)
+    return SparseCholesky{Tv,Ti}(lower, diagonal, convert(Vector{Ti}, order), symbolic, is_ldlt,
+                                 _is_hermitian(A), info)
+end
+# a real `Symmetric` matrix is Hermitian
+_is_hermitian(A::HermOrSym) = A isa Hermitian || eltype(A) <: Real
+
+# The factorization of `A` in `F`, in the eltype and index type of `F`. With `reuse_symbolic`
+# and neither `perm` nor `ordering`, `F` keeps its order. A matrix with the pattern that `F`
+# analyzed then takes that analysis as it is; one whose L has the same tree and column counts
+# takes the arrays of `F` too; one of another size or pattern is ordered anew. Everything
+# that can throw for `A` is computed before `F` changes.
+function _cholesky_refactorize!(F::SparseCholesky{Tv,Ti}, A::HermOrSym{<:Any,<:AbstractSparseMatrixCSC},
+                                is_ldlt::Bool, perm, ordering, reuse_symbolic::Bool) where {Tv,Ti}
+    n = checksquare(A)
+    keep_order = reuse_symbolic && perm === nothing && ordering === :auto && n == size(F, 1)
+    order = keep_order ? convert(Vector{Int}, getfield(F, :p)) : _symmetric_factor_order(A, perm, ordering)
+    colptr, rowval, nzval = _permuted_upper_triangle(A, order, Tv)
+    symbolic = getfield(F, :symbolic)
+    if !(keep_order && colptr == symbolic.colptr && rowval == symbolic.rowval)
+        kept = symbolic
+        symbolic = _cholesky_symbolic(colptr, rowval, n)
+        if keep_order && !(symbolic.tree == kept.tree && symbolic.counts == kept.counts)
+            keep_order = false
+            order = _symmetric_factor_order(A, nothing, :auto)
+            colptr, rowval, nzval = _permuted_upper_triangle(A, order, Tv)
+            symbolic = _cholesky_symbolic(colptr, rowval, n)
+        end
+    end
+    entries = _cholesky_entries(Ti, symbolic.counts)
+    in_place = keep_order && _has_room(F, symbolic.counts)
+    if in_place
+        lower = getfield(F, :lower)
+        diagonal = getfield(F, :diagonal)
+    else
+        lower = SparseMatrixCSC{Tv,Ti}(n, n, _cholesky_colptr(Ti, symbolic.counts),
+                                       Vector{Ti}(undef, entries), Vector{Tv}(undef, entries))
+        diagonal = Vector{Tv}(undef, n)
+    end
+    # factors that are overwritten are those of a failed factorization until the new ones
+    # are complete, should the arithmetic of the elements throw
+    in_place && setfield!(F, :info, 1)
+    info = _cholesky_rows!(getcolptr(lower), rowvals(lower), nonzeros(lower), diagonal, colptr, rowval,
+                           nzval, symbolic.tree, is_ldlt, _symmetric_conj(A))
+    if !in_place
+        setfield!(F, :lower, lower)
+        setfield!(F, :diagonal, diagonal)
+    end
+    keep_order || setfield!(F, :p, convert(Vector{Ti}, order))
+    setfield!(F, :symbolic, symbolic)
+    setfield!(F, :is_ldlt, is_ldlt)
+    setfield!(F, :is_hermitian, _is_hermitian(A))
+    setfield!(F, :info, info)
+    return F
+end
+
+
+# ---- The solver of `ldlt` ----
+
+"""
+    SparseArrays.GenericSparseLDLt()
+
+SparseArrays' solver of `ldlt`, written in Julia for a Hermitian or a complex symmetric
+matrix of any concrete element type with division, and the default solver of `ldlt` for a
+matrix that no other solver takes, such as one of `BigFloat`, of rationals where
+SuiteSparse.jl is not loaded, or a complex `Symmetric` one.
+`ldlt(A; alg = SparseArrays.GenericSparseLDLt())` returns a
+[`SparseArrays.SparseCholesky`](@ref), the factorization `A[p, p] = L * D * L'` without
+pivoting, in the element type of `oneunit(eltype(A)) / oneunit(eltype(A))`: that of a matrix
+of rationals is exact. A complex matrix wrapped in `Symmetric` is factorized as
+`L * D * transpose(L)`. Only the triangle that a `Symmetric` or `Hermitian` wrapper reads is
+used.
+
+The keywords are `check`, `perm`, a permutation vector to use as the order of the columns,
+and `ordering`, the fill-reducing ordering that finds one otherwise: `:auto` or `:amd`,
+which take SuiteSparse.jl's AMD where it is loaded and the natural order where it is not,
+`:natural`, or a [`SparseArrays.SymmetricOrdering`](https://sparsearrays.juliasparse.org/dev/devdocs/).
+A matrix of fewer than 16 columns keeps its natural order unless `perm` is given.
+
+The factorization does not pivot, so it meets a zero pivot for some nonsingular matrices
+that are not positive definite, such as one with a zero on its diagonal, and loses accuracy
+where a pivot is small; `lu` and `bunchkaufman` pivot. A zero pivot throws a
+`ZeroPivotException` that names its row and column of `A`, or with `check = false` gives a
+factorization for which `issuccess` is `false`.
+
+!!! warning "Experimental"
+    The interface for solvers is new in Julia 1.15 and may still change.
+
+# Examples
+```jldoctest
+julia> A = sparse([4//1 1 0; 1 -3 1; 0 1 2]);
+
+julia> F = ldlt(A; alg = SparseArrays.GenericSparseLDLt());
+
+julia> F.L * F.D * F.L' == A[F.p, F.p]
+true
+
+julia> F \\ [5, -1, 3] == [1, 1, 1]
+true
+```
+"""
+struct GenericSparseLDLt <: SparseSolver end
+_is_builtin_solver(::GenericSparseLDLt) = true
+sparse_matrixtype(::typeof(ldlt), ::GenericSparseLDLt,
+                  ::Type{MT}) where {Tv,MT<:HermOrSym{Tv,<:SparseMatrixCSC{Tv}}} =
+    isconcretetype(Tv) ? MT : nothing
+function sparse_factorize(f::typeof(ldlt), alg::GenericSparseLDLt, A::HermOrSym{TA,<:SparseMatrixCSC};
+                          check::Bool = true, perm = nothing, ordering = :auto, kws...) where {TA}
+    isempty(kws) || throw_solver_keywords(f, alg, kws, (:check, :perm, :ordering))
+    Tv = typeof(oneunit(TA) / oneunit(TA))
+    F = _cholesky_factorize(A, Tv, true, _symmetric_factor_order(A, perm, ordering))
+    check && _check_success(F)
+    return F
+end
+function sparse_refactorize!(::typeof(ldlt), F::SparseCholesky, A::HermOrSym{<:Any,<:SparseMatrixCSC};
+                             check::Bool = true, perm = nothing, ordering = :auto,
+                             reuse_symbolic::Bool = true, kws...)
+    isempty(kws) ||
+        throw_solver_keywords(ldlt!, GenericSparseLDLt(), kws, (:check, :perm, :ordering, :reuse_symbolic))
+    _cholesky_refactorize!(F, A, true, perm, ordering, reuse_symbolic)
+    check && _check_success(F)
+    return F
+end
+
+
+# ---- Solves with the factorization ----
+
+# The solve with a matrix A factorized as A[p, p] = L D R, where L is lower triangular, D
+# is solved with by the caller, and R is the adjoint of L, or its transpose for a complex
+# symmetric A: the factorizations of this file, with a diagonal D or none, and one with
+# diagonal blocks in D, share it.
+#
+# `_lower_forward_solve!` and `_lower_backward_solve!` are the two sweeps, in place in a
+# dense vector, for a lower triangle that stores its diagonal first in each column, as the
+# factors here do. `unit` takes the diagonal as ones, whatever is stored there. The sweeps
+# index without a check: the caller passes a `y` with an entry for each column of `lower`.
+
+# y = L \ y, a column of L at a time
+@inline function _lower_forward_solve!(y::AbstractVector, lower::SparseMatrixCSC, unit::Bool)
+    colptr = getcolptr(lower)
+    rowval = rowvals(lower)
+    nzval = nonzeros(lower)
+    @inbounds for j in axes(lower, 2)
+        diagonal_position = Int(colptr[j])
+        yj = y[j]
+        if !unit
+            yj = nzval[diagonal_position] \ yj
+            y[j] = yj
+        end
+        for position in (diagonal_position + 1):(Int(colptr[j + 1]) - 1)
+            y[rowval[position]] -= nzval[position] * yj
+        end
+    end
+    return y
+end
+
+# y = right(L) \ y, where `right` is `adjoint` or `transpose`. Row j of right(L) is column
+# j of L, so the columns are taken from the last, and each from its last entry to its
+# first: toward the entries of `y` written last, which are those still in the cache.
+@inline function _lower_backward_solve!(y::AbstractVector, lower::SparseMatrixCSC, unit::Bool,
+                                        right::Op) where {Op}
+    colptr = getcolptr(lower)
+    rowval = rowvals(lower)
+    nzval = nonzeros(lower)
+    @inbounds for j in reverse(axes(lower, 2))
+        diagonal_position = Int(colptr[j])
+        yj = y[j]
+        for position in (Int(colptr[j + 1]) - 1):-1:(diagonal_position + 1)
+            yj -= right(nzval[position]) * y[rowval[position]]
+        end
+        y[j] = unit ? yj : right(nzval[diagonal_position]) \ yj
+    end
+    return y
+end
+
+# Solve A x = b in place in `b`, or conj(A) x = b if `conjugate`: `b[p]` is gathered in
+# `scratch`, solved forward with L, solved with D by `middle!(scratch)`, solved backward
+# with the adjoint of L if `hermitian` and its transpose otherwise, and scattered to
+# `x[p]`. The solution with conj(A) is the conjugate of that of A with the conjugate of `b`,
+# so both are conjugated on the way. `p` may be any vector: it is indexed with a check.
+function _ldl_solve!(b::AbstractVector, lower::SparseMatrixCSC, p::AbstractVector{<:Integer},
+                     scratch::Vector, unit::Bool, hermitian::Bool, conjugate::Bool,
+                     middle!::M) where {M}
+    for t in eachindex(scratch)
+        entry = b[p[t]]
+        scratch[t] = conjugate ? conj(entry) : entry
+    end
+    _lower_forward_solve!(scratch, lower, unit)
+    middle!(scratch)
+    if hermitian
+        _lower_backward_solve!(scratch, lower, unit, adjoint)
+    else
+        _lower_backward_solve!(scratch, lower, unit, transpose)
+    end
+    for t in eachindex(scratch)
+        entry = scratch[t]
+        b[p[t]] = conjugate ? conj(entry) : entry
+    end
+    return b
+end
+
+# B = op(A) \ B in place, a column at a time, where `op` is `identity`, `adjoint` or
+# `transpose`, and `scratch` a vector of the eltype of `B` with an entry for each row.
+# op(A) is A itself for a Hermitian A and `adjoint`, and for a symmetric A and `transpose`,
+# and the conjugate of A otherwise. The lengths that the sweeps rely on are checked here,
+# as `lower` may have been handed out by the factorization that holds it.
+function _ldl_ldiv!(B::StridedVecOrMat, lower::SparseMatrixCSC, p::AbstractVector{<:Integer},
+                    scratch::Vector, unit::Bool, hermitian::Bool, middle!::M, op::Op) where {M,Op}
+    require_one_based_indexing(B)
+    n = size(lower, 2)
+    size(B, 1) == n ||
+        throw(DimensionMismatch(lazy"the factorization has $n rows, but the right-hand side has $(size(B, 1))"))
+    length(scratch) == n && length(getcolptr(lower)) == n + 1 &&
+        nnz(lower) <= min(length(rowvals(lower)), length(nonzeros(lower))) || _throw_resized_factor()
+    conjugate = !(op === identity || eltype(lower) <: Real || (op === adjoint) == hermitian)
+    for column_index in axes(B, 2)
+        _ldl_solve!(view(B, :, column_index), lower, p, scratch, unit, hermitian, conjugate, middle!)
+    end
+    return B
+end
+@noinline _throw_resized_factor() =
+    throw(ArgumentError("the arrays of the factor L do not have the lengths of the factorization: they were resized since it was computed"))
+
+# y = D \ y for the diagonal of an L D Lᴴ factorization
+function _diagonal_solve!(y::AbstractVector, diagonal::Vector)
+    for j in eachindex(y, diagonal)
+        y[j] = diagonal[j] \ y[j]
+    end
+    return y
+end
+
+sparse_workspace(F::SparseCholesky{Tv}) where {Tv} = _ScratchWorkspace(Vector{Tv}(undef, size(F, 1)))
+
+# an L Lᴴ factorization has no D to solve with
+function _cholesky_ldiv!(F::SparseCholesky, B::StridedVecOrMat, op::Op, workspace = nothing) where {Op}
+    _check_success(F)
+    diagonal = getfield(F, :diagonal)
+    is_ldlt = getfield(F, :is_ldlt)
+    scratch = _scratch(workspace, eltype(B), size(F, 1))
+    return _ldl_ldiv!(B, getfield(F, :lower), getfield(F, :p), scratch, is_ldlt, getfield(F, :is_hermitian),
+                      y -> is_ldlt ? _diagonal_solve!(y, diagonal) : y, op)
+end
+# A `SparseCholesky` is a `SparseFactorization`, which takes `\`, `/`, `ldiv!` and `rdiv!`
+# from this, and solves a sparse right-hand side a block of dense columns at a time. It
+# solves in the eltype of `X` and `B`, which may be wider than that of `F`, as
+# `sparse_ldiv_widens` declares.
+function sparse_ldiv!(X::StridedVecOrMat{T}, F::SparseCholesky, B::StridedVecOrMat{T}, op::Op;
+                      workspace::Union{Nothing,_ScratchWorkspace} = nothing) where {T,Op}
+    X === B || copyto!(X, B)
+    return _cholesky_ldiv!(F, X, op, workspace)
+end
+sparse_ldiv_widens(::SparseCholesky) = true
+
+
+# ---- Determinant ----
+
+# det(A) is the product of the pivots, D of L D Lᴴ or the squares of the diagonal of L of
+# L Lᴴ, as the permutation is symmetric. A factorization that failed lacks the pivots
+# from `info` on, and throws.
+function sparse_det(F::SparseCholesky{Tv}) where {Tv}
+    _check_success(F)
+    is_ldlt = getfield(F, :is_ldlt)
+    determinant = one(Tv)
+    for pivot in getfield(F, :diagonal)
+        determinant *= is_ldlt ? pivot : pivot * pivot
+    end
+    return determinant
+end
+function sparse_logabsdet(F::SparseCholesky{Tv}) where {Tv}
+    _check_success(F)
+    logabs = log(abs(one(Tv)))
+    determinant_sign = one(Tv)
+    for pivot in getfield(F, :diagonal)
+        logabs += log(abs(pivot))
+        determinant_sign *= sign(pivot)
+    end
+    getfield(F, :is_ldlt) && return logabs, determinant_sign
+    return logabs + logabs, one(Tv)
+end

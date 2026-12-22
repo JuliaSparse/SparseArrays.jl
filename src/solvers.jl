@@ -211,6 +211,7 @@ end
 # and takes `DenseSolver` for a pivoting strategy.
 _builtinsolver(f, ::Type) = nothing
 _builtinsolver(::typeof(lu), ::Type{<:SparseMatrixCSC}) = GenericSparseLU()
+_builtinsolver(f::typeof(ldlt), ::Type{MT}) where {MT} = _generic_or(f, GenericSparseLDLt(), nothing, MT)
 _builtinsolver(::typeof(cholesky), ::Type) = DenseSolver()
 _builtinsolver(::typeof(qr), ::Type) = DenseSolver()
 _builtinsolver(::typeof(bunchkaufman), ::Type) = DenseSolver()
@@ -470,15 +471,10 @@ end
     "supported by the sparse `", f, "` of a ", typeof(A), ", whose solver chooses its own ",
     "pivoting. Call `", f, "` without one, or with the solver's keywords.")))
 
-# `ldlt` of a matrix that no solver takes, which LinearAlgebra does not compute of a dense one
-function _unsolved(::typeof(ldlt), A::Union{SparseMatrixCSCSubArray,AdjOrTrans}; kws...)
-    S = SparseMatrixCSC(A)
-    return ldlt(S; kws...)
-end
+# `ldlt` of a matrix that no solver takes, one of an abstract eltype, which LinearAlgebra does
+# not compute of a dense one
 _unsolved(::typeof(ldlt), A; kws...) =
-    throw(ArgumentError(lazy"no solver computes the `ldlt` factorization of a $(typeof(A)). SuiteSparse.jl has one for real and complex matrices of floating-point numbers."))
-_unsolved(::typeof(ldlt), A::Symmetric{<:Complex}; kws...) =
-    throw(ArgumentError(lazy"no solver computes the `ldlt` factorization of a $(typeof(A)), which is complex symmetric. Wrap the matrix in `Hermitian` if it is Hermitian, or use `lu`."))
+    throw(ArgumentError(lazy"no solver computes the `ldlt` factorization of a $(typeof(A)), whose element type is not concrete. Convert the matrix to a concrete element type."))
 
 
 # ---- `DenseSolver` ----
