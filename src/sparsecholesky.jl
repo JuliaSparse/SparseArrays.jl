@@ -591,17 +591,16 @@ sparse_matrixtype(::typeof(cholesky), ::GenericSparseCholesky,
                   ::Type{MT}) where {Tv,MT<:Hermitian{Tv,<:SparseMatrixCSC{Tv}}} =
     isconcretetype(Tv) ? MT : nothing
 function sparse_factorize(f::typeof(cholesky), alg::GenericSparseCholesky, A::Hermitian{TA,<:SparseMatrixCSC};
-                          check::Bool = true, perm::Union{Nothing,AbstractVector{<:Integer}} = nothing,
-                          ordering = :auto, kws...) where {TA}
+                          check::Bool = true, perm = nothing, ordering = :auto, kws...) where {TA}
     isempty(kws) || throw_solver_keywords(f, alg, kws, (:check, :perm, :ordering))
-    checksquare(A)
-    F = _cholesky_factorize(A, typeof(sqrt(oneunit(TA))), false, _cholesky_order(A, perm, ordering))
+    Tv = typeof(sqrt(oneunit(TA)))
+    F = _cholesky_factorize(A, Tv, false, _symmetric_factor_order(A, perm, ordering))
     check && _check_success(F)
     return F
 end
 function sparse_refactorize!(::typeof(cholesky), F::SparseCholesky{Tv}, A::Hermitian{<:Any,<:SparseMatrixCSC};
-                             check::Bool = true, perm::Union{Nothing,AbstractVector{<:Integer}} = nothing,
-                             ordering = :auto, reuse_symbolic::Bool = true, kws...) where {Tv}
+                             check::Bool = true, perm = nothing, ordering = :auto,
+                             reuse_symbolic::Bool = true, kws...) where {Tv}
     isempty(kws) ||
         throw_solver_keywords(cholesky!, GenericSparseCholesky(), kws, (:check, :perm, :ordering, :reuse_symbolic))
     # `F` keeps its eltype, in which the square roots of the pivots must be exact to its

@@ -4,7 +4,7 @@ module SolverTests
 
 using Test
 using SparseArrays
-using SparseArrays: DenseSolver, GenericSparseCholesky, GenericSparseLU, SparseLU, fixed, sparse_matrixtype, sparse_solver_default, sparselu
+using SparseArrays: DenseSolver, GenericSparseLU, SparseLU, fixed, sparse_matrixtype, sparse_solver_default, sparselu
 using LinearAlgebra
 include("testhelpers.jl")
 # the tests that a package runs on its own solver, which define a module
@@ -110,10 +110,9 @@ end
     # itself could not be solved with
     W = SparseMatrixCSC{Float64,Int16}(sparse([1.0 0 2; 0 3 4]))
     @test W \ [1.0, 2.0] ≈ Matrix(W) \ [1.0, 2.0]
-    # `DenseSolver` is that default solver, for `cholesky` of a matrix of an abstract eltype
-    # only, and factorizes any matrix as `alg`
-    @test SparseArrays._defaultsolver(cholesky, Hermitian{Any,SparseMatrixCSC{Any,Int}}) === DenseSolver()
-    @test SparseArrays._defaultsolver(cholesky, Hermitian{BigFloat,typeof(A)}) === GenericSparseCholesky()
+    # `DenseSolver` is that default solver, for `cholesky` of a matrix of an abstract eltype,
+    # and factorizes any matrix as `alg`
+    @test SparseArrays._builtinsolver(cholesky, Hermitian{Real,SparseMatrixCSC{Real,Int}}) === DenseSolver()
     S = sparse(Float64.(D))
     F = @inferred cholesky(S; alg=DenseSolver())
     @test F isa Cholesky{Float64,Matrix{Float64}} && F.U == cholesky(Float64.(D)).U

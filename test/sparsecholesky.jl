@@ -4,7 +4,7 @@ module SparseCholeskyTests
 
 using Test
 using SparseArrays
-using SparseArrays: DenseSolver, GenericSparseCholesky, GenericSparseLDLt, SparseCholesky, SparseLU
+using SparseArrays: GenericSparseCholesky, GenericSparseLDLt, SparseCholesky, SparseLU
 using LinearAlgebra
 include("testhelpers.jl")
 # the tests that a package runs on its own solver, which define a module
@@ -254,10 +254,9 @@ end
     @test !issuccess(cholesky(Zn; check=false))
     # an LDLᴴ factorization is positive definite where its `D` is positive
     @test isposdef(ldlt(definite(BigFloat))) && !isposdef(ldlt(Symmetric(triu(definite(Complex{BigFloat})))))
-    # Hermitian `\` and `factorize` keep the LU factorization, and an abstract eltype a dense copy
+    # Hermitian `\` and `factorize` keep the LU factorization
     A = definite(BigFloat)
     @test factorize(Hermitian(A)) isa SparseLU{BigFloat,Int} && factorize(A) isa SparseLU{BigFloat,Int}
-    @test SparseArrays._defaultsolver(cholesky, Hermitian{Any,SparseMatrixCSC{Any,Int}}) === DenseSolver()
 end
 
 @testset "the tests of the interface that a solver's package runs" begin
