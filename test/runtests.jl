@@ -10,7 +10,7 @@ testfiles = ["allowscalar.jl", "fixed.jl", "higherorderfns.jl",
              "sparsematrix.jl", "constructors.jl", "indexing.jl", "reductions.jl",
              "sparsevector.jl", "issues.jl", "linalg.jl", "matmul.jl",
              "triangular.jl", "concatenation.jl", "btfperm.jl", "symbolic.jl", "sparselu.jl",
-             "sparsecholesky.jl", "solvers.jl", "ambiguous.jl", "aqua.jl"]
+             "sparsecholesky.jl", "sparsebunchkaufman.jl", "solvers.jl", "ambiguous.jl", "aqua.jl"]
 
 # Read the command line only when this file runs as the program (`Pkg.test` or
 # `julia test/runtests.jl`), which includes it into `Main`. Julia's own test driver

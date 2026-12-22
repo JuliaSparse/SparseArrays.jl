@@ -37,9 +37,9 @@ using Main.SolverInterfaceTests
     @test F.f === bunchkaufman && F.A isa Hermitian{Float64,S} && F.kws === (;)
     @test bunchkaufman(Symmetric(A), true; alg=MockSolver()).kws === (; rook=true)
     @test_throws "second argument" bunchkaufman(Symmetric(A), true; rook=false)
-    # without a solver, LinearAlgebra's method computes it of a dense copy
+    # without `alg`, the solver of SparseArrays computes it
     B = Symmetric(sparse(BigFloat.(D)))
-    @test @inferred(bunchkaufman(B)) isa BunchKaufman{BigFloat,Matrix{BigFloat}}
+    @test @inferred(bunchkaufman(B)) isa SparseArrays.SparseBunchKaufman{BigFloat,Int}
     @test bunchkaufman(B) \ [1, 2, 3] ≈ D \ [1, 2, 3]
     # `lq` is the adjoint of the `qr` factorization of the adjoint
     W = sparse(D[1:2, :])
@@ -120,6 +120,7 @@ end
         @test qr(S; alg=DenseSolver(), pivot=ColumnNorm()) isa QRPivoted{Float64,Matrix{Float64}}
         @test lq(S; alg=DenseSolver()) isa LQ{Float64,Matrix{Float64}}
         @test bunchkaufman(S; alg=DenseSolver()) isa BunchKaufman{Float64,Matrix{Float64}}
+        @test bunchkaufman(Symmetric(SparseMatrixCSC{Real,Int}(S))) isa BunchKaufman{Float64,Matrix{Float64}}
         @test_throws "DenseSolver does not compute the `ldlt`" ldlt(S; alg=DenseSolver())
         @test_throws "computes without keywords, not `tol`" qr(S; alg=DenseSolver(), tol=0.1)
         @test_throws "`DenseSolver` takes the keywords `check`, `pivot` and `tol`" cholesky(A; tol=0.1, shift=1)
@@ -134,7 +135,7 @@ end
         @test cholesky(Hermitian(A, :L)).L == cholesky(Hermitian(D, :L)).L
         @test isposdef(A) && !isposdef(-A)
         @test_throws PosDefException cholesky(-A)
-        F = bunchkaufman(Hermitian(A, :L), true)
+        F = bunchkaufman(Hermitian(A, :L), true; alg=DenseSolver())
         @test F isa BunchKaufman{BigFloat,Matrix{BigFloat}} && F.D == bunchkaufman(Hermitian(D, :L), true).D
         X = sparse(DualNumber.(D))
         @test cholesky(X) isa Cholesky{DualNumber,Matrix{DualNumber}}
