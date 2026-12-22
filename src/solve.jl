@@ -642,11 +642,11 @@ end
 
 # A `Symmetric` or `Hermitian` sparse matrix is factorized as `\` solves it: by
 # `_hermitian_factorize` where `\` takes `_hermitian_ldiv`, and otherwise as its full sparse
-# matrix. LinearAlgebra's method would factorize it by Bunch-Kaufman, which `bunchkaufman`
-# computes of a dense copy of the matrix, in O(n³) time, or by `lu` of the wrapper,
-# which neither CHOLMOD nor the block triangular form of `sparselu` takes. A diagonal matrix
-# gives the `Diagonal` that LinearAlgebra's method gives, built here so that its other
-# branches, which `--trim` would compile, are not reached.
+# matrix. LinearAlgebra's method would factorize it by Bunch-Kaufman, which `\` does not
+# take, or by `lu` of the wrapper, which neither CHOLMOD nor the block triangular form of
+# `sparselu` takes. A diagonal matrix gives the `Diagonal` that LinearAlgebra's method
+# gives, built here so that its other branches, which `--trim` would compile, are not
+# reached.
 function factorize(A::HermOrSym{<:Any,<:SparseMatrixCSCOrSubArray})
     isdiag(A) && return Diagonal(convert(AbstractMatrix{float(eltype(A))}, A))
     S = _symherm_csc(A, eltype(A))
@@ -692,9 +692,9 @@ end
 # ---- `det`, `logdet` and `logabsdet` of a Hermitian matrix ----
 
 # LinearAlgebra takes these of a `Symmetric` or `Hermitian` matrix from its Bunch-Kaufman
-# factorization, of a dense copy of a sparse matrix, or from `lu` of the wrapper,
-# which only `GenericSparseLU` takes. A matrix of a concrete eltype takes the factorization
-# that `\` takes instead, in its floating-point type.
+# factorization, or from `lu` of the wrapper, which only `GenericSparseLU` takes. A matrix
+# of a concrete eltype takes the factorization that `\` takes instead, in its floating-point
+# type.
 # Where that type has a default solver for `lu`, with the index type of `A` or with `Int`,
 # that is the Cholesky factorization when `A` is positive definite, and otherwise the LU
 # factorization of the full matrix; a complex symmetric matrix, which is not Hermitian, takes

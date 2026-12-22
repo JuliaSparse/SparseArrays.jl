@@ -61,7 +61,9 @@ Changes on `main` that no release branch has yet.
   matrix that is rectangular, factorize a dense copy of it by LinearAlgebra's dense methods
   and return their factorization, as for a `Matrix`; they threw. `ldlt` of such a matrix is
   a sparse factorization written in Julia too, also for a complex `Symmetric` matrix, and
-  returns a `SparseArrays.SparseCholesky`; it threw ([#999], [#1299], [#1315], [#1329],
+  returns a `SparseArrays.SparseCholesky`; it threw. `bunchkaufman` of every sparse matrix
+  is one as well, and returns a `SparseArrays.SparseBunchKaufman` ([#999], [#1299], [#1315],
+  [#1329], [#1332],
   [JuliaSparse/SuiteSparse.jl#104]).
 * **New:** Sparse `lu` takes `allowsingular`, as dense `lu` does, for every element type:
   with `allowsingular = true` a singular matrix is not an error, and
@@ -79,15 +81,15 @@ Changes on `main` that no release branch has yet.
   `bunchkaufman` of a sparse matrix take a solver from any package as the keyword `alg`, and
   `sparselu` an ordering as `ordering`. A project chooses the default solver of each
   factorization with a preference of SparseArrays, which `\`, `factorize` and the
-  determinants take too. `SparseArrays.GenericSparseLU` and
-  `SparseArrays.GenericSparseLDLt` are the solvers written in Julia for a matrix that no
-  other solver takes, and `SparseArrays.DenseSolver` factorizes a dense copy of one that
-  they do not take.
+  determinants take too. `SparseArrays.GenericSparseLU`,
+  `SparseArrays.GenericSparseLDLt` and `SparseArrays.GenericSparseBunchKaufman` are the
+  solvers written in Julia for a matrix that no other solver takes, and
+  `SparseArrays.DenseSolver` factorizes a dense copy of one that they do not take.
   `rank` works for the transpose of a sparse factorization,
   `SparseArrays.rcond` gives a solver's own estimate of the reciprocal condition number, and
   `SparseArrays.sparse_workspace(F)` gives the workspace with which `ldiv!` and `rdiv!` solve
   without allocating, for a factorization of any solver ([#1278], [#1279], [#1290], [#1303],
-  [#1304], [#1306], [#1307], [#1311], [#1318], [#1322], [#1329]).
+  [#1304], [#1306], [#1307], [#1311], [#1318], [#1322], [#1329], [#1332]).
 * **New:** `rank` of a sparse matrix takes `atol` and `rtol`, as dense `rank` does, with a
   tolerance measured on the norms of columns rather than on singular values ([#1309]).
 * **Changed:** `rank` and `cond` of a view, an adjoint or transpose, or a `Symmetric` or
@@ -130,10 +132,16 @@ A \ Array(B)  # Matrix{Float64}, as in v1.14
   returned a `LinearAlgebra.LU` from LinearAlgebra's dense algorithm on the sparse storage.
   A `SparseLU` also permutes the columns, `F.L * F.U == A[F.p, F.q]`, and has no `F.P` or
   `F.factors` ([#1304]).
-* `bunchkaufman` of a sparse matrix, such as `bunchkaufman(Symmetric(A))`, factorizes a dense
-  copy and returns a `BunchKaufman` of a `Matrix`, as `bunchkaufman(Symmetric(Matrix(A)))`
-  does. v1.14 returned one of a `SparseMatrixCSC`, from the same algorithm run on the sparse
-  storage, which fills it in; `bunchkaufman!(Symmetric(copy(A)))` still does that ([#1316]).
+* `bunchkaufman` of a sparse matrix, such as `bunchkaufman(Symmetric(A))`, returns a
+  `SparseArrays.SparseBunchKaufman`. It is in the form of the triangle that the wrapper
+  names, as before, `F.U * F.D * F.U' == A[F.p, F.p]` or with `F.L`, and `F.U` or `F.L` is a
+  `SparseMatrixCSC`; a matrix that is not wrapped gives the lower form. Its pivots are
+  chosen with a threshold, the keyword `tol`, that keeps the factor sparse, so the factors
+  are not those of the dense algorithm. v1.14 returned a `BunchKaufman` of a
+  `SparseMatrixCSC`, from the dense algorithm run on the sparse storage, which fills it in;
+  `bunchkaufman!(Symmetric(copy(A)))` still does that, and
+  `bunchkaufman(Symmetric(A); alg = SparseArrays.DenseSolver())` factorizes a dense copy
+  ([#1316], [#1332]).
 * `det` of a `Float32` sparse matrix is a `Float32`, and is `Inf` beyond its range. Use
   `logabsdet(A)` or `det(Float64.(A))` there ([#1271]).
 * `rank` of a sparse matrix and of its `qr` factorization returns an `Int`, as dense `rank`
@@ -1109,6 +1117,7 @@ Released with Julia v1.0.0 on 2018-08-08. SuiteSparse 4.4.5.
 [#1318]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1318
 [#1322]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1322
 [#1329]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1329
+[#1332]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1332
 [JuliaLang/julia#24980]: https://github.com/JuliaLang/julia/pull/24980
 [JuliaLang/julia#28242]: https://github.com/JuliaLang/julia/pull/28242
 [JuliaLang/julia#28469]: https://github.com/JuliaLang/julia/pull/28469

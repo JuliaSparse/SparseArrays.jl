@@ -42,6 +42,7 @@ export AbstractSparseArray, AbstractSparseMatrix, AbstractSparseVector, Abstract
 
 public sparse!, spzeros!, sparselu, SparseLU, BTFPermutation,
     SparseSolver, GenericSparseLU, GenericSparseLDLt, SparseCholesky, DenseSolver,
+    GenericSparseBunchKaufman, SparseBunchKaufman,
     sparse_matrixtype, sparse_factorize,
     throw_solver_keywords, sparse_solver_default, SparseFactorization, sparse_ldiv!,
     sparse_ldiv, sparse_ldiv_widens, sparse_refactorize!,
@@ -503,6 +504,7 @@ include("btfperm.jl")
 include("sparselu.jl")
 include("symbolic.jl")
 include("sparsecholesky.jl")
+include("sparsebunchkaufman.jl")
 
 # the default solvers that the project's preferences choose, see `solvers.jl`
 const _PROJECT_SOLVERS = _projectsolvers()

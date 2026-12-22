@@ -774,7 +774,7 @@ every matrix where SuiteSparse.jl is not loaded, the solvers of SparseArrays com
 | `cholesky` | CHOLMOD | `DenseSolver`: a dense factorization of a dense copy |
 | `ldlt` | CHOLMOD | [`GenericSparseLDLt`](@ref SparseArrays.GenericSparseLDLt): sparse, in the element type of the matrix, also for a complex symmetric one |
 | `qr`, and `lq` through it | SPQR | `DenseSolver` |
-| `bunchkaufman` | none | `DenseSolver`, for every matrix |
+| `bunchkaufman` | none | [`GenericSparseBunchKaufman`](@ref SparseArrays.GenericSparseBunchKaufman), for every matrix: sparse, in the element type of the matrix |
 
 [`SparseArrays.DenseSolver`](@ref) factorizes a dense copy, which holds `m*n` entries for
 an `m×n` matrix. `rank` needs a `qr` that reveals the rank, so it throws where SPQR does
@@ -934,6 +934,7 @@ SparseArrays.FixedSparseVector
 ```@docs
 SparseArrays.GenericSparseLU
 SparseArrays.GenericSparseLDLt
+SparseArrays.GenericSparseBunchKaufman
 SparseArrays.DenseSolver
 SparseArrays.rcond
 SparseArrays.sparse_workspace
@@ -957,6 +958,7 @@ Base.inv(::SparseArrays.AbstractSparseMatrixCSC)
 SparseArrays.sparselu
 SparseArrays.SparseLU
 SparseArrays.SparseCholesky
+SparseArrays.SparseBunchKaufman
 ```
 
 ## [Noteworthy External Sparse Packages](@id man-sparse-external)
