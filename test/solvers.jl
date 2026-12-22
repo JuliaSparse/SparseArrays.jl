@@ -4,7 +4,8 @@ module SolverTests
 
 using Test
 using SparseArrays
-using SparseArrays: DenseSolver, GenericSparseLU, SparseLU, fixed, sparse_matrixtype, sparse_solver_default, sparselu
+using SparseArrays: DenseSolver, GenericSparseLU, GenericSparseQR, SparseLU, fixed,
+    sparse_matrixtype, sparse_solver_default, sparselu
 using LinearAlgebra
 include("testhelpers.jl")
 # the tests that a package runs on its own solver, which define a module
@@ -88,11 +89,11 @@ end
     # loading a solver does not make it the default
     @test !(sparse_solver_default(lu, typeof(A)) isa MockSolver)
     # a default solver that does not take the matrix is passed over, for SparseArrays' own
-    @test SparseArrays._defaultsolver(qr, SparseMatrixCSC{Meters,Int}) === DenseSolver()
-    # a solver's keyword, where no solver takes the matrix
-    M = sparse(Meters.([1 2; 3 4; 5 6]))
+    @test SparseArrays._defaultsolver(qr, SparseMatrixCSC{Meters,Int}) === GenericSparseQR()
+    # a solver's keyword, where no solver takes the matrix: one of an abstract eltype
+    M = sparse(Real[1 2; 3 4; 5 6])
     @test_throws "computes without keywords, not `tol`" qr(M; tol=0.1)
-    @test_throws "computes without keywords, not `tol`" lq(sparse(Meters.([1 3 5; 2 4 6])); tol=0.1)
+    @test_throws "computes without keywords, not `tol`" lq(sparse(Real[1 3 5; 2 4 6]); tol=0.1)
 end
 
 @testset "a matrix that no solver takes is factorized as a dense copy" begin
@@ -100,14 +101,15 @@ end
     A = sparse(D)
     F = @inferred cholesky(A)
     @test F isa Cholesky{BigFloat,Matrix{BigFloat}} && F.U == cholesky(D).U
-    F = @inferred qr(A[:, 1:2])
+    # `qr` and `lq` of an abstract eltype, which `GenericSparseQR` does not take
+    R = SparseMatrixCSC{Real,Int}(A)
+    F = qr(R[:, 1:2])
     @test F isa QR{BigFloat,Matrix{BigFloat}} && F.R == qr(D[:, 1:2]).R
-    F = @inferred lq(A[1:2, :])
-    @test F isa LQ{BigFloat,Matrix{BigFloat}} && F.L == lq(D[1:2, :]).L
+    F = lq(R[1:2, :])
+    @test F isa LQ{Float64,Matrix{Float64}} && F.L ≈ lq(Float64.(D[1:2, :])).L
     F = @inferred lu(A, RowMaximum())
     @test F isa LU{BigFloat,Matrix{BigFloat}} && F.factors == lu(D, RowMaximum()).factors
-    # an index type that no solver takes, in which the LQ factorization of the sparse matrix
-    # itself could not be solved with
+    # an index type that no solver of SuiteSparse.jl takes
     W = SparseMatrixCSC{Float64,Int16}(sparse([1.0 0 2; 0 3 4]))
     @test W \ [1.0, 2.0] ≈ Matrix(W) \ [1.0, 2.0]
     # `DenseSolver` is that default solver, and factorizes any matrix as `alg`
@@ -138,7 +140,6 @@ end
         @test F isa BunchKaufman{BigFloat,Matrix{BigFloat}} && F.D == bunchkaufman(Hermitian(D, :L), true).D
         X = sparse(DualNumber.(D))
         @test cholesky(X) isa Cholesky{DualNumber,Matrix{DualNumber}}
-        @test lq(X[1:2, :]) isa LQ{DualNumber,Matrix{DualNumber}}
     end
 end
 

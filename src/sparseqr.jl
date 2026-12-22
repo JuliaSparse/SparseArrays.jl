@@ -1,0 +1,879 @@
+# This file is a part of Julia. License is MIT: https://julialang.org/license
+
+# The QR factorization of a sparse matrix written in Julia, for any element type: a
+# left-looking Householder factorization, a column at a time, whose reflectors are kept as
+# sparse vectors.
+#
+# With `B = A[:, q]` for a fill-reducing order `q` of the columns, the pattern of `R` lies
+# within that of the Cholesky factor of `BᵀB` (A. George and M. T. Heath, "Solution of
+# sparse linear least squares problems using Givens rotations", Linear Algebra Appl. 34,
+# 1980), and so do the rows that each Householder reflector spans (A. George, J. W. H. Liu
+# and E. Ng, "A data structure for sparse QR and LU factorizations", SIAM J. Sci. Stat.
+# Comput. 9(1), 1988; J. R. Gilbert, E. G. Ng and B. W. Peyton, "Separators and structure
+# prediction in sparse orthogonal factorization", Linear Algebra Appl. 262, 1997). The
+# column elimination tree of `symbolic.jl` therefore tells which of the earlier reflectors a
+# column needs, before any arithmetic: see `_reflector_reach!`.
+#
+# Names: `_sparseqr` orders the columns and factorizes a matrix into a `SparseQR`;
+# `_householder_qr` is the factorization for a given order, and `_reflector_reach!` the
+# reflectors that one of its columns needs; `_reflect_column!` and `_reflect_rows!` apply
+# `Q` or its adjoint to a column of a dense array and to the rows of one;
+# `_least_squares_solve!` and `_minimum_norm_solve!` solve with the factorization and with
+# its adjoint.
+#
+# Sections, in order:
+# - The solver and its factorization
+# - The factorization, a column at a time
+# - Products with `Q`
+# - Solves with the factorization
+
+
+# ---- The solver and its factorization ----
+
+"""
+    SparseArrays.GenericSparseQR()
+
+SparseArrays' solver of `qr`, written in Julia for a matrix of any shape and any concrete
+element type whose numbers divide and have a square root. It is the default solver of `qr`
+for a matrix that no other solver takes and whose dense `qr` is not LAPACK's, such as one
+of `BigFloat` or of dual numbers. A matrix of `Float32`, `Float64` or their complex types,
+or of the integers and rationals that `qr` factorizes in `Float64`, that no other solver
+takes, such as one with `Int16` indices, keeps [`SparseArrays.DenseSolver`](@ref), and
+takes this solver as `alg`.
+`qr(A; alg = SparseArrays.GenericSparseQR())` returns a [`SparseArrays.SparseQR`](@ref), in
+the element type of dense `qr`: floating point for a matrix of integers or rationals. `lq`,
+`\\` and `factorize` of a rectangular matrix, and `rank`, take the default solver of `qr`.
+
+It is a Householder factorization, a column at a time, that keeps `Q` as sparse reflectors,
+without supernodes or BLAS. A row that is not the pivot row of a column stays in every
+reflector up to the root of the column elimination tree, so the reflectors of an `m×n`
+matrix hold about `m - n` times the depth of that tree more entries than `R`: many times
+the entries of `R` for a tall matrix, and of the order of `n^2` for a banded one. The solver
+of SuiteSparse.jl, which eliminates such rows early, is faster and smaller for the matrices
+that it takes. The keywords are:
+
+- `tol`: a column whose norm falls to `tol` or below during the factorization is treated as
+  zero, which is how a rank-deficient matrix is detected, and what `rank(A; tol)` counts.
+  The default is that of SPQR, `20 * (m + n) * eps(T) * maximum(norm, eachcol(A))`, with the
+  `eps` of the floating-point type `T` that it factorizes in. With `tol = 0` only a column
+  that falls to exactly zero is, and the factorization is that of dense `qr` up to the order
+  of the rows and columns; that is also the default for an element type that is not a
+  floating-point type, such as a dual number.
+- `ordering`: the way to order the columns, which reduces the fill of the factors: `:auto`
+  or `:colamd`, the default column ordering, which SuiteSparse.jl provides, `:natural`, the
+  order of the matrix, or a `SparseArrays.ColumnOrdering`. Without an ordering, and for a
+  matrix of fewer than 16 columns, the order is the natural one.
+
+!!! warning "Experimental"
+    The interface for solvers is new in Julia 1.15 and may still change.
+
+# Examples
+```jldoctest
+julia> A = sparse([1.0 0 2; 0 1 0; 1 1 0; 0 0 1]);
+
+julia> F = qr(A; alg = SparseArrays.GenericSparseQR());
+
+julia> F.Q * F.R ≈ A[F.prow, F.pcol]
+true
+
+julia> F \\ [1.0, 2.0, 3.0, 4.0] ≈ Matrix(A) \\ [1.0, 2.0, 3.0, 4.0]
+true
+```
+"""
+struct GenericSparseQR <: SparseSolver end
+# The eltypes whose dense `qr` LAPACK computes: those of BLAS, and the integers and
+# rationals that `qr` factorizes in `Float64`. Where the factors fill in, that factorization
+# of a dense copy is several times faster than this solver, which keeps its reflectors
+# sparse and calls no BLAS (measured), so `DenseSolver` stays the built-in default of `qr`
+# for them, and this solver is the default for every other eltype, whose dense `qr` is the
+# generic one.
+const _LapackReal = Union{Bool,Base.BitInteger,Rational{<:Base.BitInteger}}
+const _LapackQR = Union{BlasFloat,_LapackReal,Complex{<:_LapackReal}}
+_is_builtin_solver(::GenericSparseQR) = true
+# A `Symmetric` or `Hermitian` wrapper, which `qr` offers first, is not taken, so that the
+# solver is handed the full matrix.
+sparse_matrixtype(::typeof(qr), ::GenericSparseQR, ::Type{MT}) where {MT<:SparseMatrixCSC} =
+    isconcretetype(eltype(MT)) ? MT : nothing
+function sparse_factorize(f::typeof(qr), alg::GenericSparseQR, A::SparseMatrixCSC;
+                          tol = nothing, ordering = :auto, kws...)
+    isempty(kws) || throw_solver_keywords(f, alg, kws, (:tol, :ordering))
+    return _sparseqr(A, tol, ordering)
+end
+
+# A factorization that the first solve to need it computes, and that every later one reads.
+# Tasks that solve with one factorization at once may each compute it; they compute the
+# same, and whichever stores it last is kept.
+mutable struct _LazyFactorization{F}
+    @atomic factorization::Union{Nothing,F}
+    _LazyFactorization{F}() where {F} = new{F}(nothing)
+end
+
+"""
+    SparseArrays.SparseQR{Tv,Ti} <: SparseArrays.SparseFactorization{Tv,Ti}
+
+The QR factorization of an `m×n` sparse matrix that
+[`SparseArrays.GenericSparseQR`](@ref) computes. For
+`F = qr(A; alg = SparseArrays.GenericSparseQR())`,
+
+| Property | Description                                                    |
+|:-------- |:-------------------------------------------------------------- |
+| `F.Q`    | orthogonal or unitary factor, `m×m`, kept as sparse reflectors |
+| `F.R`    | upper trapezoidal factor, a `min(m, n)×n` `SparseMatrixCSC`    |
+| `F.prow` | row permutation                                                |
+| `F.pcol` | column permutation                                             |
+
+satisfy `F.Q * F.R ≈ A[F.prow, F.pcol]`, where only the leading columns of `F.Q` enter the
+product. `rank(F)` is the number of columns that were not treated as zero, see the keyword
+`tol` of the solver: their columns of `F.R` come first, and form an upper triangle with a
+nonzero diagonal, and the other rows of `F.R` are empty.
+
+`F \\ B` is the least-squares solution of `A * X = B`. For a matrix of full column rank that
+is the solution dense `\\` returns; otherwise, also for a wide `A`, it is a basic solution,
+which is zero in the columns treated as zero, where dense `\\` returns the solution of
+minimum norm. `F' \\ B` is the least-squares solution of minimum norm of `A' * X = B`,
+whatever the rank; when `rank(F) < n` the first such solve factorizes the rows of `F.R`, and
+`F` keeps that factorization for the later ones. `F'` is
+the LQ factorization of `A'` that `lq` returns, with the properties `L`, `Q`, `prow` and
+`pcol`, such that `F'.L * F'.Q ≈ A'[F'.prow, F'.pcol]`. A sparse `B` gives a sparse
+solution. `ldiv!(x, F, b; workspace)` with the workspace that
+[`SparseArrays.sparse_workspace`](@ref)`(F)` returns solves without allocating for a vector
+or a matrix of fewer than four columns; more columns are solved a block at a time, in a
+copy of the block.
+
+!!! warning "Experimental"
+    The interface for solvers is new in Julia 1.15 and may still change.
+
+# Examples
+```jldoctest
+julia> A = sparse([1.0 2; 2 4; 0 0; 1 2]);
+
+julia> F = qr(A; alg = SparseArrays.GenericSparseQR());
+
+julia> rank(F), size(F.R)
+(1, (2, 2))
+
+julia> x = F' \\ [1.0, 2.0];
+
+julia> A' * x ≈ [1.0, 2.0]
+true
+```
+"""
+struct SparseQR{Tv,Ti<:Integer} <: SparseFactorization{Tv,Ti}
+    # The Householder vectors, one a column, in the row order `prow`, in which they are unit
+    # lower trapezoidal: the reflector r is `I - V[:, r] * τ[r] * V[:, r]'`, and
+    # `Q = H_1 ⋯ H_rank`, as for a dense `QR`. A reflector with a zero `τ` is the identity.
+    V::SparseMatrixCSC{Tv,Ti}
+    τ::Vector{Tv}
+    # min(m, n)×n: the columns `pcol[1:rank]` of the matrix, which have a reflector, first,
+    # in the rows 1:rank
+    R::SparseMatrixCSC{Tv,Ti}
+    prow::Vector{Ti}
+    pcol::Vector{Ti}
+    rank::Int
+    # the factorization of the rows of `R`, which a solve with the adjoint of a matrix with
+    # `rank < n` needs: see `_row_factorization`
+    rows::_LazyFactorization{SparseQR{Tv,Ti}}
+    SparseQR{Tv,Ti}(V, τ, R, prow, pcol, rank) where {Tv,Ti<:Integer} =
+        new{Tv,Ti}(V, τ, R, prow, pcol, rank, _LazyFactorization{SparseQR{Tv,Ti}}())
+end
+
+Base.size(F::SparseQR) = (size(getfield(F, :V), 1), size(getfield(F, :R), 2))
+sparse_rank(F::SparseQR) = getfield(F, :rank)
+LinearAlgebra.aliasparts(F::SparseQR) =
+    (LinearAlgebra.aliasparts(getfield(F, :V))..., getfield(F, :τ),
+     LinearAlgebra.aliasparts(getfield(F, :R))..., getfield(F, :prow), getfield(F, :pcol))
+Base.copy(F::SparseQR{Tv,Ti}) where {Tv,Ti} =
+    SparseQR{Tv,Ti}(copy(getfield(F, :V)), copy(getfield(F, :τ)), copy(getfield(F, :R)),
+                    copy(getfield(F, :prow)), copy(getfield(F, :pcol)), getfield(F, :rank))
+# the factorization in another eltype, with which a product with `Q` is computed for an
+# operand of a wider one; the permutations are shared
+LinearAlgebra.Factorization{T}(F::SparseQR{T}) where {T} = F
+LinearAlgebra.Factorization{T}(F::SparseQR{<:Any,Ti}) where {T,Ti} =
+    SparseQR{T,Ti}(convert(SparseMatrixCSC{T,Ti}, getfield(F, :V)),
+                   convert(Vector{T}, getfield(F, :τ)),
+                   convert(SparseMatrixCSC{T,Ti}, getfield(F, :R)), getfield(F, :prow),
+                   getfield(F, :pcol), getfield(F, :rank))
+
+Base.getproperty(F::SparseQR, name::Symbol) = name === :Q ? SparseQ(F) : getfield(F, name)
+Base.propertynames(F::SparseQR, private::Bool = false) =
+    private ? (:R, :Q, :prow, :pcol, :V, :τ, :rank) : (:R, :Q, :prow, :pcol)
+# the LQ factorization `F'` of the adjoint of the matrix, which `lq` returns
+function Base.getproperty(F::AdjointFactorization{Tv,<:SparseQR{Tv}},
+                          name::Symbol) where {Tv}
+    G = getfield(F, :parent)
+    name === :L && return copy(adjoint(getfield(G, :R)))
+    name === :Q && return SparseQ(F)
+    name === :prow && return getfield(G, :pcol)
+    name === :pcol && return getfield(G, :prow)
+    return getfield(F, name)
+end
+Base.propertynames(F::AdjointFactorization{<:Any,<:SparseQR}, private::Bool = false) =
+    private ? (:L, :Q, :prow, :pcol, :parent) : (:L, :Q, :prow, :pcol)
+
+function Base.show(io::IO, mime::MIME"text/plain", F::SparseQR)
+    summary(io, F)
+    print(io, " of a ", size(F, 1), "×", size(F, 2), " matrix of rank ", getfield(F, :rank))
+    print(io, "\nHouseholder vectors of Q:\n")
+    show(io, mime, getfield(F, :V))
+    print(io, "\nR factor:\n")
+    show(io, mime, getfield(F, :R))
+end
+function Base.show(io::IO, mime::MIME"text/plain",
+                   F::AdjointFactorization{<:Any,<:SparseQR})
+    G = parent(F)
+    summary(io, F)
+    print(io, " of a ", size(F, 1), "×", size(F, 2), " matrix of rank ", getfield(G, :rank))
+    print(io, "\nL factor:\n")
+    show(io, mime, F.L)
+    print(io, "\nHouseholder vectors of Q:\n")
+    show(io, mime, getfield(G, :V))
+end
+
+# The determinant of `Q`, the product of those of its reflectors. A reflector `I - v*τ*v'`
+# that is unitary has `v'v == 2real(τ)/abs2(τ)`, so its determinant `1 - τ*v'v` is
+# `-τ/conj(τ)`, that is -1 for a real `τ` and `-sign(τ)^2` for a complex one.
+sparse_qdet(F::SparseQR{Tv}) where {Tv} =
+    prod(τ -> iszero(τ) ? one(τ) : -sign(τ)^2, getfield(F, :τ); init = one(Tv))
+
+
+# ---- The factorization, a column at a time ----
+
+# `qr(A)` with its keywords checked, in the element type of dense `qr`
+function _sparseqr(A::SparseMatrixCSC{TvA}, tol, ordering) where {TvA}
+    require_one_based_indexing(A)
+    tol === nothing || (tol isa Real && tol >= 0) ||
+        throw(ArgumentError(lazy"`GenericSparseQR` takes as the `tol` of `qr` a nonnegative real number, the norm at or below which a column is treated as zero, not $(repr(tol))"))
+    Tv = LinearAlgebra._qreltype(TvA)
+    q = _column_factor_order(A, nothing, ordering)
+    return _householder_qr(A, Tv, q, _qr_tolerance(A, Tv, tol))
+end
+# The tolerance in the type of the norms that it is compared with, where that is a
+# floating-point type, so that the factorization is compiled once for an eltype. The default
+# is the rule of SPQR, with the `eps` of the arithmetic of the factorization; an arithmetic
+# that has none, and a matrix that stores an Inf or a NaN, take the exact test.
+_qr_tolerance(A, ::Type{Tv}, tol::Real) where {Tv} =
+    real(Tv) <: AbstractFloat ? convert(real(Tv), tol) : tol
+function _qr_tolerance(A::SparseMatrixCSC, ::Type{Tv}, ::Nothing) where {Tv}
+    T = real(Tv)
+    T <: AbstractFloat || return zero(T)
+    largest = zero(T)
+    for j in axes(A, 2)
+        largest = max(largest, convert(T, norm(view(A, :, j))))
+    end
+    return isfinite(largest) ? 20 * sum(size(A)) * eps(T) * largest : zero(T)
+end
+
+# The `eps` of the default relative tolerance of `rank` where this solver factorizes, in the
+# eltype of dense `qr`: the rounding of a `BigFloat` matrix is far below the `eps` of
+# `Float64`, and that of a `Float16` one far above.
+_rank_roundoff(::GenericSparseQR, ::Type{T}) where {T} =
+    _float_eps(real(LinearAlgebra._qreltype(T)))
+_float_eps(::Type{T}) where {T<:AbstractFloat} = eps(T)
+_float_eps(::Type) = eps()
+
+# The reflectors that column k of `B = A[:, q]` needs, on `reach[top:end]`, in an order in
+# which to apply them, where `top` is returned. `rows` are the rows with an entry in the
+# column, and `leftmost_column[i]` is the first column of `B` with an entry in row i.
+#
+# Applying reflector j gives each row that it spans, in the columns after j, the union of
+# their patterns, and its pivot row becomes row j of `R`. By induction that union lies
+# within column j of the Cholesky factor `L` of `BᵀB`: a row of `B` with an entry in column
+# j has its later entries in column j of `BᵀB`, and a row to which an earlier reflector c
+# gave a pattern within column c of `L`, which holds j, has what it holds after j in column
+# j of `L` as well. So reflector j changes column k only where `L[k, j]` is an entry: j is
+# then in the row subtree of k, the columns on the paths of the column elimination tree
+# `parent` from the first column of each row of the column up to k. The columns of a row are
+# a clique of `BᵀB`, hence on one path, so each walk of `_tree_path!` ends at k. The bound
+# holds whichever of its rows a reflector takes as its pivot row, and for columns without a
+# reflector, which merge no rows; it is not tight, so a reflector in the reach may leave the
+# column as it is.
+#
+# A reflector spans rows whose later entries are all in ancestors of its column, so two
+# reflectors of which neither column is an ancestor of the other span no common row, and
+# commute: the order of the row subtree, every column before its ancestors, serves.
+# `column_mark[j] == k` marks a column that is on the stack.
+function _reflector_reach!(reach::Vector{Int}, column_mark::Vector{Int},
+                           parent::Vector{Int}, leftmost_column::Vector{Int}, rows,
+                           positions, k::Int)
+    column_mark[k] = k
+    top = length(reach) + 1
+    # a row of the column has its first column at or before k, on the path to k
+    for position in positions
+        first_column = leftmost_column[rows[position]]
+        top = _tree_path!(reach, column_mark, parent, first_column, k, top)
+    end
+    return top
+end
+
+# The QR factorization of `A[:, q]` in the eltype `Tv`. For column k, the entries of the
+# column are scattered into the dense `work`, whose rows with an entry are `pattern`; the
+# reflectors of its reach are applied, each a sparse dot product and a sparse update that
+# may add rows to the pattern; the entries left in the pivot rows of earlier columns are
+# column k of `R`, and those in the rows that are no pivot row yet make the reflector of
+# column k, by `LinearAlgebra.reflector!`, so that the signs of `R` and `τ` are those of
+# dense `qr`. The first of these rows becomes its pivot row.
+#
+# A column whose remaining entries have a norm of `tol` or less gets no reflector and no
+# pivot row, and its remaining entries are dropped: it is not counted in the rank. A real
+# column with a single remaining entry needs no reflection: the entry is its diagonal entry
+# of `R`, and its `τ` is zero, as dense `qr` leaves the last row. Entries that are exactly
+# zero are stored in neither factor.
+#
+# Rows keep the numbering of `A` until the end, when the pivot rows are numbered first, in
+# the order of their columns, and the others after them: `V` is then unit lower trapezoidal.
+# The columns without a reflector are moved after the others, which makes the leading
+# `rank` columns of `R` upper triangular.
+function _householder_qr(A::SparseMatrixCSC{<:Any,Ti}, ::Type{Tv}, q::Vector{Int},
+                         tol::Real) where {Tv,Ti}
+    m, n = size(A)
+    rows = rowvals(A)
+    values = nonzeros(A)
+    # the tree is built with every column of `q` and every row of `A` checked to be in
+    # bounds, which the loops below rely on
+    parent = _column_elimination_tree(A, q)
+    leftmost_column = zeros(Int, m)
+    @inbounds for k in 1:n, position in nzrange(A, q[k])
+        i = rows[position]
+        leftmost_column[i] == 0 && (leftmost_column[i] = k)
+    end
+    # V has room for the entries that the tree predicts, and R grows as `push!` grows a
+    # vector
+    predicted = _reflector_entries(parent, leftmost_column)
+    predicted < typemax(Ti) || _throw_factor_overflow(Ti, "QR factors")
+    V_colptr = Ti[1]
+    V_rowval = Ti[]
+    V_nzval = Tv[]
+    τ = Tv[]
+    R_colptr = Vector{Ti}(undef, n + 1)
+    R_rowval = Ti[]
+    R_nzval = Tv[]
+    sizehint!(V_rowval, predicted); sizehint!(V_nzval, predicted)
+    sizehint!(R_rowval, nnz(A)); sizehint!(R_nzval, nnz(A))
+    # the pivot row of each reflector, and the reflector that each row and each column has,
+    # or 0
+    pivot_rows = Int[]
+    reflector_of_row = zeros(Int, m)
+    reflector_of_column = zeros(Int, n)
+    zero_value = zero(Tv)
+    unit_value = one(Tv)
+    work = fill!(Vector{Tv}(undef, m), zero_value)
+    row_mark = zeros(Int, m)
+    pattern = Vector{Int}(undef, m)
+    column_mark = zeros(Int, n)
+    reach = Vector{Int}(undef, n)
+    remainder_rows = Vector{Int}(undef, m)
+    remainder = Vector{Tv}(undef, m)
+    for k in 1:n
+        positions = nzrange(A, q[k])
+        top = _reflector_reach!(reach, column_mark, parent, leftmost_column, rows,
+                                positions, k)
+        # A row enters the pattern once, also where a column stores it twice, so the
+        # pattern never holds more than the m rows. This loop checks its bounds.
+        pattern_length = 0
+        for position in positions
+            i = rows[position]
+            if row_mark[i] != k
+                row_mark[i] = k
+                pattern_length += 1
+                pattern[pattern_length] = i
+            end
+            work[i] = values[position]
+        end
+        # `reach` holds columns of the tree, each reflector the rows of earlier patterns,
+        # and a row enters the pattern once
+        @inbounds for t in top:n
+            r = reflector_of_column[reach[t]]
+            (r == 0 || iszero(τ[r])) && continue
+            stored = Int(V_colptr[r]):(Int(V_colptr[r + 1]) - 1)
+            projection = _reflector_dot(V_nzval, V_rowval, stored, work, 1, Tv)
+            iszero(projection) && continue
+            # the adjoint of the reflector is applied, as `Qᴴ` is to the matrix
+            projection = -(conj(τ[r]) * projection)
+            for position in stored
+                i = Int(V_rowval[position])
+                if row_mark[i] != k
+                    row_mark[i] = k
+                    pattern_length += 1
+                    pattern[pattern_length] = i
+                end
+                work[i] = _muladd(V_nzval[position], projection, work[i])
+            end
+        end
+        # column k of R, and what is left for its reflector, the first of its rows first
+        R_colptr[k] = length(R_rowval) + 1
+        remainder_length = 0
+        @inbounds for t in 1:pattern_length
+            i = pattern[t]
+            value = work[i]
+            work[i] = zero_value
+            iszero(value) && continue
+            r = reflector_of_row[i]
+            if r != 0
+                push!(R_rowval, r)
+                push!(R_nzval, value)
+            else
+                remainder_length += 1
+                first_position = remainder_length
+                if remainder_length > 1 && i < remainder_rows[1]
+                    remainder_rows[remainder_length] = remainder_rows[1]
+                    remainder[remainder_length] = remainder[1]
+                    first_position = 1
+                end
+                remainder_rows[first_position] = i
+                remainder[first_position] = value
+            end
+        end
+        # every remaining entry is nonzero, so only a positive tolerance needs their norm
+        remaining = view(remainder, 1:remainder_length)
+        if remainder_length > 0 && (iszero(tol) || !(norm(remaining) <= tol))
+            push!(pivot_rows, remainder_rows[1])
+            r = length(pivot_rows)
+            reflector_of_row[remainder_rows[1]] = r
+            reflector_of_column[k] = r
+            τk = remainder_length == 1 && Tv <: Real ? zero_value :
+                                                       LinearAlgebra.reflector!(remaining)
+            push!(τ, τk)
+            push!(R_rowval, r)
+            push!(R_nzval, remainder[1])
+            push!(V_rowval, remainder_rows[1])
+            push!(V_nzval, unit_value)
+            @inbounds for t in 2:remainder_length
+                iszero(remainder[t]) && continue
+                push!(V_rowval, remainder_rows[t])
+                push!(V_nzval, remainder[t])
+            end
+            # the next column of V, and below of R, can still start at an index of type Ti
+            length(V_rowval) < typemax(Ti) || _throw_factor_overflow(Ti, "QR factors")
+            push!(V_colptr, length(V_rowval) + 1)
+        end
+        length(R_rowval) < typemax(Ti) || _throw_factor_overflow(Ti, "QR factors")
+    end
+    R_colptr[n + 1] = length(R_rowval) + 1
+    rank = length(pivot_rows)
+
+    # the position of each row in `prow`, which a pivot row has already
+    prow = Vector{Ti}(undef, m)
+    row_position = reflector_of_row
+    next_position = rank
+    @inbounds for i in 1:m
+        if row_position[i] == 0
+            next_position += 1
+            row_position[i] = next_position
+        end
+        prow[row_position[i]] = i
+    end
+    @inbounds for position in eachindex(V_rowval)
+        V_rowval[position] = row_position[V_rowval[position]]
+    end
+    # the columns with a reflector first, each kind in the order of the factorization
+    column_order = Vector{Int}(undef, n)
+    dead_position = rank
+    moved = false
+    @inbounds for k in 1:n
+        r = reflector_of_column[k]
+        if r == 0
+            dead_position += 1
+            column_order[dead_position] = k
+        else
+            column_order[r] = k
+            moved |= r != k
+        end
+    end
+    pcol = Vector{Ti}(undef, n)
+    @inbounds for t in 1:n
+        pcol[t] = q[column_order[t]]
+    end
+    # the factors keep no more room than their entries need
+    for v in (V_rowval, V_nzval, R_rowval, R_nzval)
+        sizehint!(v, length(v); shrink = true)
+    end
+    V = _sortrows!(SparseMatrixCSC{Tv,Ti}(m, rank, V_colptr, V_rowval, V_nzval))
+    R = SparseMatrixCSC{Tv,Ti}(min(m, n), n, R_colptr, R_rowval, R_nzval)
+    moved && (R = getindex_cols(R, column_order))
+    return SparseQR{Tv,Ti}(V, τ, _sortrows!(R), prow, pcol, rank)
+end
+
+# The entries that the reflectors hold where every column gets one, from the tree alone: a
+# reflector spans the rows whose first column is its own and those that the reflectors of
+# its children hand up, which is all of theirs but the pivot row. Entries that cancel make
+# it less, and a column without a reflector, which keeps its rows, can make it more.
+function _reflector_entries(parent::Vector{Int}, leftmost_column::Vector{Int})
+    spanned = zeros(Int, length(parent))
+    for k in leftmost_column
+        k == 0 || (spanned[k] += 1)
+    end
+    total = 0
+    # a column comes before its parent
+    for k in eachindex(parent)
+        total += spanned[k]
+        parent[k] == 0 || spanned[k] <= 1 || (spanned[parent[k]] += spanned[k] - 1)
+    end
+    return total
+end
+
+
+# ---- Products with `Q` ----
+
+# From this many columns on, `Q` is applied to a dense matrix through the rows of the
+# transpose of a block of its columns, which `_reflect_rows!` runs down contiguously where
+# `_reflect_column!` gathers the entries of a column: several times faster (measured), for a
+# copy of the block of at most `_REFLECT_BLOCK` columns.
+const _REFLECT_ROWS_MIN = 4
+const _REFLECT_BLOCK = 64
+
+# throws unless the reflectors `V`, `τ` can be applied to an array with `rows` rows
+@inline _check_reflectors(V::SparseMatrixCSC, τ::Vector, rows::Int) =
+    length(τ) == size(V, 2) && size(V, 1) == rows ||
+        throw(DimensionMismatch(lazy"the reflectors of Q have $(size(V, 1)) rows and $(size(V, 2)) columns, but the operand has $rows and there are $(length(τ)) coefficients"))
+
+# `a * b + c`. A fused product and sum saves the temporary of the product for a `BigFloat`,
+# and is slower for a hardware float (both measured), so only the first takes it.
+@inline _muladd(a, b, c) = a * b + c
+@inline _muladd(a::T, b::T, c::T) where {T<:Union{BigFloat,Complex{BigFloat}}} =
+    muladd(a, b, c)
+
+# The product `v' * y` of a reflector, whose stored entries are `stored`, with the column
+# `column` of `Y`, in the eltype `S`. For a hardware float the sum is kept in four parts,
+# which takes its additions off one chain of dependent ones, about a quarter faster
+# (measured), and rounds it in another order than one sum would. The bounds are the
+# caller's: `stored` are entries of a reflector, whose rows are rows of `Y`.
+@inline function _reflector_dot(V_nzval::Vector, V_rowval::Vector, stored::UnitRange{Int},
+                                Y::AbstractVecOrMat, column::Int, ::Type{S}) where {S}
+    sum = zero(S)
+    @inbounds for position in stored
+        sum = _muladd(conj(V_nzval[position]), Y[V_rowval[position], column], sum)
+    end
+    return sum
+end
+@inline function _reflector_dot(V_nzval::Vector, V_rowval::Vector, stored::UnitRange{Int},
+                                Y::AbstractVecOrMat, column::Int,
+                                ::Type{S}) where {S<:BlasFloat}
+    sum1 = sum2 = sum3 = sum4 = zero(S)
+    position = first(stored)
+    @inbounds while position + 3 <= last(stored)
+        sum1 += conj(V_nzval[position]) * Y[V_rowval[position], column]
+        sum2 += conj(V_nzval[position + 1]) * Y[V_rowval[position + 1], column]
+        sum3 += conj(V_nzval[position + 2]) * Y[V_rowval[position + 2], column]
+        sum4 += conj(V_nzval[position + 3]) * Y[V_rowval[position + 3], column]
+        position += 4
+    end
+    @inbounds while position <= last(stored)
+        sum1 += conj(V_nzval[position]) * Y[V_rowval[position], column]
+        position += 1
+    end
+    return (sum1 + sum2) + (sum3 + sum4)
+end
+
+# Overwrite the column `column` of `Y` with `Q * Y[:, column]`, or with `Qᴴ * Y[:, column]`
+# for `adj`, where `Q = H_1 ⋯ H_rank` is given by its reflectors `V` and `τ`: `Q` applies
+# them in decreasing order, and `Qᴴ` in increasing order with `conj(τ)`. `Y` has at least
+# the rows of `V`, in the row order of the factorization, and any eltype that its eltype
+# promotes to.
+function _reflect_column!(Y::AbstractVecOrMat, column::Int, V::SparseMatrixCSC, τ::Vector,
+                          adj::Bool)
+    V_colptr = getcolptr(V)
+    V_rowval = rowvals(V)
+    V_nzval = nonzeros(V)
+    count = length(τ)
+    S = promote_type(eltype(V), eltype(Y))
+    # the rows of `V` are rows of `Y`, and `V` has a column for each coefficient
+    _check_reflectors(V, τ, size(V, 1))
+    checkbounds(Y, 1:size(V, 1), column)
+    @inbounds for r in (adj ? (1:1:count) : (count:-1:1))
+        τr = τ[r]
+        iszero(τr) && continue
+        stored = Int(V_colptr[r]):(Int(V_colptr[r + 1]) - 1)
+        projection = _reflector_dot(V_nzval, V_rowval, stored, Y, column, S)
+        iszero(projection) && continue
+        projection = -((adj ? conj(τr) : τr) * projection)
+        for position in stored
+            i = V_rowval[position]
+            Y[i, column] = _muladd(V_nzval[position], projection, Y[i, column])
+        end
+    end
+    return Y
+end
+
+# Overwrite `C` with `C * Q`, or with `C * Qᴴ` for `adj`. With `transposed`, `C` holds the
+# transpose of a matrix `B`, and is overwritten with that of `Q * B`, or of `Qᴴ * B` for
+# `adj`: `C * transpose(Q)` and `C * conj(Q)`, in which the reflectors are conjugated.
+# `C * Q` and `C * conj(Q)` apply the reflectors in increasing order from the right, the
+# other two in decreasing order, each to the columns of `C` that it spans, which are
+# contiguous; `adj` takes `conj(τ)`. A transposed column gets the arithmetic of
+# `_reflect_column!`, to the bit.
+function _reflect_rows!(C::AbstractMatrix, V::SparseMatrixCSC, τ::Vector, adj::Bool,
+                        transposed::Bool = false)
+    V_colptr = getcolptr(V)
+    V_rowval = rowvals(V)
+    V_nzval = nonzeros(V)
+    count = length(τ)
+    row_count = size(C, 1)
+    # the rows of `V` are columns of `C`
+    _check_reflectors(V, τ, size(C, 2))
+    S = promote_type(eltype(V), eltype(C))
+    projection = Vector{S}(undef, row_count)
+    @inbounds for r in (adj == transposed ? (1:1:count) : (count:-1:1))
+        τr = τ[r]
+        iszero(τr) && continue
+        stored = Int(V_colptr[r]):(Int(V_colptr[r + 1]) - 1)
+        fill!(projection, zero(S))
+        for position in stored
+            j = V_rowval[position]
+            v = transposed ? conj(V_nzval[position]) : V_nzval[position]
+            for i in 1:row_count
+                projection[i] = _muladd(C[i, j], v, projection[i])
+            end
+        end
+        τr = adj ? conj(τr) : τr
+        for i in 1:row_count
+            projection[i] = -(projection[i] * τr)
+        end
+        for position in stored
+            j = V_rowval[position]
+            v = transposed ? V_nzval[position] : conj(V_nzval[position])
+            # a row whose projection is zero stays as it is, also in the sign of a zero, as
+            # `_reflect_column!` leaves a column
+            for i in 1:row_count
+                c = C[i, j]
+                C[i, j] = ifelse(iszero(projection[i]), c, _muladd(projection[i], v, c))
+            end
+        end
+    end
+    return C
+end
+
+# a block for the transpose of up to `_REFLECT_BLOCK` of `columns` columns with `rows` rows
+_reflect_block(::Type{T}, columns::Int, rows::Int) where {T} =
+    Matrix{T}(undef, min(columns, _REFLECT_BLOCK), rows)
+
+# `op` is only compared, and is left unspecialized: the shared layer passes one that it does
+# not know at compile time, and a call that had to pick a specialization for it would not
+# trim.
+function sparse_qmul!(B::StridedVecOrMat{T}, F::SparseQR{T}, op) where {T}
+    require_one_based_indexing(B)
+    V = getfield(F, :V)
+    τ = getfield(F, :τ)
+    m = size(V, 1)
+    size(B, 1) == m ||
+        throw(DimensionMismatch(lazy"Q is $m×$m, but the operand has $(size(B, 1)) rows"))
+    columns = size(B, 2)
+    if columns < _REFLECT_ROWS_MIN
+        for column in 1:columns
+            _reflect_column!(B, column, V, τ, op === adjoint)
+        end
+        return B
+    end
+    # a block of columns at a time, transposed
+    block = _reflect_block(T, columns, m)
+    for first_column in 1:_REFLECT_BLOCK:columns
+        count = min(_REFLECT_BLOCK, columns - first_column + 1)
+        rows_of_block = view(block, 1:count, :)
+        for t in 1:count, i in 1:m
+            rows_of_block[t, i] = B[i, first_column + t - 1]
+        end
+        _reflect_rows!(rows_of_block, V, τ, op === adjoint, true)
+        for t in 1:count, i in 1:m
+            B[i, first_column + t - 1] = rows_of_block[t, i]
+        end
+    end
+    return B
+end
+function sparse_rmulq!(C::StridedMatrix{T}, F::SparseQR{T}, op) where {T}
+    require_one_based_indexing(C)
+    V = getfield(F, :V)
+    size(C, 2) == size(V, 1) ||
+        throw(DimensionMismatch(lazy"Q is $(size(V, 1))×$(size(V, 1)), but the operand has $(size(C, 2)) columns"))
+    return _reflect_rows!(C, V, getfield(F, :τ), op === adjoint)
+end
+
+
+# ---- Solves with the factorization ----
+
+# A `SparseQR` is a `SparseFactorization`, which takes `\`, `/` and `ldiv!` from this, with
+# the sparse right-hand sides solved a block of dense columns at a time. It solves in the
+# eltype of `X` and `B`, which may be wider than that of `F`, as `sparse_ldiv_widens`
+# declares. `A^T == conj(A')`, so a transposed solve is a conjugated adjoint solve.
+function sparse_ldiv!(X::StridedVecOrMat{T}, F::SparseQR, B::StridedVecOrMat{T}, op::Op;
+                      workspace::Union{Nothing,_ScratchWorkspace} = nothing) where {T,Op}
+    require_one_based_indexing(X, B)
+    m, n = op === identity ? size(F) : reverse(size(F))
+    size(B, 1) == m ||
+        throw(DimensionMismatch(lazy"the factorization solves for $m rows, but the right-hand side has $(size(B, 1))"))
+    size(X, 1) == n && size(X, 2) == size(B, 2) ||
+        throw(DimensionMismatch(lazy"the output has size $(size(X)), but the solution has $n rows and $(size(B, 2)) columns"))
+    # the right-hand side is read while the workspace is written
+    _checkworkspace(workspace, B)
+    y = _scratch(workspace, T, max(m, n))
+    op === identity && return _least_squares_solve!(X, F, B, y)
+    (op === adjoint || eltype(F) <: Real) && return _minimum_norm_solve!(X, F, B, y)
+    return conj!(_minimum_norm_solve!(X, F, conj(B), y))
+end
+sparse_ldiv_widens(::SparseQR) = true
+# the workspace holds the vector in which a solve permutes a column of the right-hand side
+sparse_workspace(F::SparseQR{Tv}) where {Tv} =
+    _ScratchWorkspace(Vector{Tv}(undef, max(size(F)...)))
+
+# the leading `rank` columns of `R`, which are upper triangular with a nonzero diagonal
+_leading_triangle(F::SparseQR) = view(getfield(F, :R), :, 1:getfield(F, :rank))
+
+# Throws unless `X`, `B` and the scratch vector `y` have the rows that a solve with `F`, or
+# for `adjoint` with its adjoint, reads and writes, with as many columns as each other. The
+# solves below index them without checks; `prow` and `pcol` are permutations of the rows and
+# the columns, and `V` and `R` have the rows and columns of `F`.
+@inline function _check_solve_sizes(X, F::SparseQR, B, y::Vector, adj::Bool)
+    m, n = adj ? reverse(size(F)) : size(F)
+    size(B, 1) == m && size(X, 1) == n && size(X, 2) == size(B, 2) &&
+        length(y) >= max(m, n) ||
+        throw(DimensionMismatch(lazy"a solve with a $(size(F, 1))×$(size(F, 2)) factorization got a right-hand side of size $(size(B)), an output of size $(size(X)) and $(length(y)) elements of scratch space"))
+    return nothing
+end
+
+# The least-squares solution of `A * X = B`, a basic one where `A` is rank deficient or
+# wide: with `A[prow, pcol] = Q * R`, the leading triangle of `R` is solved with the first
+# `rank` entries of `Qᴴ * B[prow, :]`, and the solution is zero in the columns of `A`
+# without a reflector. A few columns are solved one at a time in `y`; more go a block at a
+# time through the rows of the transpose of the block. Either reads the columns of `B`
+# before it writes those of `X`, so `X` may be `B`.
+function _least_squares_solve!(X::AbstractVecOrMat, F::SparseQR, B::AbstractVecOrMat,
+                               y::Vector)
+    _check_solve_sizes(X, F, B, y, false)
+    m, n = size(F)
+    V = getfield(F, :V)
+    τ = getfield(F, :τ)
+    prow = getfield(F, :prow)
+    pcol = getfield(F, :pcol)
+    rank = getfield(F, :rank)
+    triangle = _leading_triangle(F)
+    solved = view(y, 1:rank)
+    columns = size(B, 2)
+    blocked = columns >= _REFLECT_ROWS_MIN
+    block = blocked ? _reflect_block(eltype(y), columns, m) : nothing
+    step = blocked ? _REFLECT_BLOCK : 1
+    @inbounds for first_column in 1:step:columns
+        count = min(step, columns - first_column + 1)
+        if block !== nothing
+            rows_of_block = view(block, 1:count, :)
+            for t in 1:count, i in 1:m
+                rows_of_block[t, i] = B[prow[i], first_column + t - 1]
+            end
+            _reflect_rows!(rows_of_block, V, τ, true, true)
+        end
+        for t in 1:count
+            column = first_column + t - 1
+            if block === nothing
+                for i in 1:m
+                    y[i] = B[prow[i], column]
+                end
+                _reflect_column!(y, 1, V, τ, true)
+            else
+                for j in 1:rank
+                    y[j] = block[t, j]
+                end
+            end
+            rank == 0 || _trimatdiv!(solved, true, false, identity, triangle, solved)
+            for j in 1:rank
+                X[pcol[j], column] = y[j]
+            end
+            for j in (rank + 1):n
+                X[pcol[j], column] = zero(eltype(X))
+            end
+        end
+    end
+    return X
+end
+
+# The least-squares solution of minimum norm of `A' * X = B`: with `A' = P * R' * Q' * P'`
+# for the permutations of `pcol` and `prow`, `X[prow, :] = Q * [W; 0]`, where `W` is the
+# least-squares solution of `R[1:rank, :]' * W = B[pcol, :]`. Those rows of `R` have full
+# rank. With a reflector in every column they are a triangle, which is solved by
+# substitution; otherwise their own factorization solves them. The columns go one at a time
+# or a block at a time, as in `_least_squares_solve!`, and `X` may be `B`.
+function _minimum_norm_solve!(X::AbstractVecOrMat, F::SparseQR, B::AbstractVecOrMat,
+                              y::Vector)
+    _check_solve_sizes(X, F, B, y, true)
+    m, n = size(F)
+    V = getfield(F, :V)
+    τ = getfield(F, :τ)
+    prow = getfield(F, :prow)
+    pcol = getfield(F, :pcol)
+    rank = getfield(F, :rank)
+    W = rank < n ? _rows_least_squares(F, B) : nothing
+    triangle = _leading_triangle(F)
+    solved = view(y, 1:rank)
+    columns = size(B, 2)
+    blocked = columns >= _REFLECT_ROWS_MIN
+    block = blocked ? _reflect_block(eltype(y), columns, m) : nothing
+    step = blocked ? _REFLECT_BLOCK : 1
+    @inbounds for first_column in 1:step:columns
+        count = min(step, columns - first_column + 1)
+        for t in 1:count
+            column = first_column + t - 1
+            if W === nothing
+                for j in 1:n
+                    y[j] = B[pcol[j], column]
+                end
+                rank == 0 || _trimatdiv!(solved, true, false, adjoint, triangle, solved)
+            else
+                for j in 1:rank
+                    y[j] = W[j, column]
+                end
+            end
+            if block === nothing
+                for i in (rank + 1):m
+                    y[i] = zero(eltype(y))
+                end
+                _reflect_column!(y, 1, V, τ, false)
+                for i in 1:m
+                    X[prow[i], column] = y[i]
+                end
+            else
+                for j in 1:rank
+                    block[t, j] = y[j]
+                end
+                for i in (rank + 1):m
+                    block[t, i] = zero(eltype(y))
+                end
+            end
+        end
+        if block !== nothing
+            rows_of_block = view(block, 1:count, :)
+            _reflect_rows!(rows_of_block, V, τ, false, true)
+            for t in 1:count, i in 1:m
+                X[prow[i], first_column + t - 1] = rows_of_block[t, i]
+            end
+        end
+    end
+    return X
+end
+
+# The QR factorization of `R[1:rank, :]'`, which has full column rank and is not a triangle
+# where `rank < n`: computed by the first solve that needs it, and kept. It does not treat
+# any of its columns as zero.
+function _row_factorization(F::SparseQR{Tv,Ti}) where {Tv,Ti}
+    lazy = getfield(F, :rows)
+    G = @atomic :acquire lazy.factorization
+    G === nothing || return G
+    n = size(F, 2)
+    rank = getfield(F, :rank)
+    # the rows of `R` past `rank` are empty, so the leading columns of its adjoint hold all
+    # of its entries
+    Rᴴ = copy(adjoint(getfield(F, :R)))
+    rows = SparseMatrixCSC{Tv,Ti}(n, rank, resize!(getcolptr(Rᴴ), rank + 1), rowvals(Rᴴ),
+                                  nonzeros(Rᴴ))
+    G = _sparseqr(rows, 0, :auto)
+    @atomic :release lazy.factorization = G
+    return G
+end
+# the least-squares solution `W` of `R[1:rank, :]' * W = B[pcol, :]`
+function _rows_least_squares(F::SparseQR, B::AbstractVecOrMat)
+    n = size(F, 2)
+    pcol = getfield(F, :pcol)
+    rank = getfield(F, :rank)
+    C = Matrix{eltype(B)}(undef, n, size(B, 2))
+    # `B` has the n columns of `F` as rows, which the caller has checked
+    @inbounds for column in axes(B, 2), j in 1:n
+        C[j, column] = B[pcol[j], column]
+    end
+    W = Matrix{eltype(B)}(undef, rank, size(B, 2))
+    return _least_squares_solve!(W, _row_factorization(F), C, Vector{eltype(B)}(undef, n))
+end

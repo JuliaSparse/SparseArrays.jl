@@ -46,7 +46,7 @@ public sparse!, spzeros!, sparselu, SparseLU, BTFPermutation,
     sparse_ldiv, sparse_ldiv_widens, sparse_refactorize!,
     sparse_logabsdet, sparse_det, sparse_rank, sparse_rcond, rcond, sparse_workspace,
     sparse_lowrankupdate!, sparse_lowrankdowndate!, SparseQ, sparse_qmul!, sparse_rmulq!,
-    sparse_qdet,
+    sparse_qdet, GenericSparseQR, SparseQR,
     SparseOrdering, SymmetricOrdering, ColumnOrdering, ordering_permute!, default_ordering
 
 # helper function needed in sparsematrix, sparsevector and higherorderfns
@@ -501,6 +501,7 @@ include("solve.jl")
 include("btfperm.jl")
 include("sparselu.jl")
 include("symbolic.jl")
+include("sparseqr.jl")
 
 # the default solvers that the project's preferences choose, see `solvers.jl`
 const _PROJECT_SOLVERS = _projectsolvers()

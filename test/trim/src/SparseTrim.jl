@@ -356,6 +356,25 @@ function solver_interface()
     return bad
 end
 
+# The factorizations written in Julia, of matrices that no other solver takes. They have
+# fewer columns than the solvers order, since the app does not bundle the libraries of
+# SuiteSparse.jl's orderings.
+# `qr`, of a matrix whose dense `qr` is not LAPACK's, here one of `Float16` with `Int16`
+# indices: its least-squares solution, the solution of minimum norm through `lq`, and the
+# rank. The matrix is not one of `BigFloat`, since LinearAlgebra's `norm` of a `BigFloat`
+# vector, which a reflector takes, does not trim.
+function generic_factorizations()
+    close(x, y) = maximum(abs, x - y) < 0.01
+    A = sparse(Int16[1, 2, 2, 3], Int16[1, 1, 2, 2], Float16[1, 1, 1, 1], 3, 2)
+    bad = 0
+    F = qr(A)
+    bad += check(F isa SparseArrays.SparseQR{Float16,Int16} && close(F.Q * F.R, A[F.prow, F.pcol]))
+    bad += check(close(F \ Float16[1, 2, 1], [1, 1]) && close(A \ Float16[1, 2, 1], [1, 1]))
+    W = sparse(Int16[1, 1, 2, 2], Int16[1, 2, 2, 3], Float16[1, 1, 1, 1], 2, 3)
+    bad += check(close(lq(W) \ Float16[3, 3], [1, 2, 1]) && rank(A) == 2)
+    return bad
+end
+
 function inplace()
     A = sparse([1, 2, 3, 3], [1, 2, 1, 3], [2.0, 3.0, 4.0, 5.0], 3, 3)
     x = [1.0, 1.0, 1.0]
@@ -461,7 +480,8 @@ end
 function @main(args::Vector{String})::Cint
     bad = dense_cat() + sparse_cat() + construction() + indexing() + algebra() +
         structure() + transposing() + vectors() + eltypes() + wrappers() + triangular() + inplace() +
-        kernels() + search() + reshaping() + broadcasting() + equality() + sparse_rhs() + solver_interface()
+        kernels() + search() + reshaping() + broadcasting() + equality() + sparse_rhs() + solver_interface() +
+        generic_factorizations()
     println(Core.stdout, bad == 0 ? "ok" : "$bad checks failed")
     return bad == 0 ? 0 : 1
 end
