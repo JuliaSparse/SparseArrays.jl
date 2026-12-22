@@ -372,6 +372,10 @@ function generic_factorizations()
     bad += check(close(F \ Float16[1, 2, 1], [1, 1]) && close(A \ Float16[1, 2, 1], [1, 1]))
     W = sparse(Int16[1, 1, 2, 2], Int16[1, 2, 2, 3], Float16[1, 1, 1, 1], 2, 3)
     bad += check(close(lq(W) \ Float16[3, 3], [1, 2, 1]) && rank(A) == 2)
+    # a wide matrix has fewer reflectors than columns, so its adjoint solves with the
+    # factorization of the rows of `R`, which the first solve computes and keeps
+    G = qr(W)
+    bad += check(close(G' \ Float16[1, 2, 1], [1, 1]) && close(G' \ Float16[2, 4, 2], [2, 2]))
     return bad
 end
 

@@ -80,6 +80,13 @@ end
     @test F \ B == reduce(hcat, [F \ B[:, j] for j in 1:5])
     @test F' \ B[1:4, :] == reduce(hcat, [F' \ B[1:4, j] for j in 1:5])
     @test F.Q * B == reduce(hcat, [F.Q * B[:, j] for j in 1:5])
+    # a workspace serves a vector and a matrix right-hand side, without allocating
+    ws = SparseArrays.sparse_workspace(F)
+    x, X = zeros(ComplexF64, 4), zeros(ComplexF64, 4, 5)
+    @test ldiv!(X, F, B; workspace=ws) == F \ B && ldiv!(x, F, b; workspace=ws) == F \ b
+    @test allocated_bytes(ldiv!, x, F, b; workspace=ws) == 0
+    @test allocated_bytes(ldiv!, X, F, B; workspace=ws) == 0
+    @test allocated_bytes(ldiv!, B, F', X; workspace=ws) == 0
 end
 
 @testset "lq, the minimum-norm solution of a wide matrix, and factorize" begin

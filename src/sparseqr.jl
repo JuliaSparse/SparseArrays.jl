@@ -135,10 +135,11 @@ whatever the rank; when `rank(F) < n` the first such solve factorizes the rows o
 `F` keeps that factorization for the later ones. `F'` is
 the LQ factorization of `A'` that `lq` returns, with the properties `L`, `Q`, `prow` and
 `pcol`, such that `F'.L * F'.Q ≈ A'[F'.prow, F'.pcol]`. A sparse `B` gives a sparse
-solution. `ldiv!(x, F, b; workspace)` with the workspace that
-[`SparseArrays.sparse_workspace`](@ref)`(F)` returns solves without allocating for a vector
-or a matrix of fewer than four columns; more columns are solved a block at a time, in a
-copy of the block.
+solution. `ldiv!(X, F, B; workspace)` with the workspace that
+[`SparseArrays.sparse_workspace`](@ref)`(F)` returns solves without allocating, for a
+vector and for a matrix, once the workspace has grown to a right-hand side of four columns
+or more, which is solved a block of columns at a time; a solve with `F'` where
+`rank(F) < n` allocates.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
@@ -182,6 +183,8 @@ sparse_rank(F::SparseQR) = getfield(F, :rank)
 LinearAlgebra.aliasparts(F::SparseQR) =
     (LinearAlgebra.aliasparts(getfield(F, :V))..., getfield(F, :τ),
      LinearAlgebra.aliasparts(getfield(F, :R))..., getfield(F, :prow), getfield(F, :pcol))
+# A copy, and a factorization in another eltype, start without the factorization of the
+# rows of `R`, which no property returns: `aliasparts` lists the arrays a caller can reach.
 Base.copy(F::SparseQR{Tv,Ti}) where {Tv,Ti} =
     SparseQR{Tv,Ti}(copy(getfield(F, :V)), copy(getfield(F, :τ)), copy(getfield(F, :R)),
                     copy(getfield(F, :prow)), copy(getfield(F, :pcol)), getfield(F, :rank))
@@ -601,8 +604,13 @@ end
 # other two in decreasing order, each to the columns of `C` that it spans, which are
 # contiguous; `adj` takes `conj(τ)`. A transposed column gets the arithmetic of
 # `_reflect_column!`, to the bit.
+_reflect_rows!(C::AbstractMatrix, V::SparseMatrixCSC, τ::Vector, adj::Bool,
+               transposed::Bool = false) =
+    _reflect_rows!(C, V, τ, adj, transposed,
+                   Vector{promote_type(eltype(V), eltype(C))}(undef, size(C, 1)))
+# `projection` is scratch space: a number of the eltype of the product for each row of `C`
 function _reflect_rows!(C::AbstractMatrix, V::SparseMatrixCSC, τ::Vector, adj::Bool,
-                        transposed::Bool = false)
+                        transposed::Bool, projection::Vector{S}) where {S}
     V_colptr = getcolptr(V)
     V_rowval = rowvals(V)
     V_nzval = nonzeros(V)
@@ -610,13 +618,15 @@ function _reflect_rows!(C::AbstractMatrix, V::SparseMatrixCSC, τ::Vector, adj::
     row_count = size(C, 1)
     # the rows of `V` are columns of `C`
     _check_reflectors(V, τ, size(C, 2))
-    S = promote_type(eltype(V), eltype(C))
-    projection = Vector{S}(undef, row_count)
+    length(projection) >= row_count ||
+        throw(DimensionMismatch(lazy"the scratch space holds $(length(projection)) numbers, but the operand has $row_count rows"))
     @inbounds for r in (adj == transposed ? (1:1:count) : (count:-1:1))
         τr = τ[r]
         iszero(τr) && continue
         stored = Int(V_colptr[r]):(Int(V_colptr[r + 1]) - 1)
-        fill!(projection, zero(S))
+        for i in 1:row_count
+            projection[i] = zero(S)
+        end
         for position in stored
             j = V_rowval[position]
             v = transposed ? conj(V_nzval[position]) : V_nzval[position]
@@ -689,12 +699,49 @@ end
 
 # ---- Solves with the factorization ----
 
+# The workspace of a `SparseQR`: the vector `y` in which a solve permutes a column of the
+# right-hand side, and for a right-hand side of `_REFLECT_ROWS_MIN` columns or more the
+# `block` that holds the transpose of up to `_REFLECT_BLOCK` of them, with the scratch space
+# `projection` of `_reflect_rows!`. The block is made by the first solve that needs it, and
+# replaced by a larger one where a later solve needs more.
+mutable struct _SparseQRWorkspace{T}
+    const y::Vector{T}
+    block::Matrix{T}
+    const projection::Vector{T}
+end
+LinearAlgebra.aliasparts(ws::_SparseQRWorkspace) = (ws.y, ws.block, ws.projection)
+sparse_workspace(F::SparseQR{Tv}) where {Tv} =
+    _SparseQRWorkspace(Vector{Tv}(undef, max(size(F)...)), Matrix{Tv}(undef, 0, 0), Tv[])
+
+# The vector, the block and the scratch space with which `columns` columns are solved in the
+# eltype `T`, the vector of length `len` and the block of `rows` columns: those of a
+# workspace of that eltype, grown where they are too small, and otherwise new ones. A few
+# columns are solved without a block, which is then left as it is, or empty.
+function _solve_buffers(ws::_SparseQRWorkspace{T}, ::Type{T}, len::Int, rows::Int,
+                        columns::Int) where {T}
+    length(ws.y) >= len || resize!(ws.y, len)
+    columns < _REFLECT_ROWS_MIN && return ws.y, ws.block, ws.projection
+    count = min(columns, _REFLECT_BLOCK)
+    if size(ws.block, 1) < count || size(ws.block, 2) < rows
+        ws.block = Matrix{T}(undef, max(count, size(ws.block, 1)),
+                             max(rows, size(ws.block, 2)))
+    end
+    length(ws.projection) >= count || resize!(ws.projection, count)
+    return ws.y, ws.block, ws.projection
+end
+function _solve_buffers(ws, ::Type{T}, len::Int, rows::Int, columns::Int) where {T}
+    blocked = columns >= _REFLECT_ROWS_MIN
+    count = blocked ? min(columns, _REFLECT_BLOCK) : 0
+    block = Matrix{T}(undef, count, blocked ? rows : 0)
+    return Vector{T}(undef, len), block, Vector{T}(undef, count)
+end
+
 # A `SparseQR` is a `SparseFactorization`, which takes `\`, `/` and `ldiv!` from this, with
 # the sparse right-hand sides solved a block of dense columns at a time. It solves in the
 # eltype of `X` and `B`, which may be wider than that of `F`, as `sparse_ldiv_widens`
 # declares. `A^T == conj(A')`, so a transposed solve is a conjugated adjoint solve.
 function sparse_ldiv!(X::StridedVecOrMat{T}, F::SparseQR, B::StridedVecOrMat{T}, op::Op;
-                      workspace::Union{Nothing,_ScratchWorkspace} = nothing) where {T,Op}
+                      workspace::Union{Nothing,_SparseQRWorkspace} = nothing) where {T,Op}
     require_one_based_indexing(X, B)
     m, n = op === identity ? size(F) : reverse(size(F))
     size(B, 1) == m ||
@@ -703,28 +750,32 @@ function sparse_ldiv!(X::StridedVecOrMat{T}, F::SparseQR, B::StridedVecOrMat{T},
         throw(DimensionMismatch(lazy"the output has size $(size(X)), but the solution has $n rows and $(size(B, 2)) columns"))
     # the right-hand side is read while the workspace is written
     _checkworkspace(workspace, B)
-    y = _scratch(workspace, T, max(m, n))
-    op === identity && return _least_squares_solve!(X, F, B, y)
-    (op === adjoint || eltype(F) <: Real) && return _minimum_norm_solve!(X, F, B, y)
-    return conj!(_minimum_norm_solve!(X, F, conj(B), y))
+    buffers = _solve_buffers(workspace, T, max(m, n), size(F, 1), size(B, 2))
+    op === identity && return _least_squares_solve!(X, F, B, buffers...)
+    op === adjoint || eltype(F) <: Real || return conj!(
+        _minimum_norm_solve!(X, F, conj(B), buffers...))
+    return _minimum_norm_solve!(X, F, B, buffers...)
 end
 sparse_ldiv_widens(::SparseQR) = true
-# the workspace holds the vector in which a solve permutes a column of the right-hand side
-sparse_workspace(F::SparseQR{Tv}) where {Tv} =
-    _ScratchWorkspace(Vector{Tv}(undef, max(size(F)...)))
 
 # the leading `rank` columns of `R`, which are upper triangular with a nonzero diagonal
 _leading_triangle(F::SparseQR) = view(getfield(F, :R), :, 1:getfield(F, :rank))
 
-# Throws unless `X`, `B` and the scratch vector `y` have the rows that a solve with `F`, or
-# for `adjoint` with its adjoint, reads and writes, with as many columns as each other. The
-# solves below index them without checks; `prow` and `pcol` are permutations of the rows and
-# the columns, and `V` and `R` have the rows and columns of `F`.
-@inline function _check_solve_sizes(X, F::SparseQR, B, y::Vector, adj::Bool)
+# Throws unless `X`, `B`, the scratch vector `y` and the `block` have the rows and columns
+# that a solve with `F`, or for `adj` with its adjoint, reads and writes: `X` and `B` as
+# many columns as each other, and the block, for a `blocked` solve, a row for each of up to
+# `_REFLECT_BLOCK` of them and a column for each row of `F`. The solves below index them
+# without checks; `prow` and `pcol` are permutations of the rows and the columns, and `V`
+# and `R` have the rows and columns of `F`.
+@inline function _check_solve_sizes(X, F::SparseQR, B, y::Vector, block::Matrix,
+                                    blocked::Bool, adj::Bool)
     m, n = adj ? reverse(size(F)) : size(F)
     size(B, 1) == m && size(X, 1) == n && size(X, 2) == size(B, 2) &&
         length(y) >= max(m, n) ||
         throw(DimensionMismatch(lazy"a solve with a $(size(F, 1))×$(size(F, 2)) factorization got a right-hand side of size $(size(B)), an output of size $(size(X)) and $(length(y)) elements of scratch space"))
+    !blocked || (size(block, 1) >= min(size(B, 2), _REFLECT_BLOCK) &&
+                 size(block, 2) >= size(F, 1)) ||
+        throw(DimensionMismatch(lazy"a solve of $(size(B, 2)) columns with a factorization of $(size(F, 1)) rows got a block of size $(size(block))"))
     return nothing
 end
 
@@ -735,8 +786,9 @@ end
 # time through the rows of the transpose of the block. Either reads the columns of `B`
 # before it writes those of `X`, so `X` may be `B`.
 function _least_squares_solve!(X::AbstractVecOrMat, F::SparseQR, B::AbstractVecOrMat,
-                               y::Vector)
-    _check_solve_sizes(X, F, B, y, false)
+                               y::Vector, block::Matrix, projection::Vector)
+    blocked = size(B, 2) >= _REFLECT_ROWS_MIN
+    _check_solve_sizes(X, F, B, y, block, blocked, false)
     m, n = size(F)
     V = getfield(F, :V)
     τ = getfield(F, :τ)
@@ -746,21 +798,19 @@ function _least_squares_solve!(X::AbstractVecOrMat, F::SparseQR, B::AbstractVecO
     triangle = _leading_triangle(F)
     solved = view(y, 1:rank)
     columns = size(B, 2)
-    blocked = columns >= _REFLECT_ROWS_MIN
-    block = blocked ? _reflect_block(eltype(y), columns, m) : nothing
     step = blocked ? _REFLECT_BLOCK : 1
     @inbounds for first_column in 1:step:columns
         count = min(step, columns - first_column + 1)
-        if block !== nothing
-            rows_of_block = view(block, 1:count, :)
+        if blocked
+            rows_of_block = view(block, 1:count, 1:m)
             for t in 1:count, i in 1:m
                 rows_of_block[t, i] = B[prow[i], first_column + t - 1]
             end
-            _reflect_rows!(rows_of_block, V, τ, true, true)
+            _reflect_rows!(rows_of_block, V, τ, true, true, projection)
         end
         for t in 1:count
             column = first_column + t - 1
-            if block === nothing
+            if !blocked
                 for i in 1:m
                     y[i] = B[prow[i], column]
                 end
@@ -789,8 +839,9 @@ end
 # substitution; otherwise their own factorization solves them. The columns go one at a time
 # or a block at a time, as in `_least_squares_solve!`, and `X` may be `B`.
 function _minimum_norm_solve!(X::AbstractVecOrMat, F::SparseQR, B::AbstractVecOrMat,
-                              y::Vector)
-    _check_solve_sizes(X, F, B, y, true)
+                              y::Vector, block::Matrix, projection::Vector)
+    blocked = size(B, 2) >= _REFLECT_ROWS_MIN
+    _check_solve_sizes(X, F, B, y, block, blocked, true)
     m, n = size(F)
     V = getfield(F, :V)
     τ = getfield(F, :τ)
@@ -801,8 +852,6 @@ function _minimum_norm_solve!(X::AbstractVecOrMat, F::SparseQR, B::AbstractVecOr
     triangle = _leading_triangle(F)
     solved = view(y, 1:rank)
     columns = size(B, 2)
-    blocked = columns >= _REFLECT_ROWS_MIN
-    block = blocked ? _reflect_block(eltype(y), columns, m) : nothing
     step = blocked ? _REFLECT_BLOCK : 1
     @inbounds for first_column in 1:step:columns
         count = min(step, columns - first_column + 1)
@@ -818,7 +867,7 @@ function _minimum_norm_solve!(X::AbstractVecOrMat, F::SparseQR, B::AbstractVecOr
                     y[j] = W[j, column]
                 end
             end
-            if block === nothing
+            if !blocked
                 for i in (rank + 1):m
                     y[i] = zero(eltype(y))
                 end
@@ -835,9 +884,9 @@ function _minimum_norm_solve!(X::AbstractVecOrMat, F::SparseQR, B::AbstractVecOr
                 end
             end
         end
-        if block !== nothing
-            rows_of_block = view(block, 1:count, :)
-            _reflect_rows!(rows_of_block, V, τ, false, true)
+        if blocked
+            rows_of_block = view(block, 1:count, 1:m)
+            _reflect_rows!(rows_of_block, V, τ, false, true, projection)
             for t in 1:count, i in 1:m
                 X[prow[i], first_column + t - 1] = rows_of_block[t, i]
             end
@@ -875,5 +924,6 @@ function _rows_least_squares(F::SparseQR, B::AbstractVecOrMat)
         C[j, column] = B[pcol[j], column]
     end
     W = Matrix{eltype(B)}(undef, rank, size(B, 2))
-    return _least_squares_solve!(W, _row_factorization(F), C, Vector{eltype(B)}(undef, n))
+    buffers = _solve_buffers(nothing, eltype(B), n, n, size(B, 2))
+    return _least_squares_solve!(W, _row_factorization(F), C, buffers...)
 end
