@@ -21,13 +21,19 @@ const _SuiteSparse = Base.PkgId(Base.UUID("4607b0f0-06f3-5cda-b6b1-a6196a1729e9"
 # already loading.
 function _load_suitesparse(pkg::Base.PkgId)
     pkg == Base.PkgId(SparseArrays) || return
+    invokelatest(_require_suitesparse)
+    return
+end
+
+# The loader is called dynamically, so that invalidating its code leaves this compiled.
+function _require_suitesparse()
     @lock Base.require_lock haskey(Base.package_locks, _SuiteSparse) && return
-    if Base.locate_package(_SuiteSparse) !== nothing
-        Base.generating_output(true) && _precompile_suitesparse()
-        Base.require(_SuiteSparse)
+    if invokelatest(Base.locate_package, _SuiteSparse) !== nothing
+        Base.generating_output(true) && invokelatest(_precompile_suitesparse)
+        invokelatest(Base.require, _SuiteSparse)
     elseif !Base.generating_output(true)
         # the environment does not reach Julia's stdlibs
-        Base.require_stdlib(_SuiteSparse)
+        invokelatest(Base.require_stdlib, _SuiteSparse)
     end
     return
 end
