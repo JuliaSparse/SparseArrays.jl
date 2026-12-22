@@ -84,7 +84,8 @@ solvers plug into and the methods of `cholesky`, `ldlt` and `qr`; `btfperm.jl` h
 solve and LU behind `\` with a sparse right-hand side, and `lu` of an eltype that no solver
 takes; `symbolic.jl` holds the symbolic analysis that the factorizations written in Julia
 share: elimination trees, column counts, symmetric patterns and the fill-reducing order of
-a whole matrix; `sparsecholesky.jl` holds `ldlt` written in Julia and its `SparseCholesky`;
+a whole matrix; `sparsecholesky.jl` holds the factorization of `ldlt` written in Julia, with
+its solver and its factorization type;
 `linalg.jl` holds `dot`, `kron`, norms and the LinearAlgebra wrappers; the shared dispatch
 aliases live in `SparseArrays.jl`.
 
@@ -209,9 +210,9 @@ How an operation dispatches:
   `dot` in `sparsevector.jl`; `transpose`, `adjoint` and `permute` in `sparsematrix.jl`;
   `btfperm` and `sprank` in `btfperm.jl`; the symbolic analysis in `symbolic.jl`;
   `sparselu`, `lu` of an eltype that no solver takes, and `\` with a sparse matrix and a
-  sparse right-hand side in `sparselu.jl`, except the routes to SuiteSparse above; `ldlt`
-  of such an eltype and `GenericSparseLDLt` in `sparsecholesky.jl`; the interface for
-  solvers, with a mock solver, in `solvers.jl`.
+  sparse right-hand side in `sparselu.jl`, except the routes to SuiteSparse above; the
+  factorizations written in Julia of a matrix that no other solver takes in the test file
+  of the same name; the interface for solvers, with a mock solver, in `solvers.jl`.
 - `test/trim/` is not a suite but an app the `trim` job builds with `juliac --trim=safe`.
   It cannot use `show`, which does not trim, or BLAS.
 

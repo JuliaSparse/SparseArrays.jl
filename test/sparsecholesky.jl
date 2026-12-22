@@ -82,7 +82,7 @@ end
     @test F isa SparseCholesky{ComplexF64,Int} && F.L * F.D * transpose(F.L) ≈ Sd[F.p, F.p]
     @test F.U == transpose(F.L) && !isreal(F.D) && det(F) ≈ det(Sd)
     @test F \ b ≈ Sd \ b && F' \ b ≈ Sd' \ b && transpose(F) \ b ≈ Sd \ b
-    @test occursin("L * D * transpose(L)", sprint(show, MIME"text/plain"(), F))
+    @test occursin("L * D * transpose(L)", show_plain(F))
     # a solve with a workspace does not allocate
     R = indefinite(Float64)
     F = ldlt(R; alg)
@@ -132,7 +132,13 @@ end
     @test_throws ZeroPivotException(3) det(F)
     @test_throws ZeroPivotException(3) logabsdet(F)
     @test_throws ZeroPivotException(3) F \ sparse([1, 2, 3, 4])
-    @test startswith(sprint(show, MIME"text/plain"(), F), "Failed factorization")
+    @test startswith(show_plain(F), "Failed factorization")
+    # the exception names the row and column of the matrix, and `F.info` the position in `F.p`
+    Z = sparse(Rational{Int}[1 0 0; 0 0 0; 0 0 1])
+    @test_throws ZeroPivotException(2) ldlt(Z; alg, perm=[1, 3, 2])
+    F = ldlt(Z; alg, perm=[1, 3, 2], check=false)
+    @test F.info == 3 && F.p[F.info] == 2
+    @test_throws ZeroPivotException(2) F \ [1, 2, 3]
 end
 
 @testset "ldlt! reuses the analysis of a matrix with the same pattern" begin
@@ -164,6 +170,16 @@ end
     Z = sparse(BigFloat[0 1; 1 0])
     @test_throws ZeroPivotException(1) ldlt!(F, Z)
     @test !issuccess(F) && !issuccess(ldlt!(F, Z; check=false))
+    # the arrays that `F.L` and `F.D` hand out are checked before they are written or read
+    # without a bounds check: resized ones are not solved with, and are replaced
+    F = ldlt(A)
+    L = F.L
+    resize!(nonzeros(L), 3)
+    @test_throws "were resized" F \ b
+    @test ldlt!(F, A) === F && F.L !== L && F \ b ≈ D \ b
+    resize!(F.D.diag, 3)
+    @test_throws DimensionMismatch F \ b
+    @test ldlt!(F, A) === F && F \ b ≈ D \ b
 end
 
 @testset "the tests of the interface that a solver's package runs" begin

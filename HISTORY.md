@@ -59,8 +59,8 @@ Changes on `main` that no release branch has yet.
   returns its `SparseArrays.SparseLU`. `qr`, `lq` and `cholesky` of a matrix that no solver
   takes, such as one of `BigFloat` or of dual numbers, and `factorize` and `\` of such a
   matrix that is rectangular, factorize a dense copy of it by LinearAlgebra's dense methods
-  and return their factorization, as for a `Matrix`; they threw. `ldlt` of such a matrix,
-  and of a complex `Symmetric` one, is computed in Julia too, without a dense copy, and
+  and return their factorization, as for a `Matrix`; they threw. `ldlt` of such a matrix is
+  a sparse factorization written in Julia too, also for a complex `Symmetric` matrix, and
   returns a `SparseArrays.SparseCholesky`; it threw ([#999], [#1299], [#1315], [#1329],
   [JuliaSparse/SuiteSparse.jl#104]).
 * **New:** Sparse `lu` takes `allowsingular`, as dense `lu` does, for every element type:
@@ -79,11 +79,10 @@ Changes on `main` that no release branch has yet.
   `bunchkaufman` of a sparse matrix take a solver from any package as the keyword `alg`, and
   `sparselu` an ordering as `ordering`. A project chooses the default solver of each
   factorization with a preference of SparseArrays, which `\`, `factorize` and the
-  determinants take too. `SparseArrays.GenericSparseLU`, which
-  computes `sparselu`, is the solver of `lu` for a matrix that no other solver takes,
-  `SparseArrays.GenericSparseLDLt` that of `ldlt`, and
-  `SparseArrays.DenseSolver`, which factorizes a dense copy, that of `cholesky`, `qr` and
-  `bunchkaufman`.
+  determinants take too. `SparseArrays.GenericSparseLU` and
+  `SparseArrays.GenericSparseLDLt` are the solvers written in Julia for a matrix that no
+  other solver takes, and `SparseArrays.DenseSolver` factorizes a dense copy of one that
+  they do not take.
   `rank` works for the transpose of a sparse factorization,
   `SparseArrays.rcond` gives a solver's own estimate of the reciprocal condition number, and
   `SparseArrays.sparse_workspace(F)` gives the workspace with which `ldiv!` and `rdiv!` solve
