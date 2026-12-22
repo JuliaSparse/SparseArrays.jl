@@ -26,7 +26,8 @@
 # `_cholesky_factorize` factorizes a matrix into a new `SparseCholesky` and
 # `_cholesky_refactorize!` into an existing one; `_cholesky_rows!` is the kernel, and
 # `_row_subtree!` finds the pattern of one of its rows; `_cholesky_ldiv!` solves in place
-# with a dense right-hand side, a column at a time with `_cholesky_solve!`.
+# with a dense right-hand side, through `_ldl_ldiv!` and `_ldl_solve!`, the solve of any
+# factorization L D Lᴴ, whose sweeps are `_lower_forward_solve!` and `_lower_backward_solve!`.
 #
 # Sections, in order:
 # - The factorization
@@ -568,35 +569,108 @@ end
 
 # ---- Solves with the factorization ----
 
-# Solve A x = b in place in `b`, or conj(A) x = b where `rhs_conj` is `conj`, with the
-# sparse-triangle solves of `solve.jl`: for A[p, p] = L D Lᴴ, `b[p]` is solved forward with
-# L in `scratch`, scaled by D, and solved backward with Lᴴ, or with Lᵀ for a complex
-# symmetric A, which gives `x[p]`. The solution with conj(A) is the conjugate of that of A
-# with the conjugate of `b`.
-function _cholesky_solve!(b::AbstractVector, F::SparseCholesky, scratch::Vector, rhs_conj::G) where {G}
-    lower = getfield(F, :lower)
-    diagonal = getfield(F, :diagonal)
-    p = getfield(F, :p)
-    unit = getfield(F, :is_ldlt)
-    # `p` is a permutation of the indices of `scratch`, which `b` shares
-    @inbounds for t in eachindex(scratch)
-        scratch[t] = rhs_conj(b[p[t]])
-    end
-    _trimatdiv!(scratch, false, unit, identity, lower, scratch)
-    if unit
-        @inbounds for j in eachindex(scratch)
-            scratch[j] = diagonal[j] \ scratch[j]
+# The solve with a matrix A factorized as A[p, p] = L D R, where L is lower triangular, D
+# is solved with by the caller, and R is the adjoint of L, or its transpose for a complex
+# symmetric A: the factorizations of this file, with a diagonal D or none, and one with
+# diagonal blocks in D, share it.
+#
+# `_lower_forward_solve!` and `_lower_backward_solve!` are the two sweeps, in place in a
+# dense vector, for a lower triangle that stores its diagonal first in each column, as the
+# factors here do. `unit` takes the diagonal as ones, whatever is stored there. The sweeps
+# index without a check: the caller passes a `y` with an entry for each column of `lower`.
+
+# y = L \ y, a column of L at a time
+@inline function _lower_forward_solve!(y::AbstractVector, lower::SparseMatrixCSC, unit::Bool)
+    colptr = getcolptr(lower)
+    rowval = rowvals(lower)
+    nzval = nonzeros(lower)
+    @inbounds for j in axes(lower, 2)
+        diagonal_position = Int(colptr[j])
+        yj = y[j]
+        if !unit
+            yj = nzval[diagonal_position] \ yj
+            y[j] = yj
+        end
+        for position in (diagonal_position + 1):(Int(colptr[j + 1]) - 1)
+            y[rowval[position]] -= nzval[position] * yj
         end
     end
-    if getfield(F, :is_hermitian)
-        _trimatdiv!(scratch, false, unit, adjoint, lower, scratch)
-    else
-        _trimatdiv!(scratch, false, unit, transpose, lower, scratch)
+    return y
+end
+
+# y = right(L) \ y, where `right` is `adjoint` or `transpose`. Row j of right(L) is column
+# j of L, so the columns are taken from the last, and each from its last entry to its
+# first: toward the entries of `y` written last, which are those still in the cache.
+@inline function _lower_backward_solve!(y::AbstractVector, lower::SparseMatrixCSC, unit::Bool,
+                                        right::Op) where {Op}
+    colptr = getcolptr(lower)
+    rowval = rowvals(lower)
+    nzval = nonzeros(lower)
+    @inbounds for j in reverse(axes(lower, 2))
+        diagonal_position = Int(colptr[j])
+        yj = y[j]
+        for position in (Int(colptr[j + 1]) - 1):-1:(diagonal_position + 1)
+            yj -= right(nzval[position]) * y[rowval[position]]
+        end
+        y[j] = unit ? yj : right(nzval[diagonal_position]) \ yj
     end
-    @inbounds for t in eachindex(scratch)
-        b[p[t]] = rhs_conj(scratch[t])
+    return y
+end
+
+# Solve A x = b in place in `b`, or conj(A) x = b if `conjugate`: `b[p]` is gathered in
+# `scratch`, solved forward with L, solved with D by `middle!(scratch)`, solved backward
+# with the adjoint of L if `hermitian` and its transpose otherwise, and scattered to
+# `x[p]`. The solution with conj(A) is the conjugate of that of A with the conjugate of `b`,
+# so both are conjugated on the way. `p` may be any vector: it is indexed with a check.
+function _ldl_solve!(b::AbstractVector, lower::SparseMatrixCSC, p::AbstractVector{<:Integer},
+                     scratch::Vector, unit::Bool, hermitian::Bool, conjugate::Bool,
+                     middle!::M) where {M}
+    for t in eachindex(scratch)
+        entry = b[p[t]]
+        scratch[t] = conjugate ? conj(entry) : entry
+    end
+    _lower_forward_solve!(scratch, lower, unit)
+    middle!(scratch)
+    if hermitian
+        _lower_backward_solve!(scratch, lower, unit, adjoint)
+    else
+        _lower_backward_solve!(scratch, lower, unit, transpose)
+    end
+    for t in eachindex(scratch)
+        entry = scratch[t]
+        b[p[t]] = conjugate ? conj(entry) : entry
     end
     return b
+end
+
+# B = op(A) \ B in place, a column at a time, where `op` is `identity`, `adjoint` or
+# `transpose`, and `scratch` a vector of the eltype of `B` with an entry for each row.
+# op(A) is A itself for a Hermitian A and `adjoint`, and for a symmetric A and `transpose`,
+# and the conjugate of A otherwise. The lengths that the sweeps rely on are checked here,
+# as `lower` may have been handed out by the factorization that holds it.
+function _ldl_ldiv!(B::StridedVecOrMat, lower::SparseMatrixCSC, p::AbstractVector{<:Integer},
+                    scratch::Vector, unit::Bool, hermitian::Bool, middle!::M, op::Op) where {M,Op}
+    require_one_based_indexing(B)
+    n = size(lower, 2)
+    size(B, 1) == n ||
+        throw(DimensionMismatch(lazy"the factorization has $n rows, but the right-hand side has $(size(B, 1))"))
+    length(scratch) == n && length(getcolptr(lower)) == n + 1 &&
+        nnz(lower) <= min(length(rowvals(lower)), length(nonzeros(lower))) || _throw_resized_factor()
+    conjugate = !(op === identity || eltype(lower) <: Real || (op === adjoint) == hermitian)
+    for column_index in axes(B, 2)
+        _ldl_solve!(view(B, :, column_index), lower, p, scratch, unit, hermitian, conjugate, middle!)
+    end
+    return B
+end
+@noinline _throw_resized_factor() =
+    throw(ArgumentError("the arrays of the factor L do not have the lengths of the factorization: they were resized since it was computed"))
+
+# y = D \ y for the diagonal of an L D Lᴴ factorization
+function _diagonal_solve!(y::AbstractVector, diagonal::Vector)
+    for j in eachindex(y, diagonal)
+        y[j] = diagonal[j] \ y[j]
+    end
+    return y
 end
 
 # The workspace of a `SparseCholesky` holds the vector that a solve in the eltype of `F`
@@ -610,21 +684,14 @@ sparse_workspace(F::SparseCholesky{Tv}) where {Tv} =
 _cholesky_scratch(ws::_SparseCholeskyWorkspace{T}, ::Type{T}, n) where {T} = resize!(ws.scratch, n)
 _cholesky_scratch(ws, ::Type{T}, n) where {T} = Vector{T}(undef, n)
 
-# op(A) is A itself for a Hermitian A and `adjoint`, and for a symmetric A and `transpose`,
-# and the conjugate of A otherwise
+# an L Lᴴ factorization has no D to solve with
 function _cholesky_ldiv!(F::SparseCholesky, B::StridedVecOrMat, op::Op, workspace = nothing) where {Op}
-    require_one_based_indexing(B)
     _check_success(F)
-    n = size(F, 1)
-    size(B, 1) == n ||
-        throw(DimensionMismatch(lazy"the factorization has $n rows, but the right-hand side has $(size(B, 1))"))
-    scratch = _cholesky_scratch(workspace, eltype(B), n)
-    same = op === identity || eltype(F) <: Real || (op === adjoint) == getfield(F, :is_hermitian)
-    for column_index in axes(B, 2)
-        column = view(B, :, column_index)
-        same ? _cholesky_solve!(column, F, scratch, identity) : _cholesky_solve!(column, F, scratch, conj)
-    end
-    return B
+    diagonal = getfield(F, :diagonal)
+    is_ldlt = getfield(F, :is_ldlt)
+    scratch = _cholesky_scratch(workspace, eltype(B), size(F, 1))
+    return _ldl_ldiv!(B, getfield(F, :lower), getfield(F, :p), scratch, is_ldlt, getfield(F, :is_hermitian),
+                      y -> is_ldlt ? _diagonal_solve!(y, diagonal) : y, op)
 end
 # A `SparseCholesky` is a `SparseFactorization`, which takes `\`, `/`, `ldiv!` and `rdiv!`
 # from this, and solves a sparse right-hand side a block of dense columns at a time. It
