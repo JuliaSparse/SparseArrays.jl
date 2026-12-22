@@ -102,20 +102,16 @@ end
 end
 
 @testset "the order of the columns" begin
+    # `perm` and `ordering` reach the helper that every factorization written in Julia
+    # shares, whose rule `symbolic.jl` tests
     A = indefinite(BigFloat)
     perm = mod1.(7 .* (1:16), 16)
     F = ldlt(A; perm)
     @test F.p == perm && F.L * F.D * F.L' ≈ A[perm, perm]
-    @test ldlt(A; ordering=:natural).p == 1:16
-    @test ldlt(A; ordering=MockSymmetricOrdering(missing, true)).p == 16:-1:1
+    F = ldlt(A; ordering=MockSymmetricOrdering(missing, true))
+    @test F.p == 16:-1:1 && F.L * F.D * F.L' ≈ A[F.p, F.p]
     F = ldlt(A; ordering=:amd)
     @test isperm(F.p) && F.L * F.D * F.L' ≈ A[F.p, F.p]
-    # a matrix of fewer than 16 columns keeps its natural order, unless `perm` is given
-    S = A[1:8, 1:8]
-    @test ldlt(S; ordering=MockSymmetricOrdering(missing, true)).p == 1:8 && ldlt(S; perm=8:-1:1).p == 8:-1:1
-    @test_throws "must be a permutation of 1:16" ldlt(A; perm=1:15)
-    @test_throws "pass one of them" ldlt(A; perm, ordering=:natural)
-    @test_throws "the ordering must be" ldlt(S; ordering=:colamd)
 end
 
 @testset "a zero pivot" begin

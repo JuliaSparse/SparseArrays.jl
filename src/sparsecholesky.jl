@@ -20,8 +20,8 @@
 # pivot on the diagonal of L instead of D, the same loop computes the Cholesky factorization
 # L Lᴴ, which a `SparseCholesky` can hold too.
 #
-# Names: `_cholesky_order` is the order of the columns, `_symmetric_pattern` the pattern
-# that it is found from, and `_permuted_upper_triangle` the upper triangle of A[p, p];
+# Names: `_permuted_upper_triangle` is the upper triangle of A[p, p] in the order p that
+# `_symmetric_factor_order` of `symbolic.jl` gives;
 # `_cholesky_symbolic` adds the tree and the column counts, which a factorization keeps;
 # `_cholesky_factorize` factorizes a matrix into a new `SparseCholesky` and
 # `_cholesky_refactorize!` into an existing one; `_cholesky_rows!` is the kernel, and
@@ -159,59 +159,6 @@ end
 
 # ---- Symbolic analysis ----
 
-# The order in which the columns of `A`, and with them its rows, are eliminated: the
-# caller's `perm`, or one that reduces the fill of L, from the keyword `ordering`. A matrix
-# as small as a block that `sparselu` does not order cannot fill in much, and keeps its
-# natural order too.
-function _cholesky_order(A::HermOrSym, perm::Union{Nothing,AbstractVector{<:Integer}}, ordering)
-    n = size(A, 1)
-    if perm !== nothing
-        ordering === :auto ||
-            throw(ArgumentError("`perm` is the order of the columns itself, and `ordering` a way to find one: pass one of them"))
-        return _given_permutation(perm, n, :perm)
-    end
-    if n < _ORDERING_MIN_BLOCK
-        # throws for a name that is not an ordering
-        _whole_matrix_ordering(SymmetricOrdering, ordering)
-        return collect(1:n)
-    end
-    colptr, rowval = _symmetric_pattern(A)
-    return _symmetric_fill_ordering(colptr, rowval, n, ordering)
-end
-
-# The pattern of the matrix that the `Symmetric` or `Hermitian` `A` stands for, without its
-# diagonal: each entry of the triangle that `A` reads, and its transpose, in O(nnz). The
-# other triangle of the parent may hold anything, and is skipped. The rows of a column are
-# in no order.
-function _symmetric_pattern(A::HermOrSym{<:Any,<:AbstractSparseMatrixCSC})
-    stored = parent(A)
-    n = size(stored, 2)
-    rows = rowvals(stored)
-    upper = A.uplo == 'U'
-    colptr = zeros(Int, n + 1)
-    for j in 1:n, position in nzrange(stored, j)
-        i = Int(rows[position])
-        (upper ? i < j : i > j) || continue
-        colptr[i + 1] += 1
-        colptr[j + 1] += 1
-    end
-    colptr[1] = 1
-    for j in 1:n
-        colptr[j + 1] += colptr[j]
-    end
-    next_in_column = colptr[1:n]
-    rowval = Vector{Int}(undef, colptr[n + 1] - 1)
-    for j in 1:n, position in nzrange(stored, j)
-        i = Int(rows[position])
-        (upper ? i < j : i > j) || continue
-        rowval[next_in_column[j]] = i
-        next_in_column[j] += 1
-        rowval[next_in_column[i]] = j
-        next_in_column[i] += 1
-    end
-    return colptr, rowval
-end
-
 # The upper triangle of `A[order, order]`, with its diagonal, as the pattern `colptr`,
 # `rowval` and the values in the eltype `Tv`, in O(nnz), from the triangle of its parent
 # that the `Symmetric` or `Hermitian` `A` reads. An entry that the permutation moves across
@@ -273,12 +220,9 @@ function _cholesky_entries(::Type{Ti}, counts::Vector{Int}) where {Ti}
         entries += count
     end
     # the last column pointer of L is one more than its entries
-    entries < typemax(Ti) || _throw_cholesky_overflow(Ti)
+    entries < typemax(Ti) || _throw_factor_overflow(Ti, "columns of the factor L")
     return entries
 end
-@noinline _throw_cholesky_overflow(Ti) =
-    throw(ArgumentError(string("the factor L has more stored entries than the index type ", Ti,
-        " of the matrix can count; convert the matrix to a wider index type, such as Int")))
 
 # the column pointers of L, with its diagonal, from the counts below the diagonal
 function _cholesky_colptr(::Type{Ti}, counts::Vector{Int}) where {Ti}
@@ -314,12 +258,9 @@ end
 
 # The pattern of row `k` of L, without its diagonal: its row subtree, the columns on the
 # paths of the elimination tree `tree` from each entry of column `k` of the upper triangle
-# `colptr`, `rowval` up to `k`. Each path is walked until it meets a column already in the
-# row, and is then put before the columns found so far, so that `pattern[top:n]`, for the
-# `top` returned, has every column before its ancestors: the order in which a triangular
-# solve takes them. The paths in progress start `pattern`, and never reach `top`, as the
-# row has fewer than n columns. `in_row[j] == k` marks a column of row k; it holds only
-# earlier rows on entry.
+# `colptr`, `rowval` up to `k`, which `_tree_path!` walks. `pattern[top:n]`, for the `top`
+# returned, has every column before its ancestors: the order in which a triangular solve
+# takes them. `in_row[j] == k` marks a column of row k; it holds only earlier rows on entry.
 @inline function _row_subtree!(pattern::Vector{Int}, in_row::Vector{Int}, colptr::Vector{Int},
                                rowval::Vector{Int}, tree::Vector{Int}, k::Int)
     top = length(pattern) + 1
@@ -329,19 +270,7 @@ end
         in_row[k] = k
         for position in colptr[k]:(colptr[k + 1] - 1)
             i = rowval[position]
-            i < k || continue
-            path_length = 0
-            while in_row[i] != k
-                path_length += 1
-                pattern[path_length] = i
-                in_row[i] = k
-                i = tree[i]
-            end
-            while path_length > 0
-                top -= 1
-                pattern[top] = pattern[path_length]
-                path_length -= 1
-            end
+            i < k && (top = _tree_path!(pattern, in_row, tree, i, k, top))
         end
     end
     return top
@@ -491,7 +420,7 @@ function _cholesky_refactorize!(F::SparseCholesky{Tv,Ti}, A::HermOrSym{<:Any,<:A
                                 is_ldlt::Bool, perm, ordering, reuse_symbolic::Bool) where {Tv,Ti}
     n = checksquare(A)
     keep_order = reuse_symbolic && perm === nothing && ordering === :auto && n == size(F, 1)
-    order = keep_order ? convert(Vector{Int}, getfield(F, :p)) : _cholesky_order(A, perm, ordering)
+    order = keep_order ? convert(Vector{Int}, getfield(F, :p)) : _symmetric_factor_order(A, perm, ordering)
     colptr, rowval, nzval = _permuted_upper_triangle(A, order, Tv)
     symbolic = getfield(F, :symbolic)
     if !(keep_order && colptr == symbolic.colptr && rowval == symbolic.rowval)
@@ -499,7 +428,7 @@ function _cholesky_refactorize!(F::SparseCholesky{Tv,Ti}, A::HermOrSym{<:Any,<:A
         symbolic = _cholesky_symbolic(colptr, rowval, n)
         if keep_order && !(symbolic.tree == kept.tree && symbolic.counts == kept.counts)
             keep_order = false
-            order = _cholesky_order(A, nothing, :auto)
+            order = _symmetric_factor_order(A, nothing, :auto)
             colptr, rowval, nzval = _permuted_upper_triangle(A, order, Tv)
             symbolic = _cholesky_symbolic(colptr, rowval, n)
         end
@@ -577,21 +506,21 @@ true
 ```
 """
 struct GenericSparseLDLt <: SparseSolver end
+_is_builtin_solver(::GenericSparseLDLt) = true
 sparse_matrixtype(::typeof(ldlt), ::GenericSparseLDLt,
                   ::Type{MT}) where {Tv,MT<:HermOrSym{Tv,<:SparseMatrixCSC{Tv}}} =
     isconcretetype(Tv) ? MT : nothing
 function sparse_factorize(f::typeof(ldlt), alg::GenericSparseLDLt, A::HermOrSym{TA,<:SparseMatrixCSC};
-                          check::Bool = true, perm::Union{Nothing,AbstractVector{<:Integer}} = nothing,
-                          ordering = :auto, kws...) where {TA}
+                          check::Bool = true, perm = nothing, ordering = :auto, kws...) where {TA}
     isempty(kws) || throw_solver_keywords(f, alg, kws, (:check, :perm, :ordering))
-    checksquare(A)
-    F = _cholesky_factorize(A, typeof(oneunit(TA) / oneunit(TA)), true, _cholesky_order(A, perm, ordering))
+    Tv = typeof(oneunit(TA) / oneunit(TA))
+    F = _cholesky_factorize(A, Tv, true, _symmetric_factor_order(A, perm, ordering))
     check && _check_success(F)
     return F
 end
 function sparse_refactorize!(::typeof(ldlt), F::SparseCholesky, A::HermOrSym{<:Any,<:SparseMatrixCSC};
-                             check::Bool = true, perm::Union{Nothing,AbstractVector{<:Integer}} = nothing,
-                             ordering = :auto, reuse_symbolic::Bool = true, kws...)
+                             check::Bool = true, perm = nothing, ordering = :auto,
+                             reuse_symbolic::Bool = true, kws...)
     isempty(kws) ||
         throw_solver_keywords(ldlt!, GenericSparseLDLt(), kws, (:check, :perm, :ordering, :reuse_symbolic))
     _cholesky_refactorize!(F, A, true, perm, ordering, reuse_symbolic)
@@ -706,23 +635,14 @@ function _diagonal_solve!(y::AbstractVector, diagonal::Vector)
     return y
 end
 
-# The workspace of a `SparseCholesky` holds the vector that a solve in the eltype of `F`
-# permutes the right-hand side into; a solve in a wider eltype allocates its own.
-struct _SparseCholeskyWorkspace{T}
-    scratch::Vector{T}
-end
-LinearAlgebra.aliasparts(ws::_SparseCholeskyWorkspace) = (ws.scratch,)
-sparse_workspace(F::SparseCholesky{Tv}) where {Tv} =
-    _SparseCholeskyWorkspace(Vector{Tv}(undef, size(F, 1)))
-_cholesky_scratch(ws::_SparseCholeskyWorkspace{T}, ::Type{T}, n) where {T} = resize!(ws.scratch, n)
-_cholesky_scratch(ws, ::Type{T}, n) where {T} = Vector{T}(undef, n)
+sparse_workspace(F::SparseCholesky{Tv}) where {Tv} = _ScratchWorkspace(Vector{Tv}(undef, size(F, 1)))
 
 # an L Lᴴ factorization has no D to solve with
 function _cholesky_ldiv!(F::SparseCholesky, B::StridedVecOrMat, op::Op, workspace = nothing) where {Op}
     _check_success(F)
     diagonal = getfield(F, :diagonal)
     is_ldlt = getfield(F, :is_ldlt)
-    scratch = _cholesky_scratch(workspace, eltype(B), size(F, 1))
+    scratch = _scratch(workspace, eltype(B), size(F, 1))
     return _ldl_ldiv!(B, getfield(F, :lower), getfield(F, :p), scratch, is_ldlt, getfield(F, :is_hermitian),
                       y -> is_ldlt ? _diagonal_solve!(y, diagonal) : y, op)
 end
@@ -731,7 +651,7 @@ end
 # solves in the eltype of `X` and `B`, which may be wider than that of `F`, as
 # `sparse_ldiv_widens` declares.
 function sparse_ldiv!(X::StridedVecOrMat{T}, F::SparseCholesky, B::StridedVecOrMat{T}, op::Op;
-                      workspace::Union{Nothing,_SparseCholeskyWorkspace} = nothing) where {T,Op}
+                      workspace::Union{Nothing,_ScratchWorkspace} = nothing) where {T,Op}
     X === B || copyto!(X, B)
     return _cholesky_ldiv!(F, X, op, workspace)
 end
