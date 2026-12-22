@@ -100,11 +100,14 @@ it shares with others the same name and meaning:
   vector, the fill-reducing order of the columns to use instead of the solver's own. A
   solver that also pivots on columns starts from it, and may return another.
 * `ordering = :auto`: the way to find a fill-reducing order of the columns. `:auto` is the
-  solver's choice, and `:natural` none, which keeps the columns in their order. `:amd`, for
+  solver's choice, and `:natural` none: the solver keeps the columns in their order, and
+  moves one only for another reason, as a solver that pivots on columns does. `:amd`, for
   `cholesky`, `ldlt`, `bunchkaufman` and `lu`, is an approximate minimum degree ordering of
   a symmetric pattern, and `:colamd`, for `lu` and `qr`, one of the columns of any pattern.
-  A solver may take other values too, as those of SparseArrays take a
-  [`SparseArrays.SparseOrdering`](@ref). It is not given together with `q` or `perm`.
+  A solver may tie an ordering to the way it chooses its pivots, and take another where
+  the one named does not apply to the matrix. A solver may take other values too, as those
+  of SparseArrays take a [`SparseArrays.SparseOrdering`](@ref). It is not given together
+  with `q` or `perm`.
 * `rook::Bool`, for `bunchkaufman`, given as `true` only: rook pivoting, which
   `bunchkaufman(A, true)` asks for. As for a dense matrix, the call takes `rook` only as
   that positional argument.
