@@ -102,7 +102,9 @@ end
 
 # A factorization that the first solve to need it computes, and that every later one reads.
 # Tasks that solve with one factorization at once may each compute it; they compute the
-# same, and whichever stores it last is kept.
+# same, and whichever stores it last is kept. It is the one thing that a solve writes in a
+# `SparseQR`, and no property, `copy`, `show` or `aliasparts` returns it, so a solve still
+# only reads everything of the factorization that a caller can observe.
 mutable struct _LazyFactorization{F}
     @atomic factorization::Union{Nothing,F}
     _LazyFactorization{F}() where {F} = new{F}(nothing)
@@ -132,7 +134,9 @@ is the solution dense `\\` returns; otherwise, also for a wide `A`, it is a basi
 which is zero in the columns treated as zero, where dense `\\` returns the solution of
 minimum norm. `F' \\ B` is the least-squares solution of minimum norm of `A' * X = B`,
 whatever the rank; when `rank(F) < n` the first such solve factorizes the rows of `F.R`, and
-`F` keeps that factorization for the later ones. `F'` is
+`F` keeps that factorization for the later ones. It is not among the properties of `F`, none
+of which a solve changes, so several tasks can solve with one `F` at the same time, as with
+any factorization. `F'` is
 the LQ factorization of `A'` that `lq` returns, with the properties `L`, `Q`, `prow` and
 `pcol`, such that `F'.L * F'.Q ≈ A'[F'.prow, F'.pcol]`. A sparse `B` gives a sparse
 solution. `ldiv!(X, F, B; workspace)` with the workspace that
