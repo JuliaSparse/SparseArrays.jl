@@ -231,16 +231,25 @@ end
     F = cholesky(C; alg, perm=16:-1:1)
     @test F.p == 16:-1:1 && propertynames(F) == (:L, :U, :p)
     @test_throws "has no `D`" F.D
-    @test occursin("A[p, p] = L * L'", sprint(show, MIME"text/plain"(), F))
+    @test occursin("A[p, p] = L * L'", show_plain(F))
     @test_throws "`check`, `perm` and `ordering` of `cholesky`, not `shift`" cholesky(C; alg, shift=1)
     @test_throws "`reuse_symbolic` of `cholesky!`, not `shift`" cholesky!(F, C; shift=1)
+    # a factorization in rationals cannot hold a Cholesky factorization, whose square roots
+    # would be rounded into rationals that grow with every operation
+    R = definite(Rational{BigInt})
+    G = ldlt(R; alg=GenericSparseLDLt())
+    @test_throws "does not hold the square roots" cholesky!(G, R)
+    @test issuccess(G) && G.L * G.D * G.L' == R[G.p, G.p]
     # the second pivot is zero, and one that is NaN is not positive either
     Z = sparse(BigFloat[4 2 0; 2 1 1; 0 1 3])
     @test_throws PosDefException(2) cholesky(Z)
     F = cholesky(Z; check=false)
     @test !issuccess(F) && mismatch(F.L, LowerTriangular(Matrix(F.L))) === nothing
     @test_throws PosDefException(2) det(F)
-    @test startswith(sprint(show, MIME"text/plain"(), F), "Failed factorization")
+    # the exception names the row and column of the matrix, and `F.info` the position in `F.p`
+    @test_throws PosDefException(2) cholesky(Z; perm=[3, 1, 2])
+    @test cholesky(Z; perm=[3, 1, 2], check=false).info == 3
+    @test startswith(show_plain(F), "Failed factorization")
     Zn = Hermitian(sparse(BigFloat[NaN 0; 0 1]))
     @test !issuccess(cholesky(Zn; check=false))
     # an LDLᴴ factorization is positive definite where its `D` is positive
