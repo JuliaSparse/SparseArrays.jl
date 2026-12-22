@@ -214,7 +214,8 @@ end
     check_solves(A, F)
 end
 
-# The matrix of UMFPACK's umfpack_di_demo.c, with its solutions.
+# A 5×5 unsymmetric matrix with zeros on its diagonal, the worked example of the UMFPACK
+# user guide, with its solutions.
 demo(::Type{T}) where {T} = sparse([1, 5, 2, 2, 3, 3, 1, 2, 3, 4, 5, 5], [1, 5, 1, 3, 2, 3, 2, 5, 4, 3, 2, 3],
     T[2, 1, 3, 4, -1, -3, 3, 6, 2, 1, 4, 2], 5, 5)
 

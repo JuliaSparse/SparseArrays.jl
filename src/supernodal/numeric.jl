@@ -1,7 +1,7 @@
 # This file is a part of Julia. License is MIT: https://julialang.org/license
 
 # Numeric phase: left-looking supernodal LU with threshold partial pivoting, after
-# SuperLU (Demmel, Eisenstat, Gilbert, Li, Liu, SIMAX 20(3), 1999).
+# Demmel, Eisenstat, Gilbert, Li and Liu (SIMAX 20(3), 1999).
 #
 # The factorized matrix is B = (Dr·A·Dc)[rowperm, :], A after the matching and scaling
 # (the identity when they are off), and P·B[:, q] = L·U with P the row permutation given
@@ -80,7 +80,7 @@ end
 nsuper(F::SupernodalLU) = length(F.xsup) - 1
 
 # Threshold for partial pivoting: the diagonal row of B is kept as the pivot when its
-# magnitude is at least this fraction of the largest candidate, as in UMFPACK.
+# magnitude is at least this fraction of the largest candidate.
 const PIVOT_TOLERANCE = 0.1
 # A magnitude that is not a real number, such as that of a number type without a product
 # with a float, is only compared: partial pivoting, as in `sparselu`
@@ -487,8 +487,8 @@ function _panel_getrf!(Lp::AbstractMatrix{Tv}, diagloc::Vector{Int}, wp::Int,
             if pd >= a && abs(Lp[pd, a]) >= _pivotthreshold(maxv)
                 pr = pd
             else
-                # among the rows within the threshold, the one with the fewest entries in B,
-                # which keeps the fill down as UMFPACK's choice of the sparsest row does
+                # among the rows within the threshold, the one with the fewest entries in B:
+                # a sparser pivot row puts fewer entries into the rows it updates
                 thr = _pivotthreshold(maxv)
                 best = cost[rowid[pr]]
                 for r in a:nr
@@ -569,7 +569,8 @@ function _scaled_matrix(A::SparseMatrixCSC{Tv}, rowperm::Vector{Int}, r::Vector,
 end
 
 # A square matrix whose pattern symmetry is below this is ordered by COLAMD, without the
-# matching, as UMFPACK does: AMD on the pattern of A + Aᵀ overestimates its fill.
+# matching: AMD on the pattern of A + Aᵀ overestimates the fill of a matrix whose pattern
+# is far from symmetric.
 const SYMMETRY_THRESHOLD = 0.5
 
 # The fraction of the off-diagonal entries of the square A whose transpose is also stored.

@@ -1,10 +1,10 @@
 # This file is a part of Julia. License is MIT: https://julialang.org/license
 
 # Maximum-weighted (max-product) bipartite matching with dual-variable
-# scalings — the MC64 job-5 preprocessing the Schenk–Gärtner method applies
-# to unsymmetric matrices (Duff & Koster 2001; Olschowka & Neumaier 1996).  Implemented as
-# shortest augmenting paths with potentials (sparse Jonker–Volgenant style),
-# written fresh from the published algorithm.
+# scalings (Olschowka & Neumaier 1996; Duff & Koster 2001), the preprocessing
+# that Schenk & Gärtner (2004) apply to unsymmetric matrices.  Implemented as
+# shortest augmenting paths with potentials, the method of Jonker & Volgenant
+# (1987) on the sparse pattern, written fresh from the published algorithms.
 #
 # Finds a row permutation σ maximizing ∏ |A[σ(j), j]| and scalings r, c such
 # that B = diag(r)·A·diag(c) permuted by σ has |B[σ(j),j]| = 1 and all

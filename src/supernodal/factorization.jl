@@ -22,13 +22,14 @@ rectangular. It is not a default solver: a call names it as `alg`, or a project 
 default solver of `lu`, with the preference `lu = "SparseArrays.SupernodalSolver"`.
 
 The factorization is a left-looking supernodal LU with threshold partial pivoting over all
-rows, after SuperLU[^DEGLL99]. A square `A` with a nearly symmetric pattern is ordered by
-AMD on the pattern of `A + Aᵀ`, after a maximum-weight matching with row and column
-scaling, as in PARDISO[^SG04], when much of its diagonal is missing or when its rows are
-permuted away from a symmetric pattern; any other `A` is ordered by COLAMD. The orderings
-are the default ones of [`SparseArrays.sparselu`](@ref), from SuiteSparse.jl; without them
-the columns keep their natural order. The matching needs a floating-point element type, and
-without it partial pivoting alone keeps the factorization stable.
+rows, after Demmel et al.[^DEGLL99]. A square `A` with a nearly symmetric pattern is ordered
+by AMD on the pattern of `A + Aᵀ`, after a maximum-weight matching with row and column
+scaling, which Schenk and Gärtner describe[^SG04], when much of its diagonal is missing or
+when its rows are permuted away from a symmetric pattern; any other `A` is ordered by
+COLAMD. The orderings are the default ones of [`SparseArrays.sparselu`](@ref), from
+SuiteSparse.jl; without them the columns keep their natural order. The matching needs a
+floating-point element type, and without it partial pivoting alone keeps the factorization
+stable.
 
 `lu(A; alg = SparseArrays.SupernodalSolver())` takes the keywords `check` and
 `allowsingular` of dense `lu`, and `q`, a column ordering to use instead of the
@@ -299,7 +300,8 @@ end
 # ---- Solving ----
 
 # X := op(F) \ B, whose sizes the interface has checked. Only a square matrix is solved.
-function sparse_ldiv!(X::StridedVecOrMat{T}, F::SupernodalLU{T}, B::StridedVecOrMat{T}, op) where {T}
+function sparse_ldiv!(X::StridedVecOrMat{T}, F::SupernodalLU{T}, B::StridedVecOrMat{T},
+                      op::Op) where {T,Op}
     F.m == F.n || throw(DimensionMismatch(
         "a solve needs the LU factorization of a square matrix, not of a $(F.m)×$(F.n) one; use qr instead"))
     _checksuccess(F)

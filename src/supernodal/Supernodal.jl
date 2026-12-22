@@ -1,12 +1,12 @@
 # This file is a part of Julia. License is MIT: https://julialang.org/license
 
 # Pure-Julia supernodal sparse LU with threshold partial pivoting: the left-looking
-# supernodal factorization of SuperLU (Demmel, Eisenstat, Gilbert, Li and Liu, SIMAX 20(3),
-# 1999), processed in panels. A square matrix with a nearly symmetric pattern takes the
-# symmetric strategy: the maximum-weight matching and scaling of PARDISO (Schenk and
-# Gärtner, FGCS 20(3), 2004), an AMD ordering of A + Aᵀ, and panels from its supernodes. Any
-# other matrix takes the unsymmetric one: a COLAMD ordering of A and panels from its column
-# elimination tree.
+# supernodal factorization of Demmel, Eisenstat, Gilbert, Li and Liu (SIMAX 20(3), 1999),
+# processed in panels. A square matrix with a nearly symmetric pattern takes the symmetric
+# strategy: the maximum-weight matching and scaling that Schenk and Gärtner (FGCS 20(3),
+# 2004) apply before a factorization, an AMD ordering of A + Aᵀ, and panels from its
+# supernodes. Any other matrix takes the unsymmetric one: a COLAMD ordering of A and panels
+# from its column elimination tree.
 #
 # The matching, the symmetric pattern and the elimination tree, postorder and supernode
 # amalgamation of the analysis are ported from LinearSolve.jl's `src/SupernodalLU` (MIT,

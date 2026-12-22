@@ -9,7 +9,7 @@
 #   1. fill-reducing order (AMD) of the symmetric pattern
 #   2. elimination tree of the permuted pattern + postorder -> final order qf
 #   3. column counts of L
-#   4. fundamental supernodes + relaxed amalgamation (CHOLMOD-style rule)
+#   4. fundamental supernodes + relaxed amalgamation (Ashcraft and Grimes 1989)
 #
 # The algorithms are implemented from their published descriptions: the elimination tree
 # via union-find with path halving (Liu 1990), postorder by an explicit two-stack DFS over
@@ -194,10 +194,11 @@ function fundamental_supernodes(
     return sstart
 end
 
-# Relaxed amalgamation à la CHOLMOD: repeatedly merge a supernode into the
-# next one when the next one is its etree parent supernode and starts at the
-# following column, if the merged panel stays small or introduces few explicit
-# zeros.  For such adjacent parent merges the merged update-row set is exactly
+# Relaxed amalgamation (Ashcraft and Grimes, ACM TOMS 15(4), 1989): repeatedly merge
+# a supernode into the next one when the next one is its etree parent supernode and
+# starts at the following column, if the merged panel stays small or introduces few
+# explicit zeros; the larger the merged panel, the smaller the fraction of zeros
+# allowed.  For such adjacent parent merges the merged update-row set is exactly
 # the parent's update-row set, which keeps the bookkeeping O(1) per attempt.
 function amalgamate(
         sstart::Vector{Int}, counts::Vector{Int},
@@ -364,7 +365,7 @@ function col_etree(A::SparseMatrixCSC, q::Vector{Int})
 end
 
 # Subtrees of the postordered column elimination tree with at most this many columns form
-# one panel (SuperLU's relaxed supernodes).
+# one panel (the relaxed supernodes of Demmel, Eisenstat, Gilbert, Li and Liu, 1999).
 const RELAX_SUBTREE = 16
 
 # Column order and panels for the unsymmetric strategy: COLAMD on A (or the order `q0`
