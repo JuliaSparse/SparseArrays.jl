@@ -212,7 +212,8 @@ end
 _builtinsolver(f, ::Type) = nothing
 _builtinsolver(::typeof(lu), ::Type{<:SparseMatrixCSC}) = GenericSparseLU()
 _builtinsolver(::typeof(cholesky), ::Type) = DenseSolver()
-_builtinsolver(::typeof(qr), ::Type) = DenseSolver()
+_builtinsolver(f::typeof(qr), ::Type{MT}) where {MT} = eltype(MT) <: _LapackQR ? DenseSolver() :
+    _generic_or(f, GenericSparseQR(), DenseSolver(), MT)
 _builtinsolver(::typeof(bunchkaufman), ::Type) = DenseSolver()
 # `solver` where it takes a matrix of type `MT`, and `fallback` otherwise
 _generic_or(f::F, solver::SparseSolver, fallback, ::Type{MT}) where {F,MT} =
@@ -588,7 +589,9 @@ _solveralternative() = _suitesparse_loaded() ?
 
 Compute the LQ factorization of a sparse matrix `A` as the adjoint of the sparse QR
 factorization of `A'`, that is `qr(A'; alg, kws...)'`. With SuiteSparse.jl, `F` is an
-`AdjointQRSparse`, and the keywords are those of its `qr`.
+`AdjointQRSparse`, and the keywords are those of its `qr`; for a matrix whose `qr`
+[`SparseArrays.GenericSparseQR`](@ref) computes, `F` is the adjoint of a
+[`SparseArrays.SparseQR`](@ref), and the keywords are those of that solver.
 
 The factorization `F` satisfies `A[F.prow, F.pcol] == F.L * F.Q`, where `F.L` is a lower
 triangular sparse matrix and `F.Q` the adjoint of the `Q` of the QR factorization, which is

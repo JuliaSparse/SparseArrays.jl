@@ -173,7 +173,7 @@ function _test_factorization(F::SparseFactorization{T}, A::AbstractMatrix) where
         @test det(F') ≈ det(D')
         @test all(logabsdet(F) .≈ logabsdet(D))
     end
-    _hashook(SparseArrays.sparse_rank, Tuple{typeof(F)}) && @test rank(F) === rank(D)
+    _hashook(SparseArrays.sparse_rank, Tuple{typeof(F)}) && @test rank(F) === _denserank(D)
     _hashook(SparseArrays.sparse_rcond, Tuple{typeof(F)}) && @test 0 <= SparseArrays.rcond(F) <= 1
     # low-rank updates leave `F` as it was, and a downdate undoes an update; a solver throws
     # an `ArgumentError` for a factorization that it cannot update, such as a complex one
@@ -197,6 +197,11 @@ function _test_factorization(F::SparseFactorization{T}, A::AbstractMatrix) where
     end
     return nothing
 end
+
+# the rank of a dense matrix, in double precision for an eltype that has no dense `svd`
+_denserank(D::Matrix{<:LinearAlgebra.BlasFloat}) = rank(D)
+_denserank(D::Matrix{<:Real}) = rank(convert(Matrix{Float64}, D))
+_denserank(D::Matrix) = rank(convert(Matrix{ComplexF64}, D))
 
 function _updated(F, b)
     try

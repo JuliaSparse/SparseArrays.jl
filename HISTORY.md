@@ -56,11 +56,13 @@ Changes on `main` that no release branch has yet.
   `\` and `factorize` use it for a square matrix that UMFPACK and CHOLMOD do not take, such
   as one of `BigFloat` or of dual numbers, which overflowed the stack or threw, and on
   builds without them for every square matrix, and so does `lu` of such a matrix, which
-  returns its `SparseArrays.SparseLU`. `qr`, `lq` and `cholesky` of a matrix that no solver
-  takes, such as one of `BigFloat` or of dual numbers, and `factorize` and `\` of such a
-  matrix that is rectangular, factorize a dense copy of it by LinearAlgebra's dense methods
-  and return their factorization, as for a `Matrix`; they threw ([#999], [#1299], [#1315],
-  [JuliaSparse/SuiteSparse.jl#104]).
+  returns its `SparseArrays.SparseLU`. `qr` of such a matrix is a sparse factorization
+  written in Julia too, and returns a `SparseArrays.SparseQR`; `lq`, `rank`, and `\` and
+  `factorize` of a rectangular matrix use that `qr`. `cholesky` of such a matrix, and `qr`
+  of one of an element type that LAPACK takes, such as `Float64` with `Int16` indices,
+  factorize a dense copy of it by LinearAlgebra's dense methods and return their
+  factorization, as for a `Matrix`; they threw
+  ([#999], [#1299], [#1315], [#1331], [JuliaSparse/SuiteSparse.jl#104]).
 * **New:** Sparse `lu` takes `allowsingular`, as dense `lu` does, for every element type:
   with `allowsingular = true` a singular matrix is not an error, and
   `issuccess(F; allowsingular = true)` is `true` for it. A keyword that the solver of `lu`,
@@ -77,15 +79,15 @@ Changes on `main` that no release branch has yet.
   `bunchkaufman` of a sparse matrix take a solver from any package as the keyword `alg`, and
   `sparselu` an ordering as `ordering`. A project chooses the default solver of each
   factorization with a preference of SparseArrays, which `\`, `factorize` and the
-  determinants take too. `SparseArrays.GenericSparseLU`, which
-  computes `sparselu`, is the solver of `lu` for a matrix that no other solver takes, and
-  `SparseArrays.DenseSolver`, which factorizes a dense copy, that of `cholesky`, `qr` and
-  `bunchkaufman`.
+  determinants take too. `SparseArrays.GenericSparseLU`, which computes `sparselu`, and
+  `SparseArrays.GenericSparseQR` are the solvers of `lu` and `qr` for a matrix that no
+  other solver takes, and `SparseArrays.DenseSolver`, which factorizes a dense copy, that
+  of `cholesky`, of `bunchkaufman`, and of `qr` for an element type that LAPACK takes.
   `rank` works for the transpose of a sparse factorization,
   `SparseArrays.rcond` gives a solver's own estimate of the reciprocal condition number, and
   `SparseArrays.sparse_workspace(F)` gives the workspace with which `ldiv!` and `rdiv!` solve
   without allocating, for a factorization of any solver ([#1278], [#1279], [#1290], [#1303],
-  [#1304], [#1306], [#1307], [#1311], [#1318], [#1322]).
+  [#1304], [#1306], [#1307], [#1311], [#1318], [#1322], [#1331]).
 * **New:** `rank` of a sparse matrix takes `atol` and `rtol`, as dense `rank` does, with a
   tolerance measured on the norms of columns rather than on singular values ([#1309]).
 * **Changed:** `rank` and `cond` of a view, an adjoint or transpose, or a `Symmetric` or
@@ -1106,6 +1108,7 @@ Released with Julia v1.0.0 on 2018-08-08. SuiteSparse 4.4.5.
 [#1316]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1316
 [#1318]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1318
 [#1322]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1322
+[#1331]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1331
 [JuliaLang/julia#24980]: https://github.com/JuliaLang/julia/pull/24980
 [JuliaLang/julia#28242]: https://github.com/JuliaLang/julia/pull/28242
 [JuliaLang/julia#28469]: https://github.com/JuliaLang/julia/pull/28469
