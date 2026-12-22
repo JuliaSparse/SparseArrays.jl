@@ -757,9 +757,7 @@ takes it:
 1. the solver that the [project names](@ref man-sparse-default-solver), if it names one;
 2. a solver of SuiteSparse.jl, for the [element types](@ref man-sparse-eltype) that it
    takes: UMFPACK for `lu`, CHOLMOD for `cholesky` and `ldlt`, and SPQR for `qr`;
-3. a solver of SparseArrays: [`SparseArrays.GenericSparseLU`](@ref) for `lu`, and
-   [`SparseArrays.DenseSolver`](@ref) for `cholesky`, `qr` and `bunchkaufman`. `ldlt` has
-   none.
+3. a solver of SparseArrays, which the table below lists.
 
 `\`, `factorize`, `lq`, `det`, `logdet`, `logabsdet`, `isposdef`, `rank` and `cond` of a
 sparse matrix compute their factorizations with the default solvers too.
@@ -772,14 +770,15 @@ every matrix where SuiteSparse.jl is not loaded, the solvers of SparseArrays com
 
 | Factorization | SuiteSparse.jl | SparseArrays |
 |:--------------|:---------------|:-------------|
-| `lu` | UMFPACK | `GenericSparseLU`: sparse, in the element type of the matrix |
+| `lu` | UMFPACK | [`GenericSparseLU`](@ref SparseArrays.GenericSparseLU): sparse, in the element type of the matrix |
 | `cholesky` | CHOLMOD | `DenseSolver`: a dense factorization of a dense copy |
 | `ldlt` | CHOLMOD | none: it throws |
 | `qr`, and `lq` through it | SPQR | `DenseSolver` |
 | `bunchkaufman` | none | `DenseSolver`, for every matrix |
 
-A dense copy of an `m×n` matrix holds `m*n` entries. `rank` needs a `qr` that reveals the
-rank, so it throws where SPQR does not take the matrix.
+[`SparseArrays.DenseSolver`](@ref) factorizes a dense copy, which holds `m*n` entries for
+an `m×n` matrix. `rank` needs a `qr` that reveals the rank, so it throws where SPQR does
+not take the matrix.
 
 ```jldoctest
 julia> A = sparse([4.0 1 0; 1 3 1; 0 1 2]);

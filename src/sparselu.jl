@@ -213,9 +213,9 @@ end
 ## LU factorization
 
 # The factors are indexed with the index type `Ti` of the matrix. A factorization whose
-# factors would hold more entries than `Ti` counts throws.
-@noinline _throw_factor_overflow(Ti) =
-    throw(ArgumentError(string("the LU factors have more stored entries than the index type ",
+# factors, named `what` in the error, would hold more entries than `Ti` counts throws.
+@noinline _throw_factor_overflow(Ti, what::String = "LU factors") =
+    throw(ArgumentError(string("the ", what, " have more stored entries than the index type ",
         Ti, " of the matrix can count; convert the matrix to a wider index type, such as Int")))
 
 """
@@ -1190,6 +1190,7 @@ true
 ```
 """
 struct GenericSparseLU <: SparseSolver end
+_is_builtin_solver(::GenericSparseLU) = true
 sparse_matrixtype(::typeof(lu), ::GenericSparseLU, ::Type{MT}) where {MT<:SparseMatrixCSC} =
     isconcretetype(eltype(MT)) ? MT : nothing
 function sparse_factorize(f::typeof(lu), alg::GenericSparseLU, A::SparseMatrixCSC; check::Bool = true,
@@ -1437,13 +1438,7 @@ end
 
 # The workspace of a `SparseLU` holds the vector that a solve in the eltype of `F` permutes
 # the right-hand side into; a solve in a wider eltype allocates its own.
-struct _SparseLUWorkspace{T}
-    y::Vector{T}
-end
-LinearAlgebra.aliasparts(ws::_SparseLUWorkspace) = (ws.y,)
-sparse_workspace(F::SparseLU{Tv}) where {Tv} = _SparseLUWorkspace(Vector{Tv}(undef, size(F, 1)))
-_lu_scratch(ws::_SparseLUWorkspace{T}, ::Type{T}, n) where {T} = resize!(ws.y, n)
-_lu_scratch(ws, ::Type{T}, n) where {T} = Vector{T}(undef, n)
+sparse_workspace(F::SparseLU{Tv}) where {Tv} = _ScratchWorkspace(Vector{Tv}(undef, size(F, 1)))
 
 # `op` is `nothing` for F itself
 function _ldiv_lu!(F::SparseLU, B::StridedVecOrMat, op, workspace = nothing)
@@ -1452,7 +1447,7 @@ function _ldiv_lu!(F::SparseLU, B::StridedVecOrMat, op, workspace = nothing)
     n = size(F, 1)
     size(B, 1) == n ||
         throw(DimensionMismatch(lazy"the factorization has $n rows, but the right-hand side has $(size(B, 1))"))
-    y = _lu_scratch(workspace, eltype(B), n)
+    y = _scratch(workspace, eltype(B), n)
     for c in axes(B, 2)
         op === nothing ? _lusolve!(view(B, :, c), F, y) : _lusolve!(view(B, :, c), F, y, op)
     end
@@ -1464,7 +1459,7 @@ end
 # It solves in the eltype of `X` and `B`, which may be wider than that of `F`, as
 # `sparse_ldiv_widens` declares.
 function sparse_ldiv!(X::StridedVecOrMat{T}, F::SparseLU, B::StridedVecOrMat{T}, op::Op;
-                      workspace::Union{Nothing,_SparseLUWorkspace} = nothing) where {T,Op}
+                      workspace::Union{Nothing,_ScratchWorkspace} = nothing) where {T,Op}
     X === B || copyto!(X, B)
     return _ldiv_lu!(F, X, op === identity ? nothing : op, workspace)
 end

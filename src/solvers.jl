@@ -8,10 +8,10 @@
 # that the solver asks for, so that a solver defines `sparse_matrixtype` and
 # `sparse_factorize` and no method of a LinearAlgebra function for a sparse matrix.
 #
-# Where no other solver takes a matrix, SparseArrays' own do: `GenericSparseLU` computes `lu`
-# in Julia (see `sparselu.jl`), and `DenseSolver` computes `cholesky`, `qr`, `lq` and
-# `bunchkaufman` of a dense copy of it by LinearAlgebra's methods. No solver computes its
-# `ldlt`, which throws.
+# Where no other solver takes a matrix, SparseArrays' own do: `_builtinsolver` names the one
+# of each factorization, which is a factorization written in Julia or `DenseSolver`, the
+# factorization of a dense copy of the matrix by LinearAlgebra's methods. A factorization
+# that has neither throws.
 #
 # Sections, in order:
 # - The interface
@@ -96,9 +96,15 @@ it shares with others the same name and meaning:
 * `allowsingular::Bool = false`, for `lu`, as for dense `lu`: whether a singular matrix
   whose factors are finite, with zeros on the diagonal of `U`, is a success. Then
   `check = true` does not throw for it, and `issuccess(F; allowsingular = true)` is `true`.
-* `q`, for `lu`, and `perm`, for `cholesky` and `ldlt`: a permutation vector, the
-  fill-reducing order of the columns to use instead of the solver's own. A solver that
-  also pivots on columns starts from it, and may return another.
+* `q`, for `lu`, and `perm`, for `cholesky`, `ldlt` and `bunchkaufman`: a permutation
+  vector, the fill-reducing order of the columns to use instead of the solver's own. A
+  solver that also pivots on columns starts from it, and may return another.
+* `ordering = :auto`: the way to find a fill-reducing order of the columns. `:auto` is the
+  solver's choice, and `:natural` none, which keeps the columns in their order. `:amd`, for
+  `cholesky`, `ldlt`, `bunchkaufman` and `lu`, is an approximate minimum degree ordering of
+  a symmetric pattern, and `:colamd`, for `lu` and `qr`, one of the columns of any pattern.
+  A solver may take other values too, as those of SparseArrays take a
+  [`SparseArrays.SparseOrdering`](@ref). It is not given together with `q` or `perm`.
 * `rook::Bool`, for `bunchkaufman`, given as `true` only: rook pivoting, which
   `bunchkaufman(A, true)` asks for. As for a dense matrix, the call takes `rook` only as
   that positional argument.
@@ -196,18 +202,26 @@ function _defaultsolver(f::F, ::Type{MT}, preferred::Union{Nothing,SparseSolver}
     solver = _takes(f, sparse_solver_default(f, MT), MT)
     return solver === nothing ? _builtinsolver(f, MT) : solver
 end
-# The default solvers of SparseArrays, after SuiteSparse.jl's: `GenericSparseLU` for `lu`,
-# and `DenseSolver` for `cholesky`, `qr` and `bunchkaufman`; `ldlt` has none. A matrix that
-# `GenericSparseLU` is the default for takes `sparselu` in `\`, `factorize` and `det`, and
-# one that either is the default for takes `DenseSolver` for a pivoting strategy.
+# The default solvers of SparseArrays, after SuiteSparse.jl's, a method for each
+# factorization; one without a method has none. A matrix whose default solver is one of
+# them, which `_has_builtin_default` tells, keeps `sparselu` in `\`, `factorize` and `det`,
+# and takes `DenseSolver` for a pivoting strategy.
 _builtinsolver(f, ::Type) = nothing
 _builtinsolver(::typeof(lu), ::Type{<:SparseMatrixCSC}) = GenericSparseLU()
-_builtinsolver(::Union{typeof(cholesky),typeof(qr),typeof(bunchkaufman)}, ::Type) = DenseSolver()
+_builtinsolver(::typeof(cholesky), ::Type) = DenseSolver()
+_builtinsolver(::typeof(qr), ::Type) = DenseSolver()
+_builtinsolver(::typeof(bunchkaufman), ::Type) = DenseSolver()
+# `solver` where it takes a matrix of type `MT`, and `fallback` otherwise
+_generic_or(f::F, solver::SparseSolver, fallback, ::Type{MT}) where {F,MT} =
+    sparse_matrixtype(f, solver, MT) === nothing ? fallback : solver
 # whether `solver` is none of those that factorize a matrix as a sparse one
 _densedefault(solver) = solver === nothing || solver isa DenseSolver
+# Whether `solver` is one of SparseArrays' own, or none: each solver of SparseArrays adds a
+# method beside its type.
+_is_builtin_solver(solver) = false
+_is_builtin_solver(::Nothing) = true
 # whether `f` of a matrix of type `MT` has no default solver other than SparseArrays' own
-_genericdefault(f::F, ::Type{MT}) where {F,MT} =
-    (s = _defaultsolver(f, MT); _densedefault(s) || s isa GenericSparseLU)
+_has_builtin_default(f::F, ::Type{MT}) where {F,MT} = _is_builtin_solver(_defaultsolver(f, MT))
 
 # ---- The project's default solvers ----
 
@@ -446,7 +460,7 @@ lu(A::Union{AbstractSparseMatrixCSC,SparseMatrixCSCSubArray,AdjOrTrans{<:Any,<:S
    p::LinearAlgebra.PivotingStrategy; kws...) = _pivoted(lu, A, p; kws...)
 qr(A::SparseMaybeWrappedOrView, p::LinearAlgebra.PivotingStrategy; kws...) = _pivoted(qr, A, p; kws...)
 function _pivoted(f::F, A, p; kws...) where {F}
-    _genericdefault(f, _solvertype(f, A)) || _throwpivoting(f, A)
+    _has_builtin_default(f, _solvertype(f, A)) || _throwpivoting(f, A)
     return _densefactorize(f, A; pivot = p, kws...)
 end
 @noinline _throwpivoting(f, A) = throw(ArgumentError(LazyString("Pivoting strategies are not ",
@@ -472,10 +486,10 @@ _unsolved(::typeof(ldlt), A::Symmetric{<:Complex}; kws...) =
 SparseArrays' solver that factorizes a dense copy of a sparse matrix by LinearAlgebra's
 method for a `Matrix`, and returns its factorization, such as a `Cholesky` of a `Matrix`: it
 computes `lu`, `cholesky`, `qr` and `bunchkaufman`, of any element type that those methods
-take. It is the default solver of `cholesky`, `qr` and `bunchkaufman` for a
-matrix that no other solver takes, such as one of `BigFloat`, of dual numbers or with `Int16`
-indices, and `lq` of such a matrix is LinearAlgebra's `lq` of a dense copy. It does not
-compute `ldlt`, which LinearAlgebra has no method for.
+take. It is the default solver of `cholesky`, `qr` and `bunchkaufman` of a matrix that no
+other solver takes, and of a factorization with a pivoting strategy; `lq` of a matrix whose
+`qr` it computes is LinearAlgebra's `lq` of a dense copy. It does not compute `ldlt`, which
+LinearAlgebra has no method for.
 
 The dense copy of an `m×n` matrix holds `m*n` entries, and the factorization takes the time
 of a dense one, so `alg = SparseArrays.DenseSolver()` suits a small matrix, or one whose
@@ -507,6 +521,7 @@ true
 ```
 """
 struct DenseSolver <: SparseSolver end
+_is_builtin_solver(::DenseSolver) = true
 sparse_matrixtype(::Union{typeof(lu),typeof(qr)}, ::DenseSolver, ::Type{MT}) where {MT<:SparseMatrixCSC} = MT
 sparse_matrixtype(::Union{typeof(cholesky),typeof(bunchkaufman)}, ::DenseSolver,
                   ::Type{MT}) where {MT<:HermOrSym{<:Any,<:SparseMatrixCSC}} = MT
@@ -1024,6 +1039,16 @@ _checkworkspace(::Nothing, F) = nothing
 end
 @noinline _throw_workspace_aliasing() =
     throw(ArgumentError("the workspace must not share memory with the output, the right-hand side or the factorization"))
+
+# The workspace of the factorizations written in Julia: one vector, which a solve in the
+# eltype `T` of the factorization permutes a column of the right-hand side into. A solve in
+# another eltype, or without a workspace, allocates its own with `_scratch`.
+struct _ScratchWorkspace{T}
+    y::Vector{T}
+end
+LinearAlgebra.aliasparts(ws::_ScratchWorkspace) = (ws.y,)
+_scratch(ws::_ScratchWorkspace{T}, ::Type{T}, n::Int) where {T} = resize!(ws.y, n)
+_scratch(ws, ::Type{T}, n::Int) where {T} = Vector{T}(undef, n)
 
 
 # ---- Determinants ----
