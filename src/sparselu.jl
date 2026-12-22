@@ -1145,7 +1145,7 @@ julia> F \\ sparsevec([3], [10.0], 3)
 ```
 """
 sparselu(A::AbstractSparseMatrixCSC; tol::Union{Real,Nothing} = nothing,
-         ordering::Union{Symbol,Function,SparseOrdering} = :auto, prune::Bool = true) =
+         ordering = :auto, prune::Bool = true) =
     _checkedsparselu(A, tol, ordering, prune, true)
 # `sparselu(A)` with its keywords checked; with `check = false`, a singular `A` gives a
 # factorization with a zero pivot instead of a `SingularException`
@@ -1154,12 +1154,12 @@ function _checkedsparselu(A::AbstractSparseMatrixCSC, tol::Union{Real,Nothing}, 
     checksquare(A)
     tol === nothing || 0 <= tol <= 1 ||
         throw(ArgumentError(lazy"the pivot tolerance must be in [0, 1], got $tol"))
-    ordering isa Symbol && !(ordering in (:auto, :colamd, :amd, :natural)) &&
-        throw(ArgumentError(lazy"the ordering must be :auto, :colamd, :amd, :natural, a `SparseArrays.SparseOrdering` or a function, got :$ordering"))
+    ordering isa Union{Function,SparseOrdering} || (ordering isa Symbol && ordering in (:auto, :colamd, :amd, :natural)) ||
+        throw(ArgumentError(lazy"the ordering must be :auto, :colamd, :amd, :natural, a `SparseArrays.SparseOrdering` or a function, got $(repr(ordering))"))
     return _sparselu(A, tol === nothing ? nothing : Float64(tol), ordering, prune, check)
 end
 sparselu(A::SparseMatrixCSCView; tol::Union{Real,Nothing} = nothing,
-         ordering::Union{Symbol,Function,SparseOrdering} = :auto, prune::Bool = true) =
+         ordering = :auto, prune::Bool = true) =
     sparselu(SparseMatrixCSC(A); tol, ordering, prune)
 
 """
@@ -1195,7 +1195,7 @@ sparse_matrixtype(::typeof(lu), ::GenericSparseLU, ::Type{MT}) where {MT<:Sparse
     isconcretetype(eltype(MT)) ? MT : nothing
 function sparse_factorize(f::typeof(lu), alg::GenericSparseLU, A::SparseMatrixCSC; check::Bool = true,
                           allowsingular::Bool = false, tol::Union{Real,Nothing} = nothing,
-                          ordering::Union{Symbol,Function,SparseOrdering} = :auto, prune::Bool = true, kws...)
+                          ordering = :auto, prune::Bool = true, kws...)
     isempty(kws) || throw_solver_keywords(f, alg, kws, (:check, :allowsingular, :tol, :ordering, :prune))
     m, n = size(A)
     m == n || throw(DimensionMismatch(lazy"`GenericSparseLU` factorizes a square matrix, not a $m×$n one; `qr` factorizes a rectangular one"))
