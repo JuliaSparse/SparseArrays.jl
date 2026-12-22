@@ -84,8 +84,8 @@ solvers plug into and the methods of `cholesky`, `ldlt` and `qr`; `btfperm.jl` h
 solve and LU behind `\` with a sparse right-hand side, and `lu` of an eltype that no solver
 takes; `symbolic.jl` holds the symbolic analysis that the factorizations written in Julia
 share: elimination trees, column counts, symmetric patterns and the fill-reducing order of
-a whole matrix; `sparsecholesky.jl` holds the factorization of `ldlt` written in Julia, with
-its solver and its factorization type;
+a whole matrix; `sparsecholesky.jl` holds the factorizations of `ldlt` and `cholesky` written
+in Julia, with their solvers and their factorization type;
 `linalg.jl` holds `dot`, `kron`, norms and the LinearAlgebra wrappers; the shared dispatch
 aliases live in `SparseArrays.jl`.
 

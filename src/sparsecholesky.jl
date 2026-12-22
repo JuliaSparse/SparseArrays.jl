@@ -1,8 +1,10 @@
 # This file is a part of Julia. License is MIT: https://julialang.org/license
 
-# The LDLᴴ factorization of a sparse Hermitian or complex symmetric matrix, written in Julia
-# for any element type with division: `GenericSparseLDLt`, the solver of `ldlt`, and
-# `SparseCholesky`, the factorization that it returns.
+# The LDLᴴ and Cholesky factorizations of a sparse Hermitian matrix, and the LDLᵀ
+# factorization of a complex symmetric one, written in Julia for any element type with
+# division, and for Cholesky a square root: `GenericSparseLDLt`, the solver of `ldlt`,
+# `GenericSparseCholesky`, the solver of `cholesky`, and `SparseCholesky`, the factorization
+# that both return.
 #
 # With a fill-reducing order p, A[p, p] = L D Lᴴ, or L D Lᵀ for a complex symmetric matrix,
 # where L is unit lower triangular and D diagonal. The pivots stay on the diagonal, so the
@@ -18,7 +20,8 @@
 #
 # The kernel takes the kind of the factorization as a parameter: with a square root of each
 # pivot on the diagonal of L instead of D, the same loop computes the Cholesky factorization
-# L Lᴴ, which a `SparseCholesky` can hold too.
+# L Lᴴ. A `SparseCholesky` holds either, so that `ldlt!` and `cholesky!` refactorize one in
+# place whatever it held.
 #
 # Names: `_permuted_upper_triangle` is the upper triangle of A[p, p] in the order p that
 # `_symmetric_factor_order` of `symbolic.jl` gives;
@@ -33,7 +36,7 @@
 # - The factorization
 # - Symbolic analysis
 # - Numeric factorization
-# - The solver of `ldlt`
+# - The solvers of `ldlt` and `cholesky`
 # - Solves with the factorization
 # - Determinant
 
@@ -56,18 +59,21 @@ end
     SparseArrays.SparseCholesky{Tv,Ti} <: SparseArrays.SparseFactorization{Tv,Ti}
 
 The factorization of a sparse Hermitian or complex symmetric matrix `A` without pivoting
-that [`SparseArrays.GenericSparseLDLt`](@ref) computes in Julia: an LDLᴴ factorization, for
-which
+that [`SparseArrays.GenericSparseLDLt`](@ref) and
+[`SparseArrays.GenericSparseCholesky`](@ref) compute in Julia. It is either an LDLᴴ
+factorization, from `ldlt`, or a Cholesky factorization, from `cholesky`, for which
 
-| Property | Description                                        |
-|:-------- |:-------------------------------------------------- |
-| `F.L`    | unit lower triangular factor                       |
-| `F.D`    | diagonal factor, a `Diagonal`                      |
-| `F.U`    | a copy of `F.L'`, or of `transpose(F.L)` for a complex symmetric `A` |
-| `F.p`    | fill-reducing permutation                          |
+| Property | LDLᴴ                                                    | Cholesky               |
+|:-------- |:------------------------------------------------------- |:---------------------- |
+| `F.L`    | unit lower triangular factor                            | lower triangular factor |
+| `F.D`    | diagonal factor, a `Diagonal`                           | none: it throws        |
+| `F.U`    | a copy of `F.L'`, or of `transpose(F.L)` for a complex symmetric `A` | a copy of `F.L'` |
+| `F.p`    | fill-reducing permutation                               | the same               |
 
-satisfy `F.L * F.D * F.U ≈ A[F.p, F.p]`. The entries of `F.D` are real for a Hermitian `A`,
-and of either sign for one that is not positive definite.
+satisfy `F.L * F.D * F.U ≈ A[F.p, F.p]` and `F.L * F.U ≈ A[F.p, F.p]`. The entries of `F.D`
+are real for a Hermitian `A`, and of either sign for one that is not positive definite.
+`isposdef(F)` is `true` for a Cholesky factorization that succeeded, and for an LDLᴴ
+factorization of a Hermitian matrix whose `F.D` is positive.
 
 `F \\ B`, `F' \\ B` and `transpose(F) \\ B` solve with `A`, its adjoint and its transpose, for
 a dense or a sparse `B`, and `ldiv!(x, F, b; workspace)` with the workspace that
@@ -75,16 +81,18 @@ a dense or a sparse `B`, and `ldiv!(x, F, b; workspace)` with the workspace that
 `logdet(F)` and `logabsdet(F)` are those of `A`; `det(F)` is the product of the pivots,
 which is exact for a matrix of rationals.
 
-A factorization that met a zero pivot, which `ldlt(A; check = false)` returns rather than
-throwing, has `issuccess(F) == false`: its factors are those of the leading rows and columns
-before the pivot only, and a solve or a determinant throws a `ZeroPivotException`. The
-exception names the row and column of `A` with that pivot, which is `F.p[F.info]`: `F.info`
-is its position in the order of the factorization, or zero.
+A factorization that met a zero pivot, or for Cholesky a pivot that is not positive, which
+`ldlt(A; check = false)` and `cholesky(A; check = false)` return rather than throwing, has
+`issuccess(F) == false`: its factors are those of the leading rows and columns before the
+pivot only, and a solve or a determinant throws a `ZeroPivotException` or a
+`PosDefException`. The exception names the row and column of `A` with that pivot, which is
+`F.p[F.info]`: `F.info` is its position in the order of the factorization, or zero.
 
-`ldlt!(F, A)` factorizes another matrix in `F`, whose kind it sets. Where `A` has the
-pattern of the matrix that `F` factorized, it keeps the order, the analysis of the pattern
-and the arrays of the factors, and computes only their values. Otherwise it orders and
-analyzes `A` anew, as with `reuse_symbolic = false` or a given `perm` or `ordering`.
+`ldlt!(F, A)` and `cholesky!(F, A)` factorize another matrix in `F`, whichever kind it held.
+Where `A` has the pattern of the matrix that `F` factorized, they keep the order, the
+analysis of the pattern and the arrays of the factors, and compute only their values.
+Otherwise they order and analyze `A` anew, as with `reuse_symbolic = false` or a given
+`perm` or `ordering`.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
@@ -131,12 +139,25 @@ function Base.getproperty(F::SparseCholesky, name::Symbol)
         lower = getfield(F, :lower)
         return getfield(F, :is_hermitian) ? copy(adjoint(lower)) : copy(transpose(lower))
     elseif name === :D
+        getfield(F, :is_ldlt) || _throw_no_diagonal_factor()
         return Diagonal(getfield(F, :diagonal))
     end
     return getfield(F, name)
 end
-Base.propertynames(F::SparseCholesky, private::Bool = false) =
-    private ? (:L, :U, :D, fieldnames(SparseCholesky)...) : (:L, :U, :D, :p)
+@noinline _throw_no_diagonal_factor() =
+    throw(ArgumentError("a Cholesky factorization has no `D`: `F.L * F.U` is `A[F.p, F.p]`. `ldlt` computes the factorization with a unit `L` and a diagonal `D`."))
+function Base.propertynames(F::SparseCholesky, private::Bool = false)
+    names = getfield(F, :is_ldlt) ? (:L, :U, :D, :p) : (:L, :U, :p)
+    return private ? (names..., fieldnames(SparseCholesky)...) : names
+end
+
+# A Cholesky factorization that succeeded is of a positive definite matrix, and so is the
+# L D Lᴴ factorization of a Hermitian matrix whose D is positive
+function LinearAlgebra.isposdef(F::SparseCholesky)
+    issuccess(F) || return false
+    getfield(F, :is_ldlt) || return true
+    return getfield(F, :is_hermitian) && all(pivot -> real(pivot) > 0, getfield(F, :diagonal))
+end
 
 function Base.show(io::IO, mime::MIME"text/plain", F::SparseCholesky)
     if !issuccess(F)
@@ -461,7 +482,7 @@ function _cholesky_refactorize!(F::SparseCholesky{Tv,Ti}, A::HermOrSym{<:Any,<:A
 end
 
 
-# ---- The solver of `ldlt` ----
+# ---- The solvers of `ldlt` and `cholesky` ----
 
 """
     SparseArrays.GenericSparseLDLt()
@@ -524,6 +545,68 @@ function sparse_refactorize!(::typeof(ldlt), F::SparseCholesky, A::HermOrSym{<:A
     isempty(kws) ||
         throw_solver_keywords(ldlt!, GenericSparseLDLt(), kws, (:check, :perm, :ordering, :reuse_symbolic))
     _cholesky_refactorize!(F, A, true, perm, ordering, reuse_symbolic)
+    check && _check_success(F)
+    return F
+end
+
+"""
+    SparseArrays.GenericSparseCholesky()
+
+SparseArrays' solver of `cholesky`, written in Julia for a Hermitian positive definite
+matrix of any concrete element type with division and a square root, and the default
+solver of `cholesky` for a matrix that no other solver takes, such as one of `BigFloat` or
+of dual numbers, and for every matrix where SuiteSparse.jl is not loaded.
+`cholesky(A; alg = SparseArrays.GenericSparseCholesky())` returns a
+[`SparseArrays.SparseCholesky`](@ref), the factorization `A[p, p] = L * L'`, in the element
+type of `sqrt(oneunit(eltype(A)))`: a matrix of integers or rationals is factorized in
+floating point. Only the triangle that a `Symmetric` or `Hermitian` wrapper reads is used.
+
+The keywords are `check`, `perm` and `ordering`, as for
+[`SparseArrays.GenericSparseLDLt`](@ref). A matrix that is not positive definite throws a
+`PosDefException`, or with `check = false` gives a factorization for which `issuccess` and
+`isposdef` are `false`; `ldlt!(F, A)` then computes its LDLᴴ factorization in the same
+object.
+
+!!! warning "Experimental"
+    The interface for solvers is new in Julia 1.15 and may still change.
+
+# Examples
+```jldoctest
+julia> A = sparse([4.0 1 0; 1 3 1; 0 1 2]);
+
+julia> F = cholesky(A; alg = SparseArrays.GenericSparseCholesky());
+
+julia> F.L * F.L' ≈ A[F.p, F.p]
+true
+
+julia> F \\ [5, 5, 3] ≈ [1, 1, 1]
+true
+```
+"""
+struct GenericSparseCholesky <: SparseSolver end
+_is_builtin_solver(::GenericSparseCholesky) = true
+@noinline _throw_no_square_root(Tv) =
+    throw(ArgumentError(lazy"`cholesky!` cannot compute a Cholesky factorization in a `SparseCholesky` of the element type $Tv, which does not hold the square roots of its numbers. Compute a new factorization with `cholesky`, which works in $(typeof(sqrt(oneunit(Tv))))."))
+sparse_matrixtype(::typeof(cholesky), ::GenericSparseCholesky,
+                  ::Type{MT}) where {Tv,MT<:Hermitian{Tv,<:SparseMatrixCSC{Tv}}} =
+    isconcretetype(Tv) ? MT : nothing
+function sparse_factorize(f::typeof(cholesky), alg::GenericSparseCholesky, A::Hermitian{TA,<:SparseMatrixCSC};
+                          check::Bool = true, perm = nothing, ordering = :auto, kws...) where {TA}
+    isempty(kws) || throw_solver_keywords(f, alg, kws, (:check, :perm, :ordering))
+    Tv = typeof(sqrt(oneunit(TA)))
+    F = _cholesky_factorize(A, Tv, false, _symmetric_factor_order(A, perm, ordering))
+    check && _check_success(F)
+    return F
+end
+function sparse_refactorize!(::typeof(cholesky), F::SparseCholesky{Tv}, A::Hermitian{<:Any,<:SparseMatrixCSC};
+                             check::Bool = true, perm = nothing, ordering = :auto,
+                             reuse_symbolic::Bool = true, kws...) where {Tv}
+    isempty(kws) ||
+        throw_solver_keywords(cholesky!, GenericSparseCholesky(), kws, (:check, :perm, :ordering, :reuse_symbolic))
+    # `F` keeps its eltype, in which the square roots of the pivots must be exact to its
+    # precision: rounded into rationals, as from an `ldlt` of rationals, they grow without end
+    typeof(sqrt(oneunit(Tv))) === Tv || _throw_no_square_root(Tv)
+    _cholesky_refactorize!(F, A, false, perm, ordering, reuse_symbolic)
     check && _check_success(F)
     return F
 end
