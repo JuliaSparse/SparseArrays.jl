@@ -46,6 +46,17 @@ function _lsolve_super!(x::AbstractVector, F::SupernodalLU, s::Int, seg::Abstrac
     return x
 end
 
+# Up to this width a solve with the diagonal block of a supernode uses scalar loops.
+const SOLVE_SCALAR_WIDTH = 16
+
+# The leading nc×nc block of the nr×nc values V of a supernode, which holds U in its upper
+# triangle and L, unit lower triangular, below.
+_diagblock(V::AbstractVector, nr::Int, nc::Int) = view(reshape(V, nr, nc), 1:nc, 1:nc)
+
+# the transpose of M, or for `f = conj` its adjoint
+_flip(::typeof(conj), M) = adjoint(M)
+_flip(::typeof(identity), M) = transpose(M)
+
 # z := U \ z in pivot positions.
 function _usolve!(z::AbstractVector, F::SupernodalLU)
     (; xsup, sn, Up, Ui, Ux) = F
@@ -55,13 +66,17 @@ function _usolve!(z::AbstractVector, F::SupernodalLU)
         nc = l - f + 1
         nr = sn.rowptr[s + 1] - sn.rowptr[s]
         V = _vals(sn, s)
-        for a in nc:-1:1
-            off = (a - 1) * nr
-            za = z[f + a - 1] / V[off + a]
-            z[f + a - 1] = za
-            iszero(za) && continue
-            for b in 1:(a - 1)
-                z[f + b - 1] -= V[off + b] * za
+        if nc > SOLVE_SCALAR_WIDTH
+            ldiv!(UpperTriangular(_diagblock(V, nr, nc)), view(z, f:l))
+        else
+            for a in nc:-1:1
+                off = (a - 1) * nr
+                za = z[f + a - 1] / V[off + a]
+                z[f + a - 1] = za
+                iszero(za) && continue
+                for b in 1:(a - 1)
+                    z[f + b - 1] -= V[off + b] * za
+                end
             end
         end
         for j in l:-1:f
@@ -81,32 +96,60 @@ function _utsolve!(z::AbstractVector, F::SupernodalLU, f::Fn) where {Fn}
     @inbounds for s in 1:nsuper(F)
         fs = xsup[s]
         l = xsup[s + 1] - 1
+        nc = l - fs + 1
         nr = sn.rowptr[s + 1] - sn.rowptr[s]
         V = _vals(sn, s)
+        # the entries of Ux are in the rows of earlier supernodes
         for j in fs:l
             acc = z[j]
             for p in Up[j]:(Up[j + 1] - 1)
                 acc -= f(Ux[p]) * z[Ui[p]]
             end
-            a = j - fs + 1
-            off = (a - 1) * nr
-            for b in 1:(a - 1)
-                acc -= f(V[off + b]) * z[fs + b - 1]
+            z[j] = acc
+        end
+        if nc > SOLVE_SCALAR_WIDTH
+            ldiv!(_flip(f, UpperTriangular(_diagblock(V, nr, nc))), view(z, fs:l))
+        else
+            for a in 1:nc
+                off = (a - 1) * nr
+                acc = z[fs + a - 1]
+                for b in 1:(a - 1)
+                    acc -= f(V[off + b]) * z[fs + b - 1]
+                end
+                z[fs + a - 1] = acc / f(V[off + a])
             end
-            z[j] = acc / f(V[off + a])
         end
     end
     return z
 end
 
 # w := Lᵀ \ w in the row space of B, with `f` applied to the entries of L.
-function _ltsolve!(w::AbstractVector, F::SupernodalLU, f::Fn) where {Fn}
+function _ltsolve!(w::AbstractVector, F::SupernodalLU, f::Fn, seg::AbstractVector, tbuf::AbstractVector) where {Fn}
     (; xsup, sn) = F
     @inbounds for s in nsuper(F):-1:1
         rows = _rows(sn, s)
         V = _vals(sn, s)
         nr = length(rows)
         nc = xsup[s + 1] - xsup[s]
+        if nr * nc > 4 * UPDATE_SCALAR_MAX
+            sv = view(seg, 1:nc)
+            for a in 1:nc
+                sv[a] = w[rows[a]]
+            end
+            nb = nr - nc
+            if nb > 0
+                tv = view(tbuf, 1:nb)
+                for b in 1:nb
+                    tv[b] = w[rows[nc + b]]
+                end
+                mul!(sv, _flip(f, view(reshape(V, nr, nc), (nc + 1):nr, 1:nc)), tv, -1, 1)
+            end
+            ldiv!(_flip(f, UnitLowerTriangular(_diagblock(V, nr, nc))), sv)
+            for a in 1:nc
+                w[rows[a]] = sv[a]
+            end
+            continue
+        end
         for a in nc:-1:1
             off = (a - 1) * nr
             acc = w[rows[a]]
@@ -170,7 +213,7 @@ function _ldiv_vec!(F::SupernodalLU, b::AbstractVector, op::Op, ws) where {Op}
         @inbounds for k in 1:n
             w[pivrow[k]] = z[k]
         end
-        _ltsolve!(w, F, fn)
+        _ltsolve!(w, F, fn, seg, tbuf)
         @inbounds for i in 1:n
             r = rowperm[i]
             b[r] = rscale[r] * w[i]

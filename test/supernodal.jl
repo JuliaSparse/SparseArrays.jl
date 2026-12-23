@@ -68,11 +68,11 @@ end
 end
 
 @static if COMPREHENSIVE
-@testset "wide panels" begin
+@testset "wide panels, $T" for T in (Float64, ComplexF64)
     # A dense 300×300 corner gives panels wide enough for the blocked panel factorization
-    # and the BLAS supernode updates.
-    A = grid(Float64, 20)
-    A[1:300, 1:300] .+= [cos(i * j) for i in 1:300, j in 1:300]
+    # and the BLAS supernode updates and solves.
+    A = grid(T, 20)
+    A[1:300, 1:300] .+= [rhsvalue(T, i, j) for i in 1:300, j in 1:300]
     A += 300I
     F = supernodal_lu(A)
     @test maximum(diff(F.xsup)) > 32
@@ -265,6 +265,8 @@ end
     F = slu(A)
     @test Supernodal._unsymmetric(A)
     @test (F.nnzu, F.nsnrow, F.nsnval) == (length(F.Ux), length(F.sn.rowval), length(F.sn.nzval))
+    # the first `lu!` may still drop the capacity that growing left over
+    lu!(F, A)
     Ux, nzval = pointer(F.Ux), pointer(F.sn.nzval)
     lu!(F, A)
     @test pointer(F.Ux) == Ux && pointer(F.sn.nzval) == nzval

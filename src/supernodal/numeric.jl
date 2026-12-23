@@ -108,6 +108,7 @@ struct PanelWork{Tv}
     buf2::Vector{Tv}
     lp::Vector{Tv}                   # the dense block of a panel
     lrows::Vector{Int}               # its rows
+    lloc::Vector{Int}                # their positions in `pattern`
     rowid::Vector{Int}               # its row order after pivoting
     posof::Vector{Int}
     diagloc::Vector{Int}
@@ -118,13 +119,16 @@ end
 PanelWork{Tv}(m::Int, n::Int) where {Tv} = PanelWork{Tv}(zeros(Int, m), zeros(Int, m),
     zeros(Int, m), zeros(Int, min(m, n)), zeros(Int, min(m, n)), Int[], Int[], Int[], Int[],
     Int[], Int[], Int[], Tv[], Tv[], Tv[], Tv[], Vector{Int}(undef, m), Vector{Int}(undef, m),
-    Vector{Int}(undef, m), Int[], Int[], Vector{Int}(undef, m))
+    Vector{Int}(undef, m), Vector{Int}(undef, m), Int[], Int[], Vector{Int}(undef, m))
 
 # Grow the work buffer v to at least n, geometrically, as the panels grow along the order.
 function _grow!(v::Vector, n::Int)
     length(v) < n && resize!(v, max(n, 2 * length(v)))
     return v
 end
+
+# As `_grow!`, for a buffer whose contents are not needed, which are not copied.
+_growscratch!(v::Vector, n::Int) = length(v) < n ? resize!(empty!(v), max(n, 2 * length(v))) : v
 
 # Factor B into F, whose `colperm`, `panels` and predicted sizes are set. For a square
 # or tall matrix column j gets pivot position j, and a column without a nonzero candidate a
@@ -201,7 +205,7 @@ function _factor!(F::SupernodalLU{Tv}, B::SparseMatrixCSC{Tv}) where {Tv}
         @inbounds for (li, r) in enumerate(pattern)
             relmap[r] = li
         end
-        _grow!(ws.X, nall * w)
+        _growscratch!(ws.X, nall * w)
         Xm = reshape(view(ws.X, 1:(nall * w)), nall, w)
         fill!(Xm, zero(Tv))
         @inbounds for c in c1:c2, p in Bp[q[c]]:(Bp[q[c] + 1] - 1)
@@ -211,25 +215,26 @@ function _factor!(F::SupernodalLU{Tv}, B::SparseMatrixCSC{Tv}) where {Tv}
             _update_panel!(Xm, post[t], xsup, L, ws)
         end
         # rows already pivoted hold U; the rest form the block to factor
-        empty!(uloc)
-        @inbounds for (li, r) in enumerate(pattern)
-            perm_r[r] != 0 && push!(uloc, li)
-        end
-        _grow!(ws.lp, nr * w)
+        _growscratch!(ws.lp, nr * w)
         Lp = reshape(view(ws.lp, 1:(nr * w)), nr, w)
         lrows = ws.lrows
         cost = ws.cost
+        lloc = ws.lloc
+        empty!(uloc)
         t = 0
         @inbounds for (li, r) in enumerate(pattern)
             if perm_r[r] == 0
                 t += 1
+                lloc[t] = li
                 lrows[t] = r
                 cost[t] = rowcount[r]
                 relmap[r] = t
-                for a in 1:w
-                    Lp[t, a] = Xm[li, a]
-                end
+            else
+                push!(uloc, li)
             end
+        end
+        @inbounds for a in 1:w, i in 1:nr
+            Lp[i, a] = Xm[lloc[i], a]
         end
         diagloc = fill!(resize!(ws.diagloc, wp), 0)
         if square
@@ -403,7 +408,7 @@ function _update_panel!(Xm::AbstractMatrix{Tv}, s::Int, xsup::Vector{Int},
     nc = xsup[s + 1] - xsup[s]
     w = size(Xm, 2)
     nb = nr - nc
-    _grow!(ridx, nr)
+    _growscratch!(ridx, nr)
     @inbounds for i in 1:nr
         ridx[i] = relmap[rows[i]]
     end
@@ -419,7 +424,7 @@ function _update_panel!(Xm::AbstractMatrix{Tv}, s::Int, xsup::Vector{Int},
         return nothing
     end
     # the panel columns with a nonzero in the block rows of s, packed into Seg
-    _grow!(buf1, nc * w)
+    _growscratch!(buf1, nc * w)
     empty!(cols)
     k = 0
     @inbounds for a in 1:w
@@ -446,7 +451,7 @@ function _update_panel!(Xm::AbstractMatrix{Tv}, s::Int, xsup::Vector{Int},
         Xm[ridx[i], a] = Seg[i, t]
     end
     if nb > 0
-        _grow!(buf2, nb * k)
+        _growscratch!(buf2, nb * k)
         T = reshape(view(buf2, 1:(nb * k)), nb, k)
         _mul!(T, view(M, (nc + 1):nr, 1:nc), Seg, true, false)
         @inbounds for (t, a) in enumerate(cols), b in 1:nb

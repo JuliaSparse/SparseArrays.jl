@@ -199,14 +199,14 @@ end
 # starts at the following column, if the merged panel stays small or introduces few
 # explicit zeros; the larger the merged panel, the smaller the fraction of zeros
 # allowed.  For such adjacent parent merges the merged update-row set is exactly
-# the parent's update-row set, which keeps the bookkeeping O(1) per attempt.  The limits on
-# the size and the zeros are those that Chen, Davis, Hager and Rajamanickam publish (ACM
-# TOMS 35(3), 2008).
+# the parent's update-row set, which keeps the bookkeeping O(1) per attempt.  The rule of
+# three sizes and three fractions is that of Chen, Davis, Hager and Rajamanickam (ACM TOMS
+# 35(3), 2008), with tighter limits, as every solve reads the zeros.
 function amalgamate(
         sstart::Vector{Int}, counts::Vector{Int},
         parent::Vector{Int}, n::Int;
-        nrelax0::Int = 8, nrelax1::Int = 32, nrelax2::Int = 96,
-        zrelax0::Float64 = 0.8, zrelax1::Float64 = 0.2, zrelax2::Float64 = 0.05,
+        nrelax0::Int = 2, nrelax1::Int = 16, nrelax2::Int = 48,
+        zrelax0::Float64 = 0.3, zrelax1::Float64 = 0.1, zrelax2::Float64 = 0.02,
         maxsuper::Int = 512
     )
     ns = length(sstart) - 1
@@ -367,15 +367,16 @@ function col_etree(A::SparseMatrixCSC, q::Vector{Int})
 end
 
 # Subtrees of the postordered column elimination tree with at most this many columns form
-# one panel (the relaxed supernodes of Demmel, Eisenstat, Gilbert, Li and Liu, 1999).
-const RELAX_SUBTREE = 16
+# one panel (the relaxed supernodes of Demmel, Eisenstat, Gilbert, Li and Liu, 1999). A panel
+# stores the rows of all its columns, so larger subtrees and wider panels store more zeros.
+const RELAX_SUBTREE = 4
 
 # Column order and panels for the unsymmetric strategy: COLAMD on A (or the order `q0`
 # when given), the column elimination tree postordered, relaxed subtrees as panels and the
 # remaining columns grouped in chains of single children, at most `maxpanel` columns each,
 # and storage sizes as `panel_analysis` returns them.
 function rect_panel_analysis(
-        A::SparseMatrixCSC; maxpanel::Int = 256, q0::Union{Nothing, Vector{Int}} = nothing
+        A::SparseMatrixCSC; maxpanel::Int = 128, q0::Union{Nothing, Vector{Int}} = nothing
     )
     n = size(A, 2)
     _checkorder(q0, n)
