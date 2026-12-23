@@ -199,7 +199,9 @@ end
 # starts at the following column, if the merged panel stays small or introduces few
 # explicit zeros; the larger the merged panel, the smaller the fraction of zeros
 # allowed.  For such adjacent parent merges the merged update-row set is exactly
-# the parent's update-row set, which keeps the bookkeeping O(1) per attempt.
+# the parent's update-row set, which keeps the bookkeeping O(1) per attempt.  The limits on
+# the size and the zeros are those that Chen, Davis, Hager and Rajamanickam publish (ACM
+# TOMS 35(3), 2008).
 function amalgamate(
         sstart::Vector{Int}, counts::Vector{Int},
         parent::Vector{Int}, n::Int;

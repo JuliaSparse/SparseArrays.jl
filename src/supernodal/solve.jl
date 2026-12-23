@@ -120,12 +120,28 @@ function _ltsolve!(w::AbstractVector, F::SupernodalLU, f::Fn) where {Fn}
 end
 
 # Scratch for one solve, with the element type of the right-hand side. A solve writes
-# nothing to `F`, so that tasks can solve with one factorization in parallel.
-_workspace(F::SupernodalLU, ::Type{T}) where {T} = ntuple(_ -> Vector{T}(undef, F.n), 4)
+# nothing to `F`, so that tasks can solve with one factorization in parallel, each with its
+# own workspace.
+struct SolveWork{T}
+    w::Vector{T}
+    z::Vector{T}
+    seg::Vector{T}
+    tbuf::Vector{T}
+end
+SolveWork{T}(n::Int) where {T} = SolveWork{T}(ntuple(_ -> Vector{T}(undef, n), 4)...)
+LinearAlgebra.aliasparts(ws::SolveWork) = (ws.w, ws.z, ws.seg, ws.tbuf)
+
+# the caller's workspace, grown to the size of the solve, or a new one when there is none for
+# this element type
+function _workspace(ws::SolveWork{T}, ::Type{T}, n::Int) where {T}
+    foreach(v -> length(v) < n && resize!(v, n), (ws.w, ws.z, ws.seg, ws.tbuf))
+    return ws
+end
+_workspace(_, ::Type{T}, n::Int) where {T} = SolveWork{T}(n)
 
 # b := op(A) \ b, through B = (Dr·A·Dc)[rowperm, :].
 function _ldiv_vec!(F::SupernodalLU, b::AbstractVector, op::Op, ws) where {Op}
-    w, z, seg, tbuf = ws
+    (; w, z, seg, tbuf) = ws
     (; n, pivrow, rowperm, rscale, cscale) = F
     q = F.qfac
     if op === identity
@@ -163,9 +179,8 @@ function _ldiv_vec!(F::SupernodalLU, b::AbstractVector, op::Op, ws) where {Op}
     return b
 end
 
-function _ldiv!(F::SupernodalLU, B::AbstractVecOrMat{T}, op::Op) where {T, Op}
-    _checksuccess(F)
-    ws = _workspace(F, T)
+function _ldiv!(F::SupernodalLU, B::AbstractVecOrMat{T}, op::Op, workspace) where {T, Op}
+    ws = _workspace(workspace, T, F.n)
     B isa AbstractVector && return _ldiv_vec!(F, B, op, ws)
     for col in axes(B, 2)
         _ldiv_vec!(F, view(B, :, col), op, ws)

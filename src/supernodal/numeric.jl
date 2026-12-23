@@ -53,9 +53,9 @@ mutable struct SupernodalLU{Tv, Ti <: Integer, R} <: SparseFactorization{Tv, Ti}
     panels::Vector{Int}              # panel P holds colperm[panels[P]:panels[P+1]-1]
     qfac::Vector{Int}                # factor column j is B[:, qfac[j]]
     npiv::Int
-    nnzu::Int                        # the storage the analysis predicts: entries of U above
-    nsnrow::Int                      # the diagonal blocks, and row indices and values of
-    nsnval::Int                      # the supernodes
+    nnzu::Int                        # the storage the analysis predicts, and then that of the
+    nsnrow::Int                      # last factorization: entries of U above the diagonal
+    nsnval::Int                      # blocks, and row indices and values of the supernodes
     pivrow::Vector{Int}              # pivot position (1:min(m, n)) -> row of B
     xsup::Vector{Int}
     sn::Supernodes{Tv}               # the supernodes of L and the diagonal blocks of U
@@ -63,8 +63,8 @@ mutable struct SupernodalLU{Tv, Ti <: Integer, R} <: SparseFactorization{Tv, Ti}
     Ui::Vector{Int}
     Ux::Vector{Tv}
     zeropiv::Int                     # first zero pivot position, 0 if none
-    finite::Bool                     # every pivot is finite
-    matchfail::Bool                  # the matching found the matrix structurally singular
+    nonfinite::Int                   # first pivot position that is not finite, 0 if none
+    unmatched::Int                   # a column without a row in a maximum matching, 0 if none
     ordering::Symbol
     matching::Union{Symbol, Bool}
     qinit::Union{Nothing, Vector{Int}}  # the column order the caller gave, if any
@@ -160,7 +160,7 @@ function _factor!(F::SupernodalLU{Tv}, B::SparseMatrixCSC{Tv}) where {Tv}
     Ux = resize!(F.Ux, F.nnzu)
     nu = 0
     zeropiv = 0
-    finite = true
+    nonfinite = 0
     nextfree = 1                     # rows below this are pivoted or were used as padding
     kpos = 1                         # the next pivot position
     dcols = Int[]                    # deferred columns, and their U entries
@@ -294,7 +294,7 @@ function _factor!(F::SupernodalLU{Tv}, B::SparseMatrixCSC{Tv}) where {Tv}
             order = ws.rowid
             @inbounds for a in 1:wp
                 r = lrows[order[a]]
-                finite &= isfinite(Lp[a, a])
+                nonfinite == 0 && !isfinite(Lp[a, a]) && (nonfinite = kpos + a - 1)
                 perm_r[r] = kpos + a - 1
                 pivrow[kpos + a - 1] = r
                 supno[kpos + a - 1] = length(L.rowptr)
@@ -328,7 +328,11 @@ function _factor!(F::SupernodalLU{Tv}, B::SparseMatrixCSC{Tv}) where {Tv}
     # a wide matrix without full row rank leaves positions without a pivot
     F.npiv < npos && zeropiv == 0 && (zeropiv = F.npiv + 1)
     F.zeropiv = zeropiv
-    F.finite = finite
+    F.nonfinite = nonfinite
+    # `lu!` with the same pattern needs about the same storage
+    F.nnzu = length(Ux)
+    F.nsnrow = length(L.rowval)
+    F.nsnval = length(L.nzval)
     return F
 end
 
@@ -572,6 +576,10 @@ end
 # matching: AMD on the pattern of A + Aᵀ overestimates the fill of a matrix whose pattern
 # is far from symmetric.
 const SYMMETRY_THRESHOLD = 0.5
+# Unless at least this fraction of its diagonal passes the pivot test, as for the `:auto`
+# ordering of `sparselu`: the pivots then mostly stay on the diagonal, which AMD plans for,
+# while COLAMD allows for any row exchange.
+const DIAGONAL_THRESHOLD = 0.85
 
 # The fraction of the off-diagonal entries of the square A whose transpose is also stored.
 function _pattern_symmetry(A::SparseMatrixCSC)
@@ -599,8 +607,8 @@ const MATCHING_THRESHOLD = 0.05
 # the matching would give: rows permuted away from a symmetric pattern, as in a system whose
 # equations are not ordered like its unknowns, take the symmetric strategy with the matching.
 function _strategy(A::SparseMatrixCSC{Tv}) where {Tv}
-    bad = _missing_diagonal_fraction(A)
-    _pattern_symmetry(A) >= SYMMETRY_THRESHOLD &&
+    bad, strong = _diagonal_fractions(A)
+    (strong >= DIAGONAL_THRESHOLD || _pattern_symmetry(A) >= SYMMETRY_THRESHOLD) &&
         return (false, bad >= MATCHING_THRESHOLD && _matchable(Tv))
     (bad > 0 && _matchable(Tv)) || return (true, false)
     σ = structural_matching(A)
@@ -634,21 +642,23 @@ function _analyze_and_factor(
     auto_unsym, auto_match = m == n ? _strategy(A) : (true, false)
     unsym = m != n || ordering === :colamd || (ordering === :auto && auto_unsym)
     ms = nothing
-    matchfail = false
+    unmatched = 0
     if m == n && (matching === true || (matching === :auto && !unsym && auto_match))
         ms = mc64_matching(A)
         if !ms.ok
-            matchfail = true
+            unmatched = ms.unmatched
             ms = nothing
         end
     end
+    # rounding can hide the zero pivot of a structurally singular matrix
+    m == n && ms === nothing && unmatched == 0 && (unmatched = _unmatched_column(A))
     B = ms === nothing ? A : _scaled_matrix(A, ms.rowperm, ms.r, ms.c)
     q, panels, nnzu, nsnrow, nsnval = unsym ? rect_panel_analysis(B; q0 = qinit) :
         panel_analysis(B; ordering = ordering === :auto ? :amd : ordering, q0 = qinit, relax)
     F = SupernodalLU{Tv, Ti, R}(
         m, n, q, panels, Int[], 0, nnzu, nsnrow, nsnval, Vector{Int}(undef, min(m, n)), Int[],
         Supernodes{Tv}(),
-        Int[], Int[], Tv[], 0, true, matchfail, ordering, matching, qinit,
+        Int[], Int[], Tv[], 0, 0, unmatched, ordering, matching, qinit,
         copy(getcolptr(A)), copy(rowvals(A)),
         ms === nothing ? collect(1:m) : ms.rowperm,
         ms === nothing ? ones(R, m) : ms.r, ms === nothing ? ones(R, n) : ms.c,

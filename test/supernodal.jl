@@ -199,10 +199,12 @@ end
 
 @testset "unsymmetric strategy" begin
     # an upper triangle plus a subdiagonal: no off-diagonal entry has a stored transpose
-    # but the subdiagonal ones
+    # but the subdiagonal ones. The entries of a cyclic shift dominate, not the diagonal.
     n = 40
-    A = sparse([j >= i ? cos(i + 2j) : 0.0 for i in 1:n, j in 1:n]) + spdiagm(-1 => ones(n - 1)) + 4I
+    A = sparse([j >= i ? cos(i + 2j) / 100 : 0.0 for i in 1:n, j in 1:n]) + spdiagm(-1 => ones(n - 1), n - 1 => [1.0])
     @test Supernodal._unsymmetric(A)
+    # the same pattern with a strong diagonal, on which the pivots stay
+    @test !Supernodal._unsymmetric(A + 4I)
     @test !Supernodal._unsymmetric(grid(Float64, 6))
     # judged after a row permutation to a zero-free diagonal
     @test !Supernodal._unsymmetric(shifted(grid(Float64, 6)))
@@ -212,6 +214,91 @@ end
     F = slu(A)
     @test !F.matched
     check_solves(A, F)
+end
+
+# matrices whose pattern has no full matching, but whose zero pivot rounding hides
+@testset "structurally singular, $name (PR #1286)" for name in ("matching", (@static COMPREHENSIVE ? ("unsymmetric", "symmetric") : ())...)
+    if name == "matching"
+        # more than 5% of the diagonal is missing, so that the weighted matching runs
+        K = [1 / (i + j) + 20 * (i == j) for i in 1:12, j in 1:12]
+        B = [j <= 2 ? (i == 1) * (0.3 + 0.4 * (j - 1)) : sin(i * j) for i in 1:12, j in 1:4]
+        A = sparse([K B; B' zeros(4, 4)])
+    elseif name == "unsymmetric"
+        D = [((i + 3j) % 4 == 1 || (2i + j) % 7 == 0) * sin(i + 2j) + 5 * (i == j) for i in 1:12, j in 1:12]
+        D[2:3, :] .= 0
+        D[2, 1], D[3, 1] = 0.3, 0.7
+        A = sparse(D)
+    else
+        # too little of the diagonal is missing for the weighted matching
+        D = Matrix(Tridiagonal(fill(0.7, 49), fill(5.0, 50), fill(0.3, 49)))
+        D[2:3, :] .= 0
+        D[:, 2:3] .= 0
+        D[2:3, 1] = [0.3, 0.7]
+        D[1, 2:3] = [0.4, 0.9]
+        A = sparse(D)
+    end
+    n = size(A, 1)
+    @test sprank(A) == n - 1
+    F = slu(A; check = false, q = 1:n)
+    @test !issuccess(F) && issuccess(F; allowsingular = true)
+    @test det(F) === 0.0 && logabsdet(F) === (-Inf, 0.0)
+    @test_throws SingularException F \ ones(n)
+    e = try slu(A) catch e; e end
+    @test e isa SingularException && 1 <= e.info <= n
+    # the pattern of a failed factorization is analyzed again
+    @test_throws SingularException lu!(F, A)
+end
+
+@static if COMPREHENSIVE
+@testset "the error for a NaN names the pivot (PR #1286)" begin
+    A = sparse([4.0 1 0; 1 NaN 1; 0 1 4])
+    F = slu(A; check = false)
+    @test !issuccess(F) && !issuccess(F; allowsingular = true)
+    @test isnan(det(F))
+    e = try slu(A) catch e; e end
+    @test e isa SingularException && 1 <= e.info <= 3
+end
+
+@testset "lu! keeps the storage of the last factorization (PR #1286)" begin
+    n = 200
+    A = sparse([j == mod1(i + 1, n) ? 4.0 : (7i + 11j) % 53 == 0 ? sin(i + 2j) : 0.0 for i in 1:n, j in 1:n])
+    F = slu(A)
+    @test Supernodal._unsymmetric(A)
+    @test (F.nnzu, F.nsnrow, F.nsnval) == (length(F.Ux), length(F.sn.rowval), length(F.sn.nzval))
+    Ux, nzval = pointer(F.Ux), pointer(F.sn.nzval)
+    lu!(F, A)
+    @test pointer(F.Ux) == Ux && pointer(F.sn.nzval) == nzval
+end
+
+@testset "workspace and wider right-hand sides (PR #1286)" begin
+    # large enough for the BLAS solves on wide supernodes
+    A = grid(Float64, 20)
+    F = slu(A)
+    n = size(A, 1)
+    b = rhs(Float64, n)
+    x = similar(b)
+    ws = SparseArrays.sparse_workspace(F)
+    @test allocated_bytes(ldiv!, x, F, b; workspace = ws) < 1000
+    @test x ≈ Matrix(A) \ b
+    # a workspace grows, and serves the adjoint
+    small = SparseArrays.sparse_workspace(slu(grid(Float64, 2)))
+    @test ldiv!(x, F', b; workspace = small) ≈ Matrix(A)' \ b
+    # a wider right-hand side is not rounded
+    y = big.(b) ./ 3
+    @test F \ y != F \ Float64.(y)
+    @test F \ y ≈ Matrix(A) \ y rtol = 1e-12
+    G = slu(SparseMatrixCSC{Float32,Int}(A))
+    @test G \ b isa Vector{Float64}
+    @test G' \ complex.(b, 2b) ≈ Matrix(A)' \ complex.(b, 2b) rtol = 1e-5
+end
+
+@testset "component types (PR #1286)" begin
+    F = slu(SparseMatrixCSC{Float64,Int32}(sparse([4.0 1; 1 3])))
+    @test F.p isa Vector{Int32} && F.q isa Vector{Int32}
+    # the logarithm of a rational determinant is a float, whether it is zero or not
+    @test logabsdet(slu(sparse(Rational{BigInt}[1 1; 1 1]); check = false)) == (-Inf, 0)
+    @test logabsdet(slu(sparse(Rational{BigInt}[1 1; 1 1]); check = false))[1] isa BigFloat
+end
 end
 
 # A 5×5 unsymmetric matrix with zeros on its diagonal, the worked example of the UMFPACK

@@ -16,15 +16,17 @@ struct MatchScale{R}
     rowperm::Vector{Int}   # σ: column j is matched to row rowperm[j]
     r::Vector{R}           # row scalings
     c::Vector{R}           # column scalings
-    ok::Bool               # false: structurally singular, fall back to identity
+    ok::Bool               # false: no matching, fall back to identity
+    unmatched::Int         # a column that a structurally singular matrix leaves unmatched, or 0
 end
 
-function _identity_matchscale(::Type{R}, n::Int) where {R}
-    return MatchScale(collect(1:n), ones(R, n), ones(R, n), false)
+function _identity_matchscale(::Type{R}, n::Int, unmatched::Int) where {R}
+    return MatchScale(collect(1:n), ones(R, n), ones(R, n), false, unmatched)
 end
 
 # Max-product matching and scaling of sparse square `A`. A structurally singular matrix
-# gets the identity assignment with `ok = false`.
+# gets the identity assignment with `ok = false` and a column it leaves unmatched, and one
+# with an infinite entry the identity assignment alone.
 function mc64_matching(A::SparseMatrixCSC{Tv}) where {Tv}
     n = size(A, 2)
     Ap = getcolptr(A)
@@ -44,7 +46,7 @@ function mc64_matching(A::SparseMatrixCSC{Tv}) where {Tv}
             w[p] = la
             la > lcm && (lcm = la)
         end
-        isfinite(lcm) || return _identity_matchscale(real(Tv), n)
+        isfinite(lcm) || return _identity_matchscale(real(Tv), n, lcm == Inf ? 0 : j)
         logcmax[j] = lcm
         for p in Ap[j]:(Ap[j + 1] - 1)
             w[p] = w[p] == -Inf ? Inf : lcm - w[p]
@@ -126,7 +128,7 @@ function mc64_matching(A::SparseMatrixCSC{Tv}) where {Tv}
             dcur = d[imin]
             jcur = rowmatch[imin]
         end
-        isink == 0 && return _identity_matchscale(real(Tv), n)
+        isink == 0 && return _identity_matchscale(real(Tv), n, j0)
         # dual updates for finalized rows and their matched columns
         for i in touched
             if done[i] && i != isink
@@ -165,7 +167,7 @@ function mc64_matching(A::SparseMatrixCSC{Tv}) where {Tv}
     @inbounds for j in 1:n
         rowperm[j] = colmatch[j]
     end
-    return MatchScale(rowperm, r, c, true)
+    return MatchScale(rowperm, r, c, true, 0)
 end
 
 # minimal binary min-heap on (dist, row) tuples with lazy deletion
@@ -200,24 +202,36 @@ end
 
 @inline _logabs(x::Number) = Float64(log(abs(x)))
 
-# The fraction of the columns of A whose diagonal entry is missing or zero.
-function _missing_diagonal_fraction(A::SparseMatrixCSC)
+# The fraction of the columns of A whose diagonal entry is missing or zero, and the fraction
+# whose diagonal entry passes the pivot test before any elimination.
+function _diagonal_fractions(A::SparseMatrixCSC)
     n = size(A, 2)
+    n == 0 && return (0.0, 1.0)
     Ap = getcolptr(A)
     Ai = rowvals(A)
     Ax = nonzeros(A)
-    bad = 0
+    bad = strong = 0
     @inbounds for j in 1:n
-        found = false
+        pd = 0
+        pmax = Ap[j]
         for p in Ap[j]:(Ap[j + 1] - 1)
-            if Ai[p] == j
-                found = !iszero(Ax[p])
-                break
-            end
+            Ai[p] == j && (pd = p)
+            abs(Ax[p]) > abs(Ax[pmax]) && (pmax = p)
         end
-        found || (bad += 1)
+        if pd == 0 || iszero(Ax[pd])
+            bad += 1
+        elseif abs(Ax[pd]) >= _pivotthreshold(abs(Ax[pmax]))
+            strong += 1
+        end
     end
-    return n == 0 ? 0.0 : bad / n
+    return (bad / n, strong / n)
+end
+
+# A column of the square A that no maximum matching of its pattern can give a row, or 0 when
+# A is structurally nonsingular, as it is with a full diagonal.
+function _unmatched_column(A::SparseMatrixCSC)
+    iszero(_diagonal_fractions(A)[1]) && return 0
+    return something(findfirst(iszero, _maxmatching(A)[2]), 0)
 end
 
 # Row permutation σ such that A[σ, :] has a zero-free diagonal, from a maximum transversal
