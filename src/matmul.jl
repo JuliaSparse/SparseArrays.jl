@@ -14,7 +14,8 @@
 #   spvec    a sparse vector
 # The suffix names the result where the factors leave it open: `_dense!` writes into a dense
 # destination, `_sparse` returns a new array, and `_hash`, `_rank` and `_spgemm`
-# are the three algorithms for a sparse-vector result. A name without a suffix, such as
+# are the three algorithms for a sparse-vector result; `_inpattern!` adds into the entries that a
+# sparse destination stores. A name without a suffix, such as
 # `_sp_sp_mul` or `_sp_spvec_mul`, picks the kernel for its operands, and `_dispatch!` names the
 # methods that pick one from the wrapper characters of `mul!`. `_dense_sp_mul!` also takes its
 # sparse factor transposed, through `tfun`, which may be `identity`.
@@ -702,7 +703,8 @@ end
 # ---- Sparse destination ----
 
 # A sparse destination takes the sparse product; its pattern becomes that of `A*B*α + C*β`.
-# A fixed destination is checked against that pattern before it is written.
+# A fixed destination is checked against that pattern before it is written. A product
+# `A*B'` whose entries `C` already stores, in short columns, is added in place.
 Base.@constprop :aggressive function mul!(C::SparseMatrixCSCOrColumnSubset, tA, tB, A::SparseMatrixCSCOrSubArray,
                             B::SparseMatrixCSCOrSubArray, alpha::Number, beta::Number)
     mA, nA = LinearAlgebra.lapack_size(_uppercase(tA) in ('S', 'H') ? 'N' : tA, A)
@@ -710,6 +712,7 @@ Base.@constprop :aggressive function mul!(C::SparseMatrixCSCOrColumnSubset, tA, 
     nA == mB || throw(DimensionMismatch(lazy"matrix A has dimensions ($mA,$nA), matrix B has dimensions ($mB,$nB)"))
     size(C) == (mA, nB) || throw(DimensionMismatch(lazy"result C has dimensions $(size(C)), needs ($mA,$nB)"))
     iszero(alpha) && return LinearAlgebra._rmul_or_fill!(C, beta)
+    _mul_inpattern!(C, tA, tB, A, B, alpha, beta) && return C
     P = _unwrapped_sparse(A, tA) * _unwrapped_sparse(B, tB)
     isone(alpha) || (P = P * alpha)
     # a column view times a scalar would be dense
@@ -723,6 +726,62 @@ _assign_sparse!(C::AbstractSparseMatrixCSC, R) = copyto!(C, R)
 _assign_sparse!(C::SparseMatrixCSCColumnSubset, R) = (parent(C)[:, parentindices(C)[2]] = R; C)
 # only contiguous column views have a sparse product of their own
 _unwrapped_sparse(A, t) = t == 'N' && A isa SparseMatrixCSCOrView ? A : sparse(wrap(_compressed(A), t))
+
+# `C = A*tfun(B)*α + C*β` in the stored entries of `C`, without allocating a transpose or a
+# product. Returns whether it was done; if not, `C` is unchanged. With `β == 0` only a fixed
+# `C` keeps the entries that the product does not have.
+_mul_inpattern!(C, tA, tB, A, B, α, β) = false
+Base.@constprop :aggressive function _mul_inpattern!(C::AbstractSparseMatrixCSC, tA, tB, A::SparseMatrixCSCOrView,
+                            B::SparseMatrixCSCOrView, α::Number, β::Number)
+    tB_uc = _uppercase(tB)
+    _uppercase(tA) == 'N' && tB_uc in ('T', 'C') || return false
+    iszero(β) && !_is_fixed(C) && return false
+    return _sp_spT_mul_inpattern!(_tfun(tB_uc), C, A, B, α, β)
+end
+function _sp_spT_mul_inpattern!(tfun::F, C, A, B, α::Number, β::Number) where {F<:Function}
+    # an eltype that the result would have to be converted to could throw midway
+    TP = promote_op(matprod, eltype(A), promote_op(tfun, eltype(B)))
+    Tα = α isa Bool ? TP : promote_op(*, TP, typeof(α))
+    promote_op(+, Tα, promote_op(*, eltype(C), typeof(β))) === eltype(C) || return false
+    _stores_sp_spT(C, A, B) || return false
+    rvA, nzA = getrowval(A), getnzval(A)
+    rvB, nzB = getrowval(B), getnzval(B)
+    rvC, nzC = getrowval(C), getnzval(C)
+    _scale_dest!(nzC, α, β)
+    @inbounds for col in axes(B, 2), q in getnzrange(B, col)
+        bα = _αscale(tfun(nzB[q]), α)
+        k = Int(first(getnzrange(C, rvB[q])))
+        for p in getnzrange(A, col)
+            i = rvA[p]
+            while rvC[k] != i; k += 1; end
+            nzC[k] = muladd(nzA[p], bα, nzC[k])
+        end
+    end
+    # the sum of two sparse matrices, which the other route forms, stores no zeros
+    _is_fixed(C) || dropzeros!(C)
+    return true
+end
+# Whether `C` stores every entry of `A*transpose(B)`, in columns short enough to find each entry
+# by walking down its column. That costs about as much as forming the product at 4 entries, 40%
+# more at 8 where many products meet in one entry, and several times more in long columns.
+function _stores_sp_spT(C, A, B)
+    rvA, rvB, rvC = getrowval(A), getrowval(B), getrowval(C)
+    @inbounds for col in axes(B, 2)
+        rngA = getnzrange(A, col)
+        isempty(rngA) && continue
+        for q in getnzrange(B, col)
+            rngC = getnzrange(C, rvB[q])
+            length(rngA) <= length(rngC) <= 4 || return false
+            k, kend = Int(first(rngC)), Int(last(rngC))
+            for p in rngA
+                i = rvA[p]
+                while k <= kend && rvC[k] < i; k += 1; end
+                k <= kend && rvC[k] == i || return false
+            end
+        end
+    end
+    return true
+end
 
 
 # ---- Triangular ----

@@ -465,6 +465,48 @@ end
     @test mismatch(mul!(G, P, Q, 2, 1), 2 * Matrix(P) * Matrix(Q) + ones(2, 2)) === nothing
 end
 
+@testset "mul! with A*B' into a sparse destination that stores its entries" begin
+    # `A*B'` has one or two entries per column; `C` also stores others, one of them zero
+    m, n, k = 5, 6, 12
+    A = sparse([mod1(j, m) for j in 1:k], 1:k, [complex(j, 1.0) for j in 1:k], m, k)
+    B = sparse([mod1(j, n) for j in 1:k], 1:k, [complex(1.0, -j) for j in 1:k], n, k)
+    C = A * copy(B') + sparse([1, 5, 2], [3, 1, 6], [2.0im, 1.0, 3.0], m, n)
+    nonzeros(C)[1] = 0
+    for (tf, α, β) in ((adjoint, -1.0, 1.0), (@static COMPREHENSIVE ? ((transpose, 2 - im, 3im), (adjoint, true, true), (transpose, 2, 0)) : ())...)
+        ref = Matrix(A) * tf(Matrix(B)) * α + Matrix(C) * β
+        D = copy(C)
+        @test mismatch(mul!(D, A, tf(B), α, β), ref; approx=true) === nothing
+        # a fixed destination keeps its pattern
+        F = SparseArrays.fixed(C)
+        @test mul!(F, A, tf(B), α, β) ≈ ref
+        @test same_pattern(F, C)
+    end
+    # as in a sum of sparse matrices, an entry that cancels is not stored
+    X = sparse([1.0 0; 0 1]); D = sparse([1.0 0; 2 3])
+    @test exact_equal(mul!(D, X, X', -1, 1), sparse([2, 2], [1, 2], [2.0, 2.0], 2, 2))
+    # an entry outside the pattern, found after others inside it, is added or throws
+    D = sparse([1.0 0; 2 0])
+    @test exact_equal(mul!(copy(D), X, X', 1, 1), sparse([2.0 0; 2 1]))
+    F = SparseArrays.fixed(D)
+    @test_throws ArgumentError mul!(F, X, X', 1, 1)
+    @test F == D
+    # nothing is written when the destination cannot hold the result
+    Ci = sparse([1 0; 0 1])
+    @test_throws InexactError mul!(Ci, X, sparse([1.0 0; 0 0.5])', 1, 1)
+    @test Ci == [1 0; 0 1]
+    # the product is not formed: what is allocated does not grow with the size
+    S = sparse(1.0I, 2000, 2000); D = copy(S)
+    mul!(D, S, S', 1.0, 1.0)
+    @test allocated_bytes(mul!, D, S, S', 1.0, 1.0) < 1000
+    @static if COMPREHENSIVE
+    # columns too long to search, a view as a factor and `Int32` indices
+    L = sparse(ones(12, 12)); L32 = SparseMatrixCSC{Float64,Int32}(S[1:12, 1:12])
+    @test mismatch(mul!(copy(L), L, L', 2.0, 1.0), fill(25.0, 12, 12)) === nothing
+    @test mismatch(mul!(copy(L32), view(S, 1:12, 1:12), view(L32, :, 1:12)', 2.0, 1.0), Matrix(3.0I, 12, 12)) === nothing
+    @test mismatch(mul!(copy(L32), view(L32, :, 1:12), L32', 2.0, 1.0), Matrix(3.0I, 12, 12)) === nothing
+    end
+end
+
 @testset "scaling with * and mul!, rmul!, and lmul!" begin
     sA, dA = fixturepair(Float64, 3, 7)
     sC = similar(sA)
