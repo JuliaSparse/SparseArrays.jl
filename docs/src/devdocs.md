@@ -106,8 +106,6 @@ SparseArrays.sparse_logabsdet
 SparseArrays.sparse_det
 SparseArrays.sparse_rank
 SparseArrays.sparse_rcond
-SparseArrays.sparse_lowrankupdate!
-SparseArrays.sparse_lowrankdowndate!
 SparseArrays.SparseQ
 SparseArrays.sparse_qmul!
 SparseArrays.sparse_rmulq!
@@ -116,7 +114,9 @@ SparseArrays.sparse_qdet
 
 The workspace of a solve, [`SparseArrays.sparse_workspace`](@ref), and the estimate
 [`SparseArrays.rcond`](@ref) are also what a user calls, and are listed in the
-[manual](@ref stdlib-sparse-arrays).
+[manual](@ref stdlib-sparse-arrays). So are the methods for a low-rank update,
+[`SparseArrays.sparse_lowrankupdate!`](@ref) and
+[`SparseArrays.sparse_lowrankdowndate!`](@ref).
 
 ## [Default solvers](@id man-sparse-default-solvers)
 
