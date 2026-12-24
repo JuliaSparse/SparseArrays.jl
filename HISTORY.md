@@ -39,7 +39,7 @@ Changes on `main` that no release branch has yet.
   call compiles less ([#1103]).
 * **Faster:** Sparse products, most of all sparse `A*B`, products with sparse vectors, views
   and `Diagonal` matrices, and `dot` ([#1139], [#1140], [#1141], [#1149], [#1201], [#1204],
-  [#1205], [#1212]).
+  [#1205], [#1212], [#1335]).
 * **Faster:** `\` and `factorize` with a `Symmetric` or `Hermitian` sparse matrix that
   CHOLMOD does not take, such as a view or a complex symmetric or integer matrix, factorize
   it as a sparse matrix instead of by LinearAlgebra's generic Bunch-Kaufman, in O(n³).
@@ -1106,6 +1106,7 @@ Released with Julia v1.0.0 on 2018-08-08. SuiteSparse 4.4.5.
 [#1316]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1316
 [#1318]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1318
 [#1322]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1322
+[#1335]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1335
 [JuliaLang/julia#24980]: https://github.com/JuliaLang/julia/pull/24980
 [JuliaLang/julia#28242]: https://github.com/JuliaLang/julia/pull/28242
 [JuliaLang/julia#28469]: https://github.com/JuliaLang/julia/pull/28469
