@@ -96,6 +96,7 @@ julia +nightly --project -e 'using Pkg; Pkg.test(test_args=["ambiguous", "aqua"]
 julia +nightly --project=docs -e 'using Pkg; Pkg.instantiate(); include("docs/make.jl")'
 julia .ci/check-whitespace.jl
 julia .ci/check-suitesparse-usage.jl
+julia +nightly --project=docs .ci/check-manual-docstrings.jl docs/missing-from-manual.txt
 ```
 
 To run the serial fallback that Julia's CI uses, and to measure one suite (the first
