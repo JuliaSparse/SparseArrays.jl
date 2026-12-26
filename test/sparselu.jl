@@ -82,6 +82,7 @@ end
     b = collect(1.0:n)
     @test nnz(sparselu(A; ordering=:natural).L) == n * (n + 1) ÷ 2
     @test_throws ArgumentError sparselu(A; ordering=:metis)
+    @test_throws "got nothing" lu(A; alg = SparseArrays.GenericSparseLU(), ordering = nothing)
     # a function orders each block: turning the arrow around by hand keeps the factors sparse
     F = sparselu(A; ordering = B -> reverse(1:size(B, 2)))
     @test nnz(F.L) == 2n - 1 && F \ b ≈ Matrix(A) \ b

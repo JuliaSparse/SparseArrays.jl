@@ -213,9 +213,9 @@ end
 ## LU factorization
 
 # The factors are indexed with the index type `Ti` of the matrix. A factorization whose
-# factors would hold more entries than `Ti` counts throws.
-@noinline _throw_factor_overflow(Ti) =
-    throw(ArgumentError(string("the LU factors have more stored entries than the index type ",
+# factors, named `what` in the error, would hold more entries than `Ti` counts throws.
+@noinline _throw_factor_overflow(Ti, what::String = "LU factors") =
+    throw(ArgumentError(string("the ", what, " have more stored entries than the index type ",
         Ti, " of the matrix can count; convert the matrix to a wider index type, such as Int")))
 
 """
@@ -919,11 +919,20 @@ function _blockorder!(perm::Vector{Int}, ord::SparseOrdering, ptr::Vector{Int}, 
                       nblk::Int, mark::Vector{Int})
     result = ordering_permute!(resize!(perm, nblk), ord, ptr, ind)
     result === nothing && return nothing
+    _check_ordering_result(result, ord, perm, nblk, mark, "block")
+    return result
+end
+
+# Throws unless `ordering_permute!` with `ord` returned a `result` that it may, and wrote in
+# `perm` a permutation of the `n` columns of what it ordered, a "block" or a "matrix".
+# `mark` is work space.
+function _check_ordering_result(result, ord::SparseOrdering, perm::Vector{Int}, n::Int,
+                                mark::Vector{Int}, ordered::String)
     result isa Union{Integer,Missing} ||
         throw(ArgumentError(lazy"`ordering_permute!` with a $(nameof(typeof(ord))) must return an integer, `missing` or `nothing`"))
-    _isperm!(mark, perm, nblk) ||
-        throw(ArgumentError(lazy"`ordering_permute!` with a $(nameof(typeof(ord))) must write a permutation of 1:$nblk for a block of $nblk columns"))
-    return result
+    _isperm!(mark, perm, n) ||
+        throw(ArgumentError(lazy"`ordering_permute!` with a $(nameof(typeof(ord))) must write a permutation of 1:$n for a $ordered of $n columns"))
+    return nothing
 end
 
 # whether `perm` is a permutation of 1:n; `mark` is work space
@@ -1136,7 +1145,7 @@ julia> F \\ sparsevec([3], [10.0], 3)
 ```
 """
 sparselu(A::AbstractSparseMatrixCSC; tol::Union{Real,Nothing} = nothing,
-         ordering::Union{Symbol,Function,SparseOrdering} = :auto, prune::Bool = true) =
+         ordering = :auto, prune::Bool = true) =
     _checkedsparselu(A, tol, ordering, prune, true)
 # `sparselu(A)` with its keywords checked; with `check = false`, a singular `A` gives a
 # factorization with a zero pivot instead of a `SingularException`
@@ -1145,12 +1154,12 @@ function _checkedsparselu(A::AbstractSparseMatrixCSC, tol::Union{Real,Nothing}, 
     checksquare(A)
     tol === nothing || 0 <= tol <= 1 ||
         throw(ArgumentError(lazy"the pivot tolerance must be in [0, 1], got $tol"))
-    ordering isa Symbol && !(ordering in (:auto, :colamd, :amd, :natural)) &&
-        throw(ArgumentError(lazy"the ordering must be :auto, :colamd, :amd, :natural, a `SparseArrays.SparseOrdering` or a function, got :$ordering"))
+    ordering isa Union{Function,SparseOrdering} || (ordering isa Symbol && ordering in (:auto, :colamd, :amd, :natural)) ||
+        throw(ArgumentError(lazy"the ordering must be :auto, :colamd, :amd, :natural, a `SparseArrays.SparseOrdering` or a function, got $(repr(ordering))"))
     return _sparselu(A, tol === nothing ? nothing : Float64(tol), ordering, prune, check)
 end
 sparselu(A::SparseMatrixCSCView; tol::Union{Real,Nothing} = nothing,
-         ordering::Union{Symbol,Function,SparseOrdering} = :auto, prune::Bool = true) =
+         ordering = :auto, prune::Bool = true) =
     sparselu(SparseMatrixCSC(A); tol, ordering, prune)
 
 """
@@ -1181,11 +1190,12 @@ true
 ```
 """
 struct GenericSparseLU <: SparseSolver end
+_is_builtin_solver(::GenericSparseLU) = true
 sparse_matrixtype(::typeof(lu), ::GenericSparseLU, ::Type{MT}) where {MT<:SparseMatrixCSC} =
     isconcretetype(eltype(MT)) ? MT : nothing
 function sparse_factorize(f::typeof(lu), alg::GenericSparseLU, A::SparseMatrixCSC; check::Bool = true,
                           allowsingular::Bool = false, tol::Union{Real,Nothing} = nothing,
-                          ordering::Union{Symbol,Function,SparseOrdering} = :auto, prune::Bool = true, kws...)
+                          ordering = :auto, prune::Bool = true, kws...)
     isempty(kws) || throw_solver_keywords(f, alg, kws, (:check, :allowsingular, :tol, :ordering, :prune))
     m, n = size(A)
     m == n || throw(DimensionMismatch(lazy"`GenericSparseLU` factorizes a square matrix, not a $m×$n one; `qr` factorizes a rectangular one"))
@@ -1428,13 +1438,7 @@ end
 
 # The workspace of a `SparseLU` holds the vector that a solve in the eltype of `F` permutes
 # the right-hand side into; a solve in a wider eltype allocates its own.
-struct _SparseLUWorkspace{T}
-    y::Vector{T}
-end
-LinearAlgebra.aliasparts(ws::_SparseLUWorkspace) = (ws.y,)
-sparse_workspace(F::SparseLU{Tv}) where {Tv} = _SparseLUWorkspace(Vector{Tv}(undef, size(F, 1)))
-_lu_scratch(ws::_SparseLUWorkspace{T}, ::Type{T}, n) where {T} = resize!(ws.y, n)
-_lu_scratch(ws, ::Type{T}, n) where {T} = Vector{T}(undef, n)
+sparse_workspace(F::SparseLU{Tv}) where {Tv} = _ScratchWorkspace(Vector{Tv}(undef, size(F, 1)))
 
 # `op` is `nothing` for F itself
 function _ldiv_lu!(F::SparseLU, B::StridedVecOrMat, op, workspace = nothing)
@@ -1443,7 +1447,7 @@ function _ldiv_lu!(F::SparseLU, B::StridedVecOrMat, op, workspace = nothing)
     n = size(F, 1)
     size(B, 1) == n ||
         throw(DimensionMismatch(lazy"the factorization has $n rows, but the right-hand side has $(size(B, 1))"))
-    y = _lu_scratch(workspace, eltype(B), n)
+    y = _scratch(workspace, eltype(B), n)
     for c in axes(B, 2)
         op === nothing ? _lusolve!(view(B, :, c), F, y) : _lusolve!(view(B, :, c), F, y, op)
     end
@@ -1455,7 +1459,7 @@ end
 # It solves in the eltype of `X` and `B`, which may be wider than that of `F`, as
 # `sparse_ldiv_widens` declares.
 function sparse_ldiv!(X::StridedVecOrMat{T}, F::SparseLU, B::StridedVecOrMat{T}, op::Op;
-                      workspace::Union{Nothing,_SparseLUWorkspace} = nothing) where {T,Op}
+                      workspace::Union{Nothing,_ScratchWorkspace} = nothing) where {T,Op}
     X === B || copyto!(X, B)
     return _ldiv_lu!(F, X, op === identity ? nothing : op, workspace)
 end
