@@ -163,6 +163,20 @@ end
         @test x isa SparseVector{Float64,Int} && x ≈ M \ b
         @test sparse(B') / G isa SparseMatrixCSC && sparse(B') / G ≈ B' / M
     end
+    @static if COMPREHENSIVE
+        # a sparse operand in a wrapper is solved as its sparse copy is, which stores no `-0.0`
+        Fd = MockLU(sparse([-1.0 0 0; 0 2 0; 0 0 4]))
+        Sy = Symmetric(sparse([0.0 0 4; 0 0 0; 4 0 8]))
+        Xr = sparse(Sy) / Fd
+        @test nnz(Xr) == 3 && exact_equal(Sy / Fd, Xr) && exact_equal(Fd \ Sy, Fd \ sparse(Sy))
+        # a sparse output is written at once, with the entries that `copyto!` stores one at a
+        # time: the ones it held, and a `-0.0`
+        P = sparse([1.0 0 0; 0 0 0; 0 0 2.0])
+        Z = [0.0 -0.0 3.0; 0.0 4.0 0.0; 0.0 0.0 0.0]
+        @test exact_equal(SparseArrays._copysolution!(copy(P), Z), copyto!(copy(P), Z))
+        @test exact_equal(parent(SparseArrays._copysolution!(copy(P)', Z)), parent(copyto!(copy(P)', Z)))
+        @test rdiv!(sparse(Sy), Fd)::SparseMatrixCSC{Float64,Int} == Xr
+    end
     @test transpose(F)' === F && size(F', 1) == 3 && size(F, 3) == 1
     # the determinants of `F`, `F'` and `transpose(F)`, from `sparse_logabsdet`
     Dc = D + im * [0 1 0; 0 0 1; 1 0 0]
