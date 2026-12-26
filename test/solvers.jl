@@ -112,11 +112,6 @@ end
     @test W \ [1.0, 2.0] ≈ Matrix(W) \ [1.0, 2.0]
     # `DenseSolver` is that default solver, and factorizes any matrix as `alg`
     @test SparseArrays._defaultsolver(cholesky, Hermitian{BigFloat,typeof(A)}) === DenseSolver()
-    # every solver that SparseArrays falls back on says that it is one of its own
-    @test all(SparseArrays._is_builtin_solver(SparseArrays._builtinsolver(f, MT))
-              for f in (lu, cholesky, ldlt, qr, bunchkaufman),
-                  MT in (typeof(A), typeof(W), SparseMatrixCSC{Float64,Int}, Hermitian{BigFloat,typeof(A)},
-                         Symmetric{Complex{BigFloat},SparseMatrixCSC{Complex{BigFloat},Int}}))
     S = sparse(Float64.(D))
     F = @inferred cholesky(S; alg=DenseSolver())
     @test F isa Cholesky{Float64,Matrix{Float64}} && F.U == cholesky(Float64.(D)).U
@@ -456,6 +451,12 @@ end
     @test SparseArrays._defaultsolver(lu, MT, MockSolver()) === MockSolver()
     @test SparseArrays._defaultsolver(lu, SparseMatrixCSC{ComplexF64,Int}, MockSolver()) ===
         SparseArrays._defaultsolver(lu, SparseMatrixCSC{ComplexF64,Int}, nothing)
+    # every solver that SparseArrays falls back on after those says that it is one of its own
+    BT = SparseMatrixCSC{BigFloat,Int}
+    @test all(SparseArrays._is_builtin_solver(SparseArrays._builtinsolver(f, T))
+              for f in (lu, cholesky, ldlt, qr, bunchkaufman),
+                  T in (MT, BT, SparseMatrixCSC{Float64,Int16}, Hermitian{BigFloat,BT},
+                        Symmetric{Complex{BigFloat},SparseMatrixCSC{Complex{BigFloat},Int}}))
     @static if COMPREHENSIVE
         for (key, name, msg) in (("lu", "GenericSparseLU", "must name a solver type with its module"),
                                  ("lu", 1, "must name a solver type with its module"),
