@@ -807,7 +807,8 @@ and `sqrt(n) * σ` for an `m×n` matrix `S`: the tolerance is approximate, and a
 norms of columns, not to singular values. By default `rtol` is `20 * (m + n) * eps()` when
 `atol` is zero, the default of SPQR, which SuiteSparse.jl provides, and zero otherwise;
 where [`SparseArrays.GenericSparseQR`](@ref) is the solver, which factorizes in the element
-type of the matrix, such as `BigFloat`, `eps` is that of this type. The
+type of the matrix, such as `BigFloat`, `eps` is that of this type, and `rtol` is at most
+its square root. The
 keyword `tol` gives the tolerance itself, and cannot be combined with `atol` or `rtol`.
 A view, an adjoint or transpose, or a `Symmetric` or `Hermitian` wrapper of a sparse matrix
 is first copied to a `SparseMatrixCSC`.
@@ -823,7 +824,7 @@ julia> rank(A), rank(A; tol = 1e-8), rank(A; rtol = 1e-8)
 function rank(S::AbstractSparseMatrixCSC; tol = nothing, atol::Union{Real,Nothing} = nothing,
               rtol::Union{Real,Nothing} = nothing)
     solver = _defaultsolver(qr, _solvertype(qr, S))
-    tol = _ranktol(S, tol, atol, rtol, _rank_roundoff(solver, eltype(S)))
+    tol = _ranktol(S, tol, atol, rtol, _rank_rtol(solver, S))
     _densedefault(solver) && _throwrankunsolved(S)
     return Int(rank(qr(S; tol)))
 end
@@ -834,21 +835,22 @@ end
         "Call `rank(Matrix(S))`, or for a concrete element type ",
         "`rank(qr(S; alg = SparseArrays.GenericSparseQR(), tol))`.")))
 
-# The `eps` of the default relative tolerance of `rank`, that of the arithmetic in which
-# `solver` factorizes a matrix of eltype `T`: SPQR factorizes every eltype that it takes in
-# double precision. `sparseqr.jl` has the method for `GenericSparseQR`.
-_rank_roundoff(solver, ::Type) = eps()
+# The default relative tolerance of `rank` where `solver` factorizes `A`: the rule of SPQR,
+# which factorizes every eltype that it takes in double precision. `sparseqr.jl` has the
+# method for `GenericSparseQR`, which factorizes in the eltype of the matrix.
+_rank_rtol(solver, A::AbstractMatrix) = 20 * sum(size(A)) * eps()
 
 # the tolerance `tol` of `qr` from the keywords of `rank`; `nothing` for a keyword not
-# given. `roundoff` is the `eps` of the default `rtol`.
-function _ranktol(A::AbstractSparseMatrixCSC, tol, atol, rtol, roundoff::AbstractFloat = eps())
+# given. `default_rtol` is the `rtol` of a call that gives neither `atol` nor `rtol`.
+function _ranktol(A::AbstractSparseMatrixCSC, tol, atol, rtol,
+                  default_rtol::Real = _rank_rtol(nothing, A))
     if tol !== nothing
         atol === rtol === nothing ||
             throw(ArgumentError(lazy"`rank` of a $(typeof(A)) takes either `tol` or `atol` and `rtol`, not both: pass `tol` alone, or `atol` and `rtol` alone"))
         return tol
     end
     a = something(atol, 0)
-    r = something(rtol, iszero(a) ? 20 * sum(size(A)) * roundoff : 0)
+    r = something(rtol, iszero(a) ? default_rtol : 0)
     # no column norm is computed for a relative tolerance of zero, where an infinite one
     # would make the tolerance NaN
     σ = iszero(r) ? 0.0 : maximum((norm(view(A, :, i)) for i in axes(A, 2)); init=0.0)

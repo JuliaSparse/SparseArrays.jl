@@ -160,6 +160,10 @@ end
 isdefined(Main, :Quaternions) ||
     Base.include(Main, joinpath(Sys.BINDIR, "..", "share", "julia", "test", "testhelpers", "Quaternions.jl"))
 quaternion_type() = Main.Quaternions.Quaternion
+# the negation, which a Householder reflector needs: LinearAlgebra's copy of the helper
+# defines it, and Base's does not
+hasmethod(-, Tuple{Main.Quaternions.Quaternion{Float64}}) || Core.eval(Main.Quaternions,
+    :(Base.:(-)(q::Quaternion) = Quaternion(-q.s, -q.v1, -q.v2, -q.v3)))
 
 # A statically sized matrix eltype, in the spirit of StaticArrays, whose products and sums
 # fix the result size in the type.

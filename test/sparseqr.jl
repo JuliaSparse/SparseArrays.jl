@@ -75,18 +75,40 @@ end
     M = SparseMatrixCSC(3, 2, [1, 5, 6], [1, 2, 2, 3, 3], [1.0, 2.0, 3.0, 1.0, 1.0])
     G = qr(M; alg=GenericSparseQR())
     @test G.Q * G.R ≈ [1.0 0; 3 0; 1 1][G.prow, G.pcol]
-    # a right-hand side of several columns is solved a block at a time, as one column is
-    B = [b 2b 3b b .+ 1 b .- 1]
-    @test F \ B == reduce(hcat, [F \ B[:, j] for j in 1:5])
-    @test F' \ B[1:4, :] == reduce(hcat, [F' \ B[1:4, j] for j in 1:5])
-    @test F.Q * B == reduce(hcat, [F.Q * B[:, j] for j in 1:5])
+    # A right-hand side of several columns is solved a block at a time, with the arithmetic
+    # of one column, to the bit. The reflectors of a full matrix are long enough for the
+    # order of a sum to show.
+    K = sparse(fixturedense(ComplexF64, 12, 6))
+    H = qr(K; alg=GenericSparseQR())
+    C = fixturedense(ComplexF64, 12, 5)
+    @test H \ C == reduce(hcat, [H \ C[:, j] for j in 1:5])
+    @test H' \ C[1:6, :] == reduce(hcat, [H' \ C[1:6, j] for j in 1:5])
+    @test H.Q * C == reduce(hcat, [H.Q * C[:, j] for j in 1:5])
     # a workspace serves a vector and a matrix right-hand side, without allocating
+    B = [b 2b 3b b .+ 1 b .- 1]
     ws = SparseArrays.sparse_workspace(F)
     x, X = zeros(ComplexF64, 4), zeros(ComplexF64, 4, 5)
     @test ldiv!(X, F, B; workspace=ws) == F \ B && ldiv!(x, F, b; workspace=ws) == F \ b
+    @test ldiv!(similar(B), transpose(F), X; workspace=ws) ≈ transpose(D) \ X
     @test allocated_bytes(ldiv!, x, F, b; workspace=ws) == 0
     @test allocated_bytes(ldiv!, X, F, B; workspace=ws) == 0
     @test allocated_bytes(ldiv!, B, F', X; workspace=ws) == 0
+    @test allocated_bytes(ldiv!, B, transpose(F), X; workspace=ws) == 0
+    # a right-hand side of an abstract eltype is solved in the eltype of its elements
+    @test F \ Vector{Any}(b) isa Vector{Any} && F \ Vector{Any}(b) ≈ D \ b
+end
+
+@testset "an element type whose product does not commute" begin
+    Quaternion = quaternion_type()
+    q(i) = Quaternion.(eachcol(fixturedense(Float64, i, 4))...)
+    # diagonally dominant, so nonsingular; four columns or more are solved a block at a time
+    D = reshape(q(36), 6, 6) + 8I
+    A = sparse(D)
+    F = qr(A; alg=GenericSparseQR())
+    B = reshape(q(24), 6, 4)
+    @test D * (F \ B) ≈ B && D' * (F' \ B) ≈ B
+    @test F.Q * B ≈ reduce(hcat, [F.Q * B[:, j] for j in 1:4])
+    @test Matrix(B') * F.Q ≈ (F.Q' * B)'
 end
 
 @testset "lq, the minimum-norm solution of a wide matrix, and factorize" begin
@@ -124,15 +146,26 @@ end
     F = qr(R)
     @test rank(F) == 2 && F.Q * F.R ≈ R[F.prow, F.pcol]
     # The default tolerance is SPQR's rule with the `eps` of the arithmetic, which a column
-    # that is dependent to 40 digits is above; `tol = 0` treats only an exact zero as zero,
-    # and an arithmetic without `eps` takes it by default
+    # that is dependent to 40 digits is above, for `rank` of the matrix too; `tol = 0`
+    # treats only an exact zero as zero
     P = copy(R)
     P[5, 2] += big"1e-40"
-    @test rank(qr(P)) == 3 && rank(qr(P; tol=big"1e-30")) == 2
+    @test rank(qr(P)) == rank(P) == 3 && rank(qr(P; tol=big"1e-30")) == 2
     default_tol = SparseArrays._qr_tolerance(R, BigFloat, nothing)
     @test default_tol ≈ 20 * 9 * eps(BigFloat) * norm(D[:, 2])
     @test rank(qr(P; tol=0)) == 3
-    @test iszero(SparseArrays._qr_tolerance(R, DualNumber, nothing))
+    # The rule of SPQR is at most `sqrt(eps)` of the largest norm of a column: for this
+    # 40×20 `Float16` matrix with orthogonal columns it would pass that norm itself
+    H = sparse([1:20; 21:40], [1:20; 1:20], Float16[fill(4, 20); 1:20], 40, 20)
+    G = qr(H; alg=GenericSparseQR())
+    h = Float16.(1:40)
+    @test rank(G) == rank(SparseMatrixCSC{Float16,Int16}(H)) == 20 && G \ h ≈ Matrix(H) \ h
+    # An arithmetic that is not a floating-point type takes the `eps` of `Float64`: the
+    # second column is three times the first up to rounding
+    X = sparse(DualNumber.([0.1 0.3 1; 0.3 0.9 0; 0.2 0.6 0; 0.7 2.1 1]))
+    @test rank(qr(X)) == rank(X) == 2
+    y = [0.1 1; 0.3 0; 0.2 0; 0.7 1] \ (1.0:4)
+    @test [x.v for x in qr(X) \ DualNumber.(1.0:4)] ≈ [y[1], 0, y[2]]
     # a basic solution, zero in the columns treated as zero, with the least residual
     b = BigFloat.(1:5)
     x = F \ b
@@ -141,9 +174,6 @@ end
     # the adjoint gives the least-squares solution of minimum norm whatever the rank
     c = BigFloat.(1:4)
     @test Float64.(F' \ c) ≈ pinv(Float64.(D')) * (1:4)
-    # the default tolerance of `rank` is that of the arithmetic of the solver too
-    @test SparseArrays._rank_roundoff(GenericSparseQR(), Float16) === eps(Float16)
-    @test SparseArrays._rank_roundoff(GenericSparseQR(), Complex{BigFloat}) == eps(BigFloat)
     @test_throws "no solver computes" rank(sparse(Real[1 2; 2 4]))
 end
 
