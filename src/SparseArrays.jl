@@ -41,7 +41,7 @@ export AbstractSparseArray, AbstractSparseMatrix, AbstractSparseVector, Abstract
     sparse_hcat, sparse_vcat, sparse_hvcat, getcolptr, getrowval, getnzval, btfperm, sprank
 
 public sparse!, spzeros!, sparselu, SparseLU, BTFPermutation,
-    SparseSolver, GenericSparseLU, DenseSolver, sparse_matrixtype, sparse_factorize,
+    SparseSolver, GenericSparseLU, DenseSolver, SupernodalSolver, sparse_matrixtype, sparse_factorize,
     throw_solver_keywords, sparse_solver_default, SparseFactorization, sparse_ldiv!,
     sparse_ldiv, sparse_ldiv_widens, sparse_refactorize!,
     sparse_logabsdet, sparse_det, sparse_rank, sparse_rcond, rcond, sparse_workspace,
@@ -500,6 +500,8 @@ include("solve.jl")
 # JuliaSparse/SuiteSparse.jl.
 include("btfperm.jl")
 include("sparselu.jl")
+include("supernodal/Supernodal.jl")
+using .Supernodal: SupernodalSolver
 
 # the default solvers that the project's preferences choose, see `solvers.jl`
 const _PROJECT_SOLVERS = _projectsolvers()
