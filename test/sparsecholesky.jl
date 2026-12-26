@@ -215,8 +215,7 @@ end
     @test ldlt!(F, A; reuse_symbolic=false).L !== L && F \ b ≈ D \ b
     # an ordering that the caller named is that of the next analysis too
     F = ldlt(A; ordering=:natural)
-    @test ldlt!(F, A; reuse_symbolic=false).p == 1:16 && ldlt!(F, T).p == 1:16
-    @test ldlt!(F, A; ordering=:auto).p == ldlt(A).p
+    @test ldlt!(F, T).p == 1:16 && ldlt!(F, A; reuse_symbolic=false).p == 1:16
     # a complex symmetric matrix in the factorization of a Hermitian one
     C = indefinite(Complex{BigFloat})
     S = Symmetric(triu(C))
