@@ -92,11 +92,11 @@ the factors then hold values that are not finite, as those of a dense factorizat
 pattern of the matrix that `F` factorized, it keeps the order, the analysis of the pattern
 and the arrays of the factors, and computes only their values. Otherwise it orders and
 analyzes `A` anew, as with `reuse_symbolic = false` or a given `perm` or `ordering`, by the
-`ordering` that the call names or else by the last one named, at `ldlt` or since. An order
-given as `perm`, or found by an ordering that is not a `Symbol`, belongs to one pattern: for
-another, `ldlt!` may replace it by that of `ordering = :auto`. `F` keeps its element type,
-as CHOLMOD's factorization does: the values of an `A` of a wider element type are converted
-to it, and so rounded.
+`ordering` that the call names or else, with `:auto`, by the last one named, at `ldlt` or
+since. An order given as `perm`, or found by an ordering that is not a `Symbol`, belongs to
+one pattern: for another, `ldlt!` may replace it by that of `ordering = :auto`. `F` keeps
+its element type, as CHOLMOD's factorization does: the values of an `A` of a wider element
+type are converted to it, and so rounded.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
@@ -455,14 +455,13 @@ function _cholesky_refactorize!(F::SparseCholesky{Tv,Ti}, A::HermOrSym{<:Any,<:A
                                 shift::Real) where {Tv,Ti}
     n = checksquare(A)
     shift_entry = _cholesky_shift(Tv, shift)
-    # a call that names no order, with `ordering === nothing`, leaves the ordering that `F`
-    # keeps as it is
-    unnamed = perm === nothing && ordering === nothing
+    # a call that names no order, with `ordering = :auto`, leaves the ordering that `F` keeps
+    # as it is
+    unnamed = perm === nothing && ordering === :auto
     named = unnamed ? getfield(F, :ordering) : _named_ordering(perm, ordering)
     keep_order = reuse_symbolic && unnamed && n == size(F, 1)
     order = keep_order ? convert(Vector{Int}, getfield(F, :p)) :
-            unnamed ? _symmetric_factor_order(A, nothing, named) :
-            _symmetric_factor_order(A, perm, ordering === nothing ? :auto : ordering)
+            unnamed ? _symmetric_factor_order(A, nothing, named) : _symmetric_factor_order(A, perm, ordering)
     colptr, rowval, nzval = _permuted_upper_triangle(A, order, Tv)
     symbolic = getfield(F, :symbolic)
     if !(keep_order && colptr == symbolic.colptr && rowval == symbolic.rowval)
@@ -570,7 +569,7 @@ function sparse_factorize(f::typeof(ldlt), alg::GenericSparseLDLt, A::HermOrSym{
     return F
 end
 function sparse_refactorize!(::typeof(ldlt), F::SparseCholesky, A::HermOrSym{<:Any,<:SparseMatrixCSC};
-                             check::Bool = true, shift::Real = 0, perm = nothing, ordering = nothing,
+                             check::Bool = true, shift::Real = 0, perm = nothing, ordering = :auto,
                              reuse_symbolic::Bool = true, kws...)
     isempty(kws) || throw_solver_keywords(ldlt!, GenericSparseLDLt(), kws,
                                           (:check, :shift, :perm, :ordering, :reuse_symbolic))
