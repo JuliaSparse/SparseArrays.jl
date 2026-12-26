@@ -395,7 +395,7 @@ _sparse_wide_ldiv(op, A, B) = _sparse_solversolve(identity, qr(op(_qr_matrix(A, 
     _sparsematrix_ldiv(wrapperop(xA), parent(xA), B)
 # A view, and the adjoint or transpose of one, is copied once, in O(nnz), into the matrix it
 # stands for, and solved as that matrix with any right-hand side. LinearAlgebra's method would
-# read its structure entry by entry and ask `qr` of a rectangular one for column pivoting.
+# ask `qr` of a rectangular one for column pivoting, which a sparse `qr` does not take.
 \(A::SparseMatrixCSCSubArray, B::AbstractVecOrMat) = SparseMatrixCSC(A) \ B
 \(xA::AdjOrTrans{<:Any,<:SparseMatrixCSCSubArray}, B::AbstractVecOrMat) =
     wrapperop(xA)(SparseMatrixCSC(parent(xA))) \ B
