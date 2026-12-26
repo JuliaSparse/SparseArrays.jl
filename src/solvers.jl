@@ -676,8 +676,9 @@ matrices of element type `T` with as many columns as each other: `B` has `size(o
 rows and `X` has `size(op(A), 2)`. Both are in the layout of LAPACK: their columns have unit
 stride, and each starts at least as many elements after the one before as the array has
 rows. For a square `A` they are either the same array, to solve in place, or do not overlap;
-for a rectangular one they do not overlap. The keywords are those of the user's call of
-`ldiv!` or `rdiv!`, such as `workspace`, the one that
+for a rectangular one they do not overlap. A method writes `X` only: a `B` that is not `X`
+can be the array of the caller of `\\` or `ldiv!`, and is left as it is. The keywords are
+those of the user's call of `ldiv!` or `rdiv!`, such as `workspace`, the one that
 [`SparseArrays.sparse_workspace`](@ref) gives for `F`, which is passed only when it is not
 `nothing`. The output of that call shares no memory with `F` or with them, as
 `LinearAlgebra.deepmightalias` tells, so `F` and a workspace define
@@ -710,7 +711,10 @@ The sparse solution `X` of `op(A) * X = B` for a sparse `B`, as
 [`SparseArrays.sparse_ldiv!`](@ref) defines the solution for a dense one. `F \\ B`, `F' \\ B`,
 `B / F` and their transposes call it, with a sparse vector as a matrix of one column. `S` is
 the eltype of the solution, which is that of `F` unless the right-hand side is complex for a
-real `F`, or needs a wider floating-point type, and `Ti` is the index type of the solution.
+real `F`, or needs a wider floating-point type, and `Ti` is the index type of the solution,
+the one that the index types of `F` and of the right-hand side promote to: `B` arrives
+converted to both, and a method returns a matrix of exactly that type, not one with the
+index type of `F`.
 `X` stores the nonzero entries of the solution only.
 
 The method for any factorization solves a block of columns at a time with `sparse_ldiv!`,
@@ -926,16 +930,29 @@ end
 _columns(B::AbstractVector) = reshape(B, :, 1)
 _columns(B::AbstractMatrix) = B
 
+# The outputs of `ldiv!` and `rdiv!`: arrays that can hold any solution, so that a call with
+# another, such as a structured matrix or a sparse matrix with a fixed pattern, throws before
+# it writes, as the products with `Q` do. They are the arrays that store every entry and the
+# sparse matrices and vectors, and the views, reshapes, adjoints and transposes of those.
+_holdsany(::Union{DenseArray,SparseMatrixCSC,SparseVector}) = true
+_holdsany(X::Union{SubArray,Base.ReshapedArray,Base.ReinterpretArray,PermutedDimsArray,AdjOrTrans}) =
+    _holdsany(parent(X))
+_holdsany(X) = false
+_checksolveoutput(X) = _holdsany(X) ? nothing : _throw_solveoutput(X)
+@noinline _throw_solveoutput(X) =
+    throw(ArgumentError(lazy"a solve cannot write its solution to a $(typeof(X)), which may not store every entry of it; solve into an `Array` or a `SparseMatrixCSC`, or with `\` or `/`"))
+
 ldiv!(F::SparseFactorizationOrWrapped, B::AbstractVecOrMat; kws...) =
-    (checksquare(F); _solverldiv!(B, F, B; kws...))
+    (checksquare(F); _checksolveoutput(B); _solverldiv!(B, F, B; kws...))
 # for a vector and for a matrix, as specific as LinearAlgebra's methods for any factorization
 ldiv!(X::AbstractVector, F::SparseFactorizationOrWrapped, B::AbstractVector; kws...) =
-    _solverldiv!(X, F, B; kws...)
+    (_checksolveoutput(X); _solverldiv!(X, F, B; kws...))
 ldiv!(X::AbstractMatrix, F::SparseFactorizationOrWrapped, B::AbstractMatrix; kws...) =
-    _solverldiv!(X, F, B; kws...)
+    (_checksolveoutput(X); _solverldiv!(X, F, B; kws...))
 ldiv!(X::AbstractVecOrMat, F::SparseFactorizationOrWrapped, B::AbstractVecOrMat; kws...) =
-    _solverldiv!(X, F, B; kws...)
-rdiv!(B::AbstractMatrix, F::SparseFactorizationOrWrapped; kws...) = _rdiv_factorization!(B, F; kws...)
+    (_checksolveoutput(X); _solverldiv!(X, F, B; kws...))
+rdiv!(B::AbstractMatrix, F::SparseFactorizationOrWrapped; kws...) =
+    (_checksolveoutput(B); _rdiv_factorization!(B, F; kws...))
 # `\` and `/` for each form of factorization, as specific as LinearAlgebra's methods for it,
 # for a complex right-hand side of a real factorization among them
 for W in (:(SparseFactorization{T}), :(AdjointFactorization{T,<:SparseFactorization}),
@@ -972,7 +989,9 @@ the same type, element type and index type, growing on its first solve with a la
 
 A solve with a dense `X` and `B` of the element type of `F`, whose columns have unit stride,
 then allocates nothing for most solvers. Another `X` or `B` is solved through a copy, which
-allocates, and where the solution has a wider element type than `F`, such as `Float64` for a
+allocates. So is the `B` of `rdiv!`, whose rows are the right-hand sides, unless it is the
+adjoint or the transpose of such a matrix, as in `rdiv!(X', F; workspace)`. Where the
+solution has a wider element type than `F`, such as `Float64` for a
 `Float32` factorization, `F` is converted to it and the workspace is not used, unless `F`
 solves in a wider element type itself, as `SparseArrays.sparse_ldiv_widens` tells.
 
