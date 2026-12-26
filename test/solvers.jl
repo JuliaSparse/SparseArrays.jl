@@ -239,6 +239,8 @@ end
             X = G \ sparse(Bc)
             @test X isa SparseMatrixCSC{ComplexF64,Int} && X ≈ conj(Dc) \ Bc
         end
+        # and no factorization is wrapped a third time
+        @test transpose(Fc')' === transpose(Fc) && transpose(transpose(Fc)') === Fc'
     end
     # a factorization with `sparse_ldiv_widens` solves in the eltype of a wider right-hand
     # side, which it is handed as it is rather than rounded to its own eltype

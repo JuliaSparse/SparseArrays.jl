@@ -787,6 +787,12 @@ end
 Base.transpose(F::SparseFactorization) = TransposeFactorization(F)
 # as LinearAlgebra unwraps `transpose(F')` of a real `F`
 Base.adjoint(F::TransposeFactorization{<:Real,<:SparseFactorization}) = parent(F)
+# no factorization is wrapped more than twice: the adjoint of `transpose(F')` of a complex `F`
+# is `transpose(F)`, and the transpose of `adjoint(transpose(F))` is `F'`
+Base.adjoint(F::TransposeFactorization{T,<:AdjointFactorization{T,<:SparseFactorization}}) where {T<:Complex} =
+    transpose(parent(parent(F)))
+Base.transpose(F::AdjointFactorization{T,<:TransposeFactorization{T,<:SparseFactorization}}) where {T<:Complex} =
+    adjoint(parent(parent(F)))
 Base.size(F::SparseFactorizationOrWrapped, d::Integer) = d <= 2 ? size(F)[d] : 1
 # the copy of an adjoint or a transpose wraps `copy` of the factorization, which a solver defines
 Base.copy(F::AdjointFactorization{<:Any,<:SparseFactorization}) = AdjointFactorization(copy(parent(F)))
