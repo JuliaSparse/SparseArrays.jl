@@ -677,7 +677,8 @@ const _ORDERING_MIN_BLOCK = 16
 # `:auto` orders a block with AMD when at least this fraction of its columns have a
 # diagonal entry that the pivot test accepts, or at least this fraction of the entries off
 # its diagonal have a transpose, and with COLAMD otherwise. A nearly symmetric pattern, as
-# of a circuit, suits AMD even when its diagonal is weak.
+# of a circuit, suits AMD even when its diagonal is weak, and is what the smaller pivot
+# tolerance of a block that AMD orders asks for.
 const _ORDERING_DIAGONAL = 0.85
 const _ORDERING_SYMMETRY = 0.6
 
@@ -686,9 +687,12 @@ const _ORDERING_SYMMETRY = 0.6
 const _AMD_FILL_LIMIT = 1.5
 
 # The default pivot tolerance of a block. AMD orders a block for pivots on its diagonal, so a
-# block it orders keeps a diagonal pivot down to a small fraction of the largest candidate,
-# which keeps the fill near the prediction; any other block takes the diagonal only when it
-# is close to the largest.
+# block it orders whose pattern is nearly symmetric keeps a diagonal pivot down to a small
+# fraction of the largest candidate, which keeps the fill near the prediction; any other
+# block takes the diagonal only when it is close to the largest. A block that AMD orders
+# because its diagonal is strong, but whose pattern is not symmetric, is one of those: there
+# the small tolerance lets the entries grow by a factor of 1e6 and more, and loses that many
+# digits of the solution, for little less fill.
 const _TOL_AMD = 0.001
 const _TOL_OTHER = 0.1
 # the tolerance of the test, for `:auto`, of how many diagonal entries are strong
@@ -823,7 +827,9 @@ default_ordering(::Type{<:SparseOrdering}) = nothing
 # transpose, which suits pivots that stay on the diagonal; `:auto` takes AMD for a block
 # where most of the diagonal entries pass the pivot test with tolerance `tol` before any
 # elimination, or whose pattern is nearly symmetric. The rows are moved with their columns,
-# which keeps the matched diagonal.
+# which keeps the matched diagonal. `btol` receives the pivot tolerance of each block:
+# `tolamd` for a block that AMD, or another symmetric ordering, orders and whose pattern is
+# nearly symmetric, and `tolother` for any other.
 # A block whose ordering fails keeps its natural order. Only `blocks` are reordered. A
 # function `ordering` is called on each block of more than one column, as a sparse matrix,
 # and returns the order of its columns. `:amd` and `:colamd` are the default symmetric and
@@ -880,9 +886,15 @@ function _orderblocks!(limit::Vector{Int}, p::Vector{Int}, q::Vector{Int}, rowpo
             strong += _acceptable(adiag, amax, testtol)
         end
         ptr[nblk + 1] = length(ind) + 1
-        usesym = ordering === :amd || ordering isa SymmetricOrdering || (ordering === :auto &&
-            (strong >= _ORDERING_DIAGONAL * nblk ||
-             _patternsymmetry(ptr, ind, nblk, tptr, tind, perm) >= _ORDERING_SYMMETRY))
+        usesym = ordering === :amd || ordering isa SymmetricOrdering ||
+            (ordering === :auto && strong >= _ORDERING_DIAGONAL * nblk)
+        # The symmetry of the pattern decides the ordering of `:auto` when the diagonal did
+        # not, and the tolerance of a block that a symmetric ordering takes, unless the caller
+        # gave one tolerance for every block. It is read before the ordering, which may
+        # overwrite the pattern.
+        needed = (ordering === :auto && !usesym) || (usesym && sym !== nothing && tolamd != tolother)
+        symmetric = needed && _patternsymmetry(ptr, ind, nblk, tptr, tind, perm) >= _ORDERING_SYMMETRY
+        usesym |= ordering === :auto && symmetric
         if !usesym
             col === nothing && continue
             _blockorder!(perm, col, ptr, ind, nblk, tptr) === nothing && continue
@@ -890,7 +902,7 @@ function _orderblocks!(limit::Vector{Int}, p::Vector{Int}, q::Vector{Int}, rowpo
             sym === nothing && continue
             below = _blockorder!(perm, sym, ptr, ind, nblk, tptr)
             below === nothing && continue
-            btol[b] = tolamd
+            symmetric && (btol[b] = tolamd)
             if below !== missing
                 # L and U each hold the predicted entries below the diagonal, and a diagonal,
                 # counted in floating point so that a large prediction cannot overflow
@@ -1097,8 +1109,9 @@ Keywords:
 
 * `tol`: the diagonal entry is the pivot when it is at least `tol` times the largest
   candidate in its column; `tol = 1` is partial pivoting. By default it is 0.001 for a
-  block ordered by a `SparseArrays.SymmetricOrdering` such as AMD, which assumes
-  pivots on the diagonal, and 0.1 otherwise.
+  block that a `SparseArrays.SymmetricOrdering` such as AMD orders, which assumes pivots
+  on the diagonal, when the pattern of the block is nearly symmetric (at least 60% of its
+  entries off the diagonal have a transpose), and 0.1 otherwise.
 * `ordering`: the column ordering of each block: `:amd`, `:colamd`, `:natural`, or `:auto`,
   the default, which chooses AMD or COLAMD for each block, and orders a block again with
   COLAMD when its factors hold well over the entries that AMD predicted. AMD and COLAMD are

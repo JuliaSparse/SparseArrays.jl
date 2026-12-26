@@ -183,6 +183,20 @@ end
     end
 end
 
+@testset "sparselu: the default pivot tolerance of a block" begin
+    # A block that a symmetric ordering takes keeps a diagonal pivot down to 0.001 of the
+    # largest candidate only when its pattern is nearly symmetric, and down to 0.1 otherwise.
+    # The tolerance bounds the entries of L by its inverse. A stored diagonal is the one
+    # `btfperm` matches, so each block here starts with 0.01 on its diagonal and 1 below it.
+    n = 20
+    S = spdiagm(-1 => ones(n - 1), 0 => fill(0.01, n), 1 => ones(n - 1))
+    C = spdiagm(-1 => ones(n - 1), 0 => fill(0.01, n)) + sparse([1], [n], [1.0], n, n)
+    ord = MockSymmetricOrdering(missing, true)
+    @test maximum(abs, nonzeros(sparselu(S; ordering = ord).L)) > 10
+    @test maximum(abs, nonzeros(sparselu(C; ordering = ord).L)) <= 10
+    @test maximum(abs, nonzeros(sparselu(C; ordering = ord, tol = 0.001).L)) > 10
+end
+
 @testset "sparse solves: paths taken for speed" begin
     # the strict triangle comes from the column pointers when every diagonal is at the edge
     L = sparse([1:5; 2:5], [1:5; 1:4], [fill(2.0, 5); fill(-1.0, 4)])
