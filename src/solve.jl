@@ -326,6 +326,10 @@ end
 _solve_factor(F) = F
 _solve_factor(D::Diagonal) = Diagonal(Vector(diag(D)))
 _sparse_solve(op, F, B) = \(op(_solve_factor(F)), B)
+# LinearAlgebra's QR factorization, of the dense copy of a matrix that no solver takes, has an
+# adjoint but, for a complex matrix, no transpose: transpose(A) \ B is conj(A' \ conj(B))
+_sparse_solve(::typeof(transpose), F::Union{QR{<:Complex},LinearAlgebra.QRCompactWY{<:Complex}}, B) =
+    conj!(adjoint(F) \ conj(B))
 # The eltype that dense `\` gives, or `nothing` for an abstract eltype, which has no `one` and
 # whose solution is returned as the solver gives it
 _ldiv_eltype(A, B) = isconcretetype(eltype(A)) && isconcretetype(eltype(B)) ?

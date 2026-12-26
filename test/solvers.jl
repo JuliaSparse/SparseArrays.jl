@@ -106,6 +106,9 @@ end
     @test F isa LQ{BigFloat,Matrix{BigFloat}} && F.L == lq(D[1:2, :]).L
     F = @inferred lu(A, RowMaximum())
     @test F isa LU{BigFloat,Matrix{BigFloat}} && F.factors == lu(D, RowMaximum()).factors
+    # the transpose of a tall complex matrix is solved with that `qr`, which has an adjoint only
+    C = sparse(Complex{BigFloat}[1 im; 2 1; 0 3im])
+    @test (transpose(C) \ [1, 2im])::Vector{Complex{BigFloat}} ≈ transpose(Matrix(C)) \ [1, 2im]
     # an index type that no solver takes, in which the LQ factorization of the sparse matrix
     # itself could not be solved with
     W = SparseMatrixCSC{Float64,Int16}(sparse([1.0 0 2; 0 3 4]))
