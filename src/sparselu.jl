@@ -398,7 +398,7 @@ end
 # (the inverse of p) and sorted into `crow` and `cval`, so that B is never formed.
 function _gplu!(S::GPState{Tv,Ti}, A::AbstractSparseMatrixCSC, rowpos::Vector{Int}, bp::Vector{Int},
                 first::Int, limit::Vector{Int}, btol::Vector{Float64}, prune::Bool, q::Vector{Int},
-                crow::Vector{Int}, cval::Vector, perm::Vector{Int}, check::Bool) where {Tv,Ti}
+                crow::Vector{Int}, cval::Vector, check::Bool) where {Tv,Ti}
     m = size(A, 1)
     Ai = rowvals(A)
     Ax = nonzeros(A)
@@ -452,7 +452,7 @@ function _gplu!(S::GPState{Tv,Ti}, A::AbstractSparseMatrixCSC, rowpos::Vector{In
             Up[j] = length(Ui) + 1
             top = m + 1
             ncand = 0
-            cnt = _permutedcolumn!(crow, cval, perm, A, Ai, Ax, rowpos, Int(q[j]))
+            cnt = _permutedcolumn!(crow, cval, A, Ai, Ax, rowpos, Int(q[j]))
             for t in 1:cnt
                 i = crow[t]
                 if i < lo
@@ -587,40 +587,89 @@ function _gplu!(S::GPState{Tv,Ti}, A::AbstractSparseMatrixCSC, rowpos::Vector{In
 end
 
 # column c of A with its rows renumbered by `rowpos`, sorted, in crow[1:cnt] and cval[1:cnt]
-@inline function _permutedcolumn!(crow::Vector{Int}, cval::Vector, perm::Vector{Int},
-                                  A::AbstractSparseMatrixCSC, Ai, Ax, rowpos::Vector{Int}, c::Int)
+@inline function _permutedcolumn!(crow::Vector{Int}, cval::Vector, A::AbstractSparseMatrixCSC,
+                                  Ai, Ax, rowpos::Vector{Int}, c::Int)
     cnt = 0
     @inbounds for idx in nzrange(A, c)
         cnt += 1
         crow[cnt] = rowpos[Ai[idx]]
         cval[cnt] = Ax[idx]
     end
-    @inbounds if cnt <= 16
-        for t in 2:cnt
-            r = crow[t]
-            v = cval[t]
-            u = t - 1
-            while u >= 1 && crow[u] > r
-                crow[u + 1] = crow[u]
-                cval[u + 1] = cval[u]
-                u -= 1
-            end
-            crow[u + 1] = r
-            cval[u + 1] = v
-        end
-    else
-        # the rows are distinct, so an unstable sort is fine, and QuickSort needs no scratch
-        pv = view(perm, 1:cnt)
-        sortperm!(pv, view(crow, 1:cnt); alg = Base.Sort.QuickSort)
-        # crow and cval hold twice the longest column: permute through their second halves
-        for t in 1:cnt
-            crow[cnt + t] = crow[pv[t]]
-            cval[cnt + t] = cval[pv[t]]
-        end
-        copyto!(crow, 1, crow, cnt + 1, cnt)
-        copyto!(cval, 1, cval, cnt + 1, cnt)
-    end
+    cnt <= _SORT_RUN ? _sortrun!(crow, cval, 1, cnt) : _sortcolumn!(crow, cval, cnt)
     return cnt
+end
+
+# the length of the runs that `_sortcolumn!` sorts by insertion before it merges them
+const _SORT_RUN = 16
+
+# sort crow[lo:hi] and cval[lo:hi] by row, by insertion; the caller checks the bounds
+@inline function _sortrun!(crow::Vector{Int}, cval::Vector, lo::Int, hi::Int)
+    @inbounds for t in (lo + 1):hi
+        r = crow[t]
+        v = cval[t]
+        u = t - 1
+        while u >= lo && crow[u] > r
+            crow[u + 1] = crow[u]
+            cval[u + 1] = cval[u]
+            u -= 1
+        end
+        crow[u + 1] = r
+        cval[u + 1] = v
+    end
+    return nothing
+end
+
+# Sort crow[1:cnt] and cval[1:cnt] by row, the rows being distinct: runs of `_SORT_RUN` by
+# insertion, then merged in pairs. `crow` and `cval` hold twice the longest column, and the
+# left run of a pair is merged from their second halves. Two runs that are already in order
+# are left as they are, so a column costs O(cnt log cnt) at most, and O(cnt) when it is
+# sorted but for a few entries, as is a dense column whose rows an ordering moved little.
+function _sortcolumn!(crow::Vector{Int}, cval::Vector, cnt::Int)
+    2cnt <= min(length(crow), length(cval)) || throw(BoundsError(crow, 2cnt))
+    lo = 1
+    while lo <= cnt
+        hi = min(lo + _SORT_RUN - 1, cnt)
+        _sortrun!(crow, cval, lo, hi)
+        lo = hi + 1
+    end
+    width = _SORT_RUN
+    @inbounds while width < cnt
+        lo = 1
+        while lo + width <= cnt
+            mid = lo + width - 1
+            hi = min(mid + width, cnt)
+            if crow[mid] > crow[mid + 1]
+                copyto!(crow, cnt + 1, crow, lo, width)
+                copyto!(cval, cnt + 1, cval, lo, width)
+                a = cnt + 1
+                stop = cnt + width
+                b = mid + 1
+                k = lo
+                while a <= stop && b <= hi
+                    if crow[b] < crow[a]
+                        crow[k] = crow[b]
+                        cval[k] = cval[b]
+                        b += 1
+                    else
+                        crow[k] = crow[a]
+                        cval[k] = cval[a]
+                        a += 1
+                    end
+                    k += 1
+                end
+                # what is left of the right run is in place
+                while a <= stop
+                    crow[k] = crow[a]
+                    cval[k] = cval[a]
+                    a += 1
+                    k += 1
+                end
+            end
+            lo = hi + 1
+        end
+        width *= 2
+    end
+    return nothing
 end
 
 # whether the columns of L and U so far, and the next, can still start at an index of type Ti
@@ -660,13 +709,14 @@ function _gpfinish!(S::GPState{Tv,Ti}) where {Tv,Ti}
     return L, U, pinv
 end
 
-# the work arrays of `_permutedcolumn!` for the columns of `A`
+# the work arrays of `_permutedcolumn!` for the columns of `A`: twice the longest column, the
+# second half being the scratch space of its sort
 function _columnbuffers(A::AbstractSparseMatrixCSC{Tv}) where {Tv}
     maxcol = 0
     @inbounds for j in axes(A, 2)
         maxcol = max(maxcol, length(nzrange(A, j)))
     end
-    return Vector{Int}(undef, 2maxcol), Vector{Tv}(undef, 2maxcol), Vector{Int}(undef, maxcol)
+    return Vector{Int}(undef, 2maxcol), Vector{Tv}(undef, 2maxcol)
 end
 
 ## Fill-reducing ordering of the diagonal blocks
@@ -1253,10 +1303,10 @@ function _sparselu(A::AbstractSparseMatrixCSC{TvA,Ti}, tol::Union{Float64,Nothin
             _orderblocks!(limit, p, q, rowpos, btol, A, bp, ordering, tolamd, tolother)
         above = _aboveblocks(A, q, rowpos, bp)
         S = GPState{Tv,Ti}(n, n, n + (predicted == 0 ? nnz(A) - above : predicted), n + above + predicted)
-        crow, cval, perm = _columnbuffers(A)
+        crow, cval = _columnbuffers(A)
         first = 1
         while true
-            blown = _gplu!(S, A, rowpos, bp, first, limit, btol, prune, q, crow, cval, perm, check)
+            blown = _gplu!(S, A, rowpos, bp, first, limit, btol, prune, q, crow, cval, check)
             blown == 0 && break
             # AMD's prediction failed for this block: its pivots left the diagonal
             _orderblocks!(limit, p, q, rowpos, btol, A, bp, :colamd, tolamd, tolother, blown:blown)
