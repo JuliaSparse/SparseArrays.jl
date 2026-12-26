@@ -95,7 +95,7 @@ end
     @test_throws "computes without keywords, not `tol`" lq(sparse(Meters.([1 3 5; 2 4 6])); tol=0.1)
 end
 
-@testset "a matrix that no solver takes is factorized as a dense copy" begin
+@testset "a factorization that no sparse solver computes is that of a dense copy" begin
     D = BigFloat[4 1 0; 1 3 1; 0 1 5]
     A = sparse(D)
     F = @inferred cholesky(A, RowMaximum())

@@ -608,7 +608,8 @@ end
 SparseArrays' solver of `cholesky`, written in Julia for a Hermitian positive definite
 matrix of any concrete element type with division and a square root, and the default
 solver of `cholesky` for a matrix that no other solver takes, such as one of `BigFloat` or
-of dual numbers, and for every matrix where SuiteSparse.jl is not loaded.
+of dual numbers, and for every matrix of a concrete element type where SuiteSparse.jl is not
+loaded.
 `cholesky(A; alg = SparseArrays.GenericSparseCholesky())` returns a
 [`SparseArrays.SparseCholesky`](@ref), the factorization `A[p, p] = L * L'`, in the element
 type of `sqrt(oneunit(eltype(A)))`: a matrix of integers or rationals is factorized in
@@ -638,6 +639,15 @@ true
 """
 struct GenericSparseCholesky <: SparseSolver end
 _is_builtin_solver(::GenericSparseCholesky) = true
+# The eltype of the Cholesky factorization of a matrix of the eltype `T`, which holds the
+# square roots of its numbers. A number type without a method of `sqrt`, which inference
+# tells, has no Cholesky factorization here.
+function _cholesky_eltype(::Type{T}) where {T}
+    Base.promote_op(sqrt, T) === Union{} && _throw_no_sqrt(T)
+    return typeof(sqrt(oneunit(T)))
+end
+@noinline _throw_no_sqrt(T) =
+    throw(ArgumentError(lazy"`cholesky` takes the square roots of the pivots, and `sqrt` has no method for the element type $T. `ldlt` computes the factorization L*D*L' without them."))
 @noinline _throw_no_square_root(Tv) =
     throw(ArgumentError(lazy"`cholesky!` cannot compute a Cholesky factorization in a `SparseCholesky` of the element type $Tv, which does not hold the square roots of its numbers. Compute a new factorization with `cholesky`, which works in $(typeof(sqrt(oneunit(Tv))))."))
 sparse_matrixtype(::typeof(cholesky), ::GenericSparseCholesky,
@@ -647,7 +657,7 @@ function sparse_factorize(f::typeof(cholesky), alg::GenericSparseCholesky, A::He
                           check::Bool = true, shift::Real = 0, perm = nothing, ordering = :auto,
                           kws...) where {TA}
     isempty(kws) || throw_solver_keywords(f, alg, kws, (:check, :shift, :perm, :ordering))
-    Tv = typeof(sqrt(oneunit(TA)))
+    Tv = _cholesky_eltype(TA)
     F = _cholesky_factorize(A, Tv, false, perm, ordering, shift)
     check && _check_success(F)
     return F
@@ -659,7 +669,7 @@ function sparse_refactorize!(::typeof(cholesky), F::SparseCholesky{Tv}, A::Hermi
                                           (:check, :shift, :perm, :ordering, :reuse_symbolic))
     # `F` keeps its eltype, in which the square roots of the pivots must be exact to its
     # precision: rounded into rationals, as from an `ldlt` of rationals, they grow without end
-    typeof(sqrt(oneunit(Tv))) === Tv || _throw_no_square_root(Tv)
+    _cholesky_eltype(Tv) === Tv || _throw_no_square_root(Tv)
     _cholesky_refactorize!(F, A, false, perm, ordering, reuse_symbolic, shift)
     check && _check_success(F)
     return F

@@ -288,6 +288,12 @@ end
     @test startswith(show_plain(F), "Failed factorization")
     Zn = Hermitian(sparse(BigFloat[NaN 0; 0 1]))
     @test !issuccess(cholesky(Zn; check=false))
+    # an infinite pivot is positive, as in a dense factorization, and a determinant that
+    # overflows is infinite
+    V = Hermitian(sparse(Diagonal(ComplexF64[1e200, 1e200, Inf])))
+    @test issuccess(cholesky(V; alg)) && det(cholesky(V; alg)) === complex(Inf)
+    # an element type without square roots has an `ldlt`
+    @test_throws "`ldlt` computes" SparseArrays.sparse_factorize(cholesky, alg, Hermitian(opcount_sparse(sparse([4.0 1; 1 3]))))
     # an LDLᴴ factorization is positive definite where its `D` is positive
     @test isposdef(ldlt(definite(BigFloat))) && !isposdef(ldlt(Symmetric(triu(definite(Complex{BigFloat})))))
     # Hermitian `\` and `factorize` keep the LU factorization
