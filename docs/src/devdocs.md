@@ -152,8 +152,8 @@ Sparse solvers written in Julia order the columns of a matrix to reduce the fill
 factors, as [`SparseArrays.sparselu`](@ref) orders each of its diagonal blocks. An ordering
 is a subtype of [`SparseArrays.SymmetricOrdering`](@ref) or of
 [`SparseArrays.ColumnOrdering`](@ref) with a method of
-[`SparseArrays.ordering_permute!`](@ref), which orders a pattern. This one takes the columns
-with the fewest entries first:
+[`SparseArrays.ordering_permute!`](@ref), which orders a pattern and returns what its
+docstring asks for, here `missing`. This one takes the columns with the fewest entries first:
 
 ```jldoctest solver
 julia> struct FewestFirst <: SparseArrays.ColumnOrdering end
