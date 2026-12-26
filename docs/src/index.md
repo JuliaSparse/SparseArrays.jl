@@ -773,7 +773,7 @@ every matrix where SuiteSparse.jl is not loaded, the solvers of SparseArrays com
 | `lu` | UMFPACK | [`GenericSparseLU`](@ref SparseArrays.GenericSparseLU): sparse, in the element type of the matrix |
 | `cholesky` | CHOLMOD | `DenseSolver`: a dense factorization of a dense copy |
 | `ldlt` | CHOLMOD | none: it throws |
-| `qr`, and `lq` through it | SPQR | [`GenericSparseQR`](@ref SparseArrays.GenericSparseQR): sparse, for an element type such as `BigFloat`, whose dense `qr` is not LAPACK's; `DenseSolver` for `Float32`, `Float64`, their complex types, integers and rationals |
+| `qr`, and `lq` through it | SPQR | [`GenericSparseQR`](@ref SparseArrays.GenericSparseQR): sparse, for an element type whose dense `qr` is not LAPACK's, such as `BigFloat`, `Float16`, dual numbers, and `BigInt` and its rationals, which it factorizes in `BigFloat`; `DenseSolver` for `Float32`, `Float64`, their complex types, and the machine integers and their rationals, which `qr` factorizes in `Float64` |
 | `bunchkaufman` | none | `DenseSolver`, for every matrix |
 
 [`SparseArrays.DenseSolver`](@ref) factorizes a dense copy, which holds `m*n` entries for

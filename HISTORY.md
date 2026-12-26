@@ -58,7 +58,9 @@ Changes on `main` that no release branch has yet.
   builds without them for every square matrix, and so does `lu` of such a matrix, which
   returns its `SparseArrays.SparseLU`. `qr` of such a matrix is a sparse factorization
   written in Julia too, and returns a `SparseArrays.SparseQR`; `lq`, `rank`, and `\` and
-  `factorize` of a rectangular matrix use that `qr`. `cholesky` of such a matrix, and `qr`
+  `factorize` of a rectangular matrix use that `qr`, which treats a numerically dependent
+  column as zero, so `\` of a rank-deficient tall matrix returns a basic least-squares
+  solution, as with SPQR. `cholesky` of such a matrix, and `qr`
   of one of an element type that LAPACK takes, such as `Float64` with `Int16` indices,
   factorize a dense copy of it by LinearAlgebra's dense methods and return their
   factorization, as for a `Matrix`; they threw
