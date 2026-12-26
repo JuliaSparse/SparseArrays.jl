@@ -157,7 +157,9 @@ they do with a solver that a project names:
   gives a zero determinant as a dense one does, and those of `cholesky` define `logabsdet`.
 - `factorize` of a Hermitian matrix that is not positive definite refactorizes its
   `cholesky` factorization `F` as LDLᵀ with `ldlt!(F, A; check = false)`, which for a
-  [`SparseArrays.SparseFactorization`](@ref) calls [`SparseArrays.sparse_refactorize!`](@ref).
+  [`SparseArrays.SparseFactorization`](@ref) calls [`SparseArrays.sparse_refactorize!`](@ref),
+  where the solver of `cholesky` computes `ldlt` of the matrix too. With a solver that does
+  not, it takes the `lu` factorization, as `\\` does.
 - `\\` solves with `F`, `F'` and, for `lu`, `transpose(F)`. That of `qr` gives the
   least-squares solution for a tall matrix, and that of its adjoint the minimum-norm solution
   for a wide one, as `lq` does.

@@ -466,6 +466,11 @@ end
         @test SparseArrays._defaultsolver(cholesky, HT, MockSolver()) === MockSolver()
         @test SparseArrays._defaultsolver(cholesky, HT, GenericSparseLU()) ===
             SparseArrays._defaultsolver(cholesky, HT, nothing)
+        # `factorize` refactorizes a `cholesky` that failed as LDLᵀ only where the solver of
+        # `cholesky` computes `ldlt` too
+        H = Hermitian(sparse([1.0 2; 2 1]))
+        @test SparseArrays._ldlt_refactorizes(MockSolver(), H)
+        @test !SparseArrays._ldlt_refactorizes(DenseSolver(), H)
     end
 end
 
