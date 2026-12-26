@@ -957,6 +957,32 @@ end
 /(B::Transpose{Complex{T},Vector{Complex{T}}}, F::TransposeFactorization{T,<:SparseFactorization}) where {T<:BlasReal} =
     _solverrdiv(B, F)
 
+# `transpose(F')` and `adjoint(transpose(F))` of a complex factorization are `conj(F)`, which
+# no solver takes, and which `factorize` returns for the transpose of a wide complex matrix:
+# `conj(F) * X = B` is `F * conj(X) = conj(B)`. A solve with one conjugates a copy of its
+# right-hand side, solves with `F`, and conjugates the solution, here and nowhere else. In
+# place it solves in that copy, so that a solve that throws leaves `B` untouched. `\` and `/`
+# are for a complex eltype, which LinearAlgebra's methods for a real one cannot meet.
+for W in (:(AdjointFactorization{T,<:TransposeFactorization{T,<:SparseFactorization}}),
+          :(TransposeFactorization{T,<:AdjointFactorization{T,<:SparseFactorization}}))
+    @eval begin
+        \(F::$W, B::AbstractVecOrMat) where {T<:Complex} = _conjsolution!(parent(parent(F)) \ conj(B))
+        /(B::AbstractMatrix, F::$W) where {T<:Complex} = _conjsolution!(conj(B) / parent(parent(F)))
+        ldiv!(F::$W, B::AbstractVecOrMat; kws...) where {T} =
+            copyto!(B, _conjsolution!(ldiv!(parent(parent(F)), conj(B); kws...)))
+        # for a vector and for a matrix, as for `F` itself
+        ldiv!(X::AbstractVector, F::$W, B::AbstractVector; kws...) where {T} =
+            _conjsolution!(ldiv!(X, parent(parent(F)), conj(B); kws...))
+        ldiv!(X::AbstractMatrix, F::$W, B::AbstractMatrix; kws...) where {T} =
+            _conjsolution!(ldiv!(X, parent(parent(F)), conj(B); kws...))
+        ldiv!(X::AbstractVecOrMat, F::$W, B::AbstractVecOrMat; kws...) where {T} =
+            _conjsolution!(ldiv!(X, parent(parent(F)), conj(B); kws...))
+    end
+end
+# the conjugate of a solution in place, which for a sparse one is that of its stored entries
+_conjsolution!(X::Union{SparseMatrixCSC,SparseVector}) = (map!(conj, nonzeros(X), nonzeros(X)); X)
+_conjsolution!(X) = map!(conj, X, X)
+
 
 # ---- Workspaces ----
 
