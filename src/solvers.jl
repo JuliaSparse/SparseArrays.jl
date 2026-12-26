@@ -294,22 +294,31 @@ function _checkcomputes(f, solver::SparseSolver, name)
     return solver
 end
 
-# The preferences, read as SparseArrays is precompiled. An unknown key is a warning, so that a
-# project shared with a later Julia can name a factorization that this one does not know; a
-# value that names no solver is an error.
+# The preferences, read as SparseArrays is precompiled. A value that names no solver is an
+# error.
 function _projectsolvers()
     uuid = Base.PkgId(@__MODULE__).uuid
     prefs = Base.get_preferences(uuid)
     if Base.generating_output()
         foreach(key -> Base.record_compiletime_preference(uuid, key), _SOLVER_PREFERENCES)
     end
-    for key in keys(prefs)
-        key in _SOLVER_PREFERENCES ||
-            @warn "SparseArrays has no preference $key; its preferences are $(join(_SOLVER_PREFERENCES, ", ")), each the name of a solver."
-    end
     return (lu = _parsesolver(lu, prefs), cholesky = _parsesolver(cholesky, prefs),
             ldlt = _parsesolver(ldlt, prefs), qr = _parsesolver(qr, prefs),
             bunchkaufman = _parsesolver(bunchkaufman, prefs))
+end
+# An unknown key, such as a misspelt one, is a warning, so that a project shared with a later
+# Julia can name a factorization that this one does not know. Julia compiles SparseArrays
+# again only for a key that it knows, so the keys are checked each time SparseArrays is
+# loaded, when the cache of a session before the key was written would hide a warning given
+# as SparseArrays is precompiled.
+function _checkpreferences(prefs::Dict{String,Any} = Base.get_preferences(Base.PkgId(@__MODULE__).uuid))
+    unknown = sort!(filter!(!in(_SOLVER_PREFERENCES), collect(keys(prefs))))
+    isempty(unknown) && return
+    @warn LazyString("SparseArrays ignores the ", length(unknown) == 1 ? "preference " : "preferences ",
+        join(("`" * key * "`" for key in unknown), ", ", " and "), " of this project, which it does not have. ",
+        "Its preferences are ", join(("`" * key * "`" for key in _SOLVER_PREFERENCES), ", ", " and "),
+        ", each the name of a solver.")
+    return
 end
 function _parsesolver(f, prefs::Dict{String,Any})
     key = string(f)
