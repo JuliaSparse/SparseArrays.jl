@@ -65,10 +65,12 @@ that it takes. The keywords are:
   `eps` of `Float64`. With `tol = 0` only a column that falls to exactly zero is treated
   as zero, and the factorization is that of dense `qr` up to the order of the rows and
   columns.
-- `ordering`: the way to order the columns, which reduces the fill of the factors: `:auto`
-  or `:colamd`, the default column ordering, which SuiteSparse.jl provides, `:natural`, the
-  order of the matrix, or a `SparseArrays.ColumnOrdering`. Without an ordering, and for a
-  matrix of fewer than 16 columns, the order is the natural one.
+- `ordering`: the way to order the columns, which reduces the fill of the factors: `:auto`,
+  the default column ordering for a matrix of 16 columns or more and the natural order for
+  a smaller one, `:colamd`, that ordering at any size, `:natural`, the order of the matrix,
+  or a `SparseArrays.ColumnOrdering`, which is taken at any size too. SuiteSparse.jl
+  provides the default column ordering; without it, `:auto` and `:colamd` keep the natural
+  order.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
