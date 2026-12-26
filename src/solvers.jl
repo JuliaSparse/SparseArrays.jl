@@ -714,7 +714,8 @@ real `F`, or needs a wider floating-point type, and `Ti` is the index type of th
 `X` stores the nonzero entries of the solution only.
 
 The method for any factorization solves a block of columns at a time with `sparse_ldiv!`,
-with each block made dense, for an `S` that is the eltype of `F`, and makes the whole
+with each block made dense, where the arrays that `sparse_ldiv!` is handed have the eltype
+`S`, or its real part for a complex right-hand side of a real `F`, and makes the whole
 right-hand side dense for any other `S`. A solver that can solve with a sparse right-hand side
 without making it dense defines a method for its factorization, which may be for some `op`
 or `S` only.
@@ -722,7 +723,18 @@ or `S` only.
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
 """
-function sparse_ldiv(F::SparseFactorization{T}, B::SparseMatrixCSC{T,Ti}, op::Op) where {T,Ti,Op}
+function sparse_ldiv(F::SparseFactorization, B::SparseMatrixCSC{S,Ti}, op::Op) where {S,Ti,Op}
+    # the factorization and the eltype of the arrays it is handed, as for a dense right-hand side
+    G = _ldivfactor(F, S)
+    R = _ldiveltype(G, S)
+    R === S || (R <: Real && S === Complex{R}) || return _sparse_solution(op(F) \ Matrix(B), S, Ti)
+    return _sparse_ldiv_blocks(G, B, op, R)
+end
+# The solve a block of columns at a time, so that the dense right-hand side and solution take
+# m and n times the width of a block, not of `B`, in arrays of eltype `R`: the eltype `S` of
+# the solution, or its real part, with the real parts of a block of `c` columns in the first
+# `c` columns and the imaginary parts in the next, as `_solverldiv!` lays them out.
+function _sparse_ldiv_blocks(F::SparseFactorization, B::SparseMatrixCSC{S,Ti}, op::Op, ::Type{R}) where {S,Ti,Op,R}
     m, n = op === identity ? size(F) : reverse(size(F))
     size(B, 1) == m ||
         throw(DimensionMismatch(lazy"the factorization solves for $m rows, but the right-hand side has $(size(B, 1))"))
@@ -730,33 +742,35 @@ function sparse_ldiv(F::SparseFactorization{T}, B::SparseMatrixCSC{T,Ti}, op::Op
     colptr = Vector{Ti}(undef, k + 1)
     colptr[1] = 1
     rowval = Ti[]
-    nzval = T[]
+    nzval = S[]
     nz = 0
-    # a block of columns at a time, so that the dense right-hand side and solution take
-    # m and n times the width of a block, not of `B`
     w = max(1, min(k, _SPARSE_LDIV_BLOCK))
-    Y = Matrix{T}(undef, m, w)
-    X = m == n ? Y : Matrix{T}(undef, n, w)
+    Y = Matrix{R}(undef, m, _blockcolumns(R, S, w))
+    X = m == n ? Y : Matrix{R}(undef, n, _blockcolumns(R, S, w))
     Bp = getcolptr(B); Bi = rowvals(B); Bx = nonzeros(B)
     # one workspace for every block
     wskw = _workspacekw(sparse_workspace(F))
     for j0 in 1:w:k
         c = min(w, k - j0 + 1)
-        Yc = view(Y, :, 1:c)
-        fill!(Yc, zero(T))
+        cols = 1:_blockcolumns(R, S, c)
+        Yc = view(Y, :, cols)
+        fill!(Yc, zero(R))
         for jj in 1:c, p in Bp[j0 + jj - 1]:(Bp[j0 + jj] - 1)
-            Yc[Bi[p], jj] = Bx[p]
+            _setblockentry!(Yc, Bx[p], Bi[p], jj, c)
         end
-        Xc = m == n ? Yc : view(X, :, 1:c)
+        Xc = m == n ? Yc : view(X, :, cols)
         sparse_ldiv!(Xc, F, Yc, op; wskw...)
         # the entries of the block are counted, so that the solution grows once for each
-        nzc = count(!iszero, Xc)
+        nzc = 0
+        for jj in 1:c, i in 1:n
+            nzc += !iszero(_blockentry(S, Xc, i, jj, c))
+        end
         nzc < typemax(Ti) - nz || _throw_solution_overflow(Ti)
         resize!(rowval, nz + nzc)
         resize!(nzval, nz + nzc)
         for jj in 1:c
             for i in 1:n
-                x = Xc[i, jj]
+                x = _blockentry(S, Xc, i, jj, c)
                 if !iszero(x)
                     nz += 1
                     rowval[nz] = i
@@ -766,12 +780,19 @@ function sparse_ldiv(F::SparseFactorization{T}, B::SparseMatrixCSC{T,Ti}, op::Op
             colptr[j0 + jj] = nz + 1
         end
     end
-    return SparseMatrixCSC{T,Ti}(n, k, colptr, rowval, nzval)
+    return SparseMatrixCSC{S,Ti}(n, k, colptr, rowval, nzval)
 end
-# a solution of another eltype through the dense solve
-sparse_ldiv(F::SparseFactorization, B::SparseMatrixCSC{S,Ti}, op::Op) where {S,Ti,Op} =
-    _sparse_solution(op(F) \ Matrix(B), S, Ti)
 const _SPARSE_LDIV_BLOCK = 64
+# the columns that a block of `c` right-hand sides of eltype `S` takes in arrays of eltype
+# `R`, and its entry `(i, jj)`, written and read
+@inline _blockcolumns(::Type{S}, ::Type{S}, c::Int) where {S} = c
+@inline _blockcolumns(::Type{R}, ::Type{Complex{R}}, c::Int) where {R<:Real} = 2c
+@inline _setblockentry!(Y::AbstractMatrix{S}, v::S, i, jj::Int, c::Int) where {S} = (Y[i, jj] = v; nothing)
+@inline _setblockentry!(Y::AbstractMatrix{R}, v::Complex{R}, i, jj::Int, c::Int) where {R<:Real} =
+    (Y[i, jj] = real(v); Y[i, c + jj] = imag(v); nothing)
+@inline _blockentry(::Type{S}, X::AbstractMatrix{S}, i::Int, jj::Int, c::Int) where {S} = X[i, jj]
+@inline _blockentry(::Type{Complex{R}}, X::AbstractMatrix{R}, i::Int, jj::Int, c::Int) where {R<:Real} =
+    complex(X[i, jj], X[i, c + jj])
 
 # `F \ B` for a sparse `B`, through `sparse_ldiv`, or for an abstract eltype through the dense
 # solve, as for any factorization
