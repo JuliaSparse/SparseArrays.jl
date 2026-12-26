@@ -465,6 +465,11 @@ end
         @test SparseArrays._defaultsolver(cholesky, HT, MockSolver()) === MockSolver()
         @test SparseArrays._defaultsolver(cholesky, HT, GenericSparseLU()) ===
             SparseArrays._defaultsolver(cholesky, HT, nothing)
+        # Hermitian `\`, `factorize` and the determinants keep `sparselu` for a matrix that
+        # only a solver of SparseArrays takes, unless the project names that solver
+        BT = Hermitian{BigFloat,SparseMatrixCSC{BigFloat,Int}}
+        @test SparseArrays._keeps_builtin_route(cholesky, BT, nothing)
+        @test !SparseArrays._keeps_builtin_route(cholesky, BT, SparseArrays.GenericSparseCholesky())
     end
 end
 

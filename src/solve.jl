@@ -376,8 +376,9 @@ function _sparsematrix_ldiv(op::F, A::AbstractSparseMatrixCSC, B::AbstractVecOrM
                         A -> solve(UpperTriangular(A)), herm, square, tall, wide)
 end
 # Whether `\` and `factorize` take a Hermitian `A` as `Hermitian(A)`: `lu` of its type has a
-# default solver other than SparseArrays' own, or `cholesky` of it has one. A matrix of an
-# abstract eltype takes it too: `lu` narrows it to the values stored.
+# default solver other than SparseArrays' own, or `cholesky` of it has one, or one that the
+# project names. A matrix of an abstract eltype takes it too: `lu` narrows it to the values
+# stored.
 _hermitian_route(A::AbstractSparseMatrixCSC) =
     !(isconcretetype(eltype(A)) && _has_builtin_default(lu, SparseMatrixCSC{eltype(A),indtype(A)})) ||
     _cholesky_solves(eltype(A), indtype(A))
@@ -403,10 +404,10 @@ function _hermitian_ldiv(A::HermOrSym{<:Any,<:SparseMatrixCSC}, B)
 end
 
 # `\` for a `Symmetric` or `Hermitian` sparse matrix: a Hermitian matrix of floating-point
-# numbers whose `cholesky` has a default solver other than SparseArrays' own, which takes its
-# index type, takes `_hermitian_ldiv`, and any other is solved as the full sparse matrix by
-# its structure, with the LU where it is not triangular, as `\` of a sparse matrix that is
-# not Hermitian.
+# numbers whose `cholesky` has a default solver other than SparseArrays' own, or one that the
+# project names, which takes its index type, takes `_hermitian_ldiv`, and any other is solved
+# as the full sparse matrix by its structure, with the LU where it is not triangular, as `\`
+# of a sparse matrix that is not Hermitian.
 # The right-hand sides are the strided ones, with a method for vectors and one for matrices,
 # as in LinearAlgebra; any other, such as a range, keeps LinearAlgebra's method.
 \(A::HermOrSym{<:Any,<:SparseMatrixCSCOrSubArray}, B::StridedVector) =
@@ -429,17 +430,17 @@ function _symherm_full(A::HermOrSym)
     return !_lu_solves(T, Ti) && _lu_solves(T, Int) ? convert(SparseMatrixCSC{T,Int}, S) : S
 end
 # Whether `\` of `A` takes `_hermitian_ldiv`: `A` is Hermitian, of floating-point numbers, and
-# `cholesky` has a default solver for its type, other than SparseArrays' own, that keeps its
-# index type. A matrix whose index type that solver would widen takes the LU, as it always
-# has, and so does one that only `GenericSparseCholesky` or `DenseSolver` takes.
+# `cholesky` has a default solver for its type that keeps its index type. A matrix whose
+# index type that solver would widen takes the LU, as it always has, and so does one whose
+# default solver is `GenericSparseCholesky` or `DenseSolver` unless the project names it:
+# the project's solver is taken here as by every other caller.
 _cholesky_solves(A::HermOrSym) =
     A isa RealHermSymComplexHerm && _cholesky_solves(eltype(A), _solverindtype(A))
 function _cholesky_solves(::Type{T}, ::Type{Ti}) where {T,Ti}
     T <: Union{AbstractFloat,Complex{<:AbstractFloat}} || return false
     MT = Hermitian{T,SparseMatrixCSC{T,Ti}}
-    alg = _defaultsolver(cholesky, MT)
-    _is_builtin_solver(alg) && return false
-    return _keepsindtype(sparse_matrixtype(cholesky, alg, MT), Ti)
+    _keeps_builtin_route(cholesky, MT) && return false
+    return _keepsindtype(sparse_matrixtype(cholesky, _defaultsolver(cholesky, MT), MT), Ti)
 end
 _keepsindtype(::Type{<:HermOrSym{<:Any,<:AbstractSparseMatrixCSC{<:Any,Ti}}}, ::Type{Ti}) where {Ti} = true
 _keepsindtype(::Any, ::Type) = false
@@ -660,8 +661,12 @@ end
 function _hermitian_factorize(A::HermOrSym{<:Any,<:AbstractSparseMatrixCSC})
     F = cholesky(A; check = false)
     LinearAlgebra.issuccess(F) && return F
-    ldlt!(F, A; check = false)
-    LinearAlgebra.issuccess(F) && return F
+    # the factorization of a dense copy, of `DenseSolver` where the project names it, has
+    # no LDLᵀ to be refactorized as
+    if !(F isa Cholesky)
+        ldlt!(F, A; check = false)
+        LinearAlgebra.issuccess(F) && return F
+    end
     # an indefinite matrix may need pivoting, which only the LU does, as in `\`
     return lu(_symherm_full(A))
 end
@@ -713,6 +718,8 @@ function _symherm_bysolver(g::G, f::F, A) where {G,F}
     _lu_solves(eltype(A), _solverindtype(A)) && return g(_symherm_csc(A, float(eltype(A))))
     # an index type that the default solver does not take is widened to `Int`
     _lu_solves(eltype(A), Int) && return g(_symherm_csc(A, float(eltype(A)), Int))
+    # the solver of `cholesky` that the project names is taken where `lu` has only `sparselu` too
+    _cholesky_named(A) && return g(_symherm_csc(A, float(eltype(A))))
     # Without one, LinearAlgebra's methods of the LU factorization that `\` takes, or for an
     # abstract eltype of LinearAlgebra's factorization, with the real part for a Hermitian matrix
     eltype(A) <: Number && isconcretetype(eltype(A)) &&
@@ -728,9 +735,20 @@ _lu_solves(::Type{T}, ::Type{Ti}) where {T<:Number,Ti} =
     isconcretetype(T) && !_has_builtin_default(lu, SparseMatrixCSC{float(T),Ti})
 _lu_solves(::Type, ::Type) = false
 
+# whether the project names a solver of `cholesky` that takes the Hermitian `A` in the
+# floating-point type that the determinants convert it to
+function _cholesky_named(A::RealHermSymComplexHerm{T}) where {T<:Number}
+    solver = _projectsolver(cholesky)
+    (solver === nothing || !isconcretetype(T)) && return false
+    Tf = float(T)
+    return _takes(cholesky, solver, Hermitian{Tf,SparseMatrixCSC{Tf,_solverindtype(A)}}) !== nothing
+end
+_cholesky_named(A) = false
+
 function _symherm_detfactor(A::RealHermSymComplexHerm{<:Any,<:SparseMatrixCSC})
-    # a matrix that only the solvers of SparseArrays take is factorized by `sparselu`
-    _is_builtin_solver(_defaultsolver(cholesky, _solvertype(cholesky, A))) && return _symherm_lu(A)
+    # a matrix that only the solvers of SparseArrays take is factorized by `sparselu`, unless
+    # the project names its solver of `cholesky`
+    _keeps_builtin_route(cholesky, _solvertype(cholesky, A)) && return _symherm_lu(A)
     F = cholesky(A; check = false)
     LinearAlgebra.issuccess(F) && return F
     return _symherm_lu(A)

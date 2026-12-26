@@ -226,6 +226,14 @@ _is_builtin_solver(solver) = false
 _is_builtin_solver(::Nothing) = true
 # whether `f` of a matrix of type `MT` has no default solver other than SparseArrays' own
 _has_builtin_default(f::F, ::Type{MT}) where {F,MT} = _is_builtin_solver(_defaultsolver(f, MT))
+# Whether a route that could take `f` of a matrix of type `MT` keeps the one that it takes
+# without a solver, as Hermitian `\`, `factorize` and the determinants keep `sparselu`
+# rather than take `cholesky`: the default solver of `f` is one of SparseArrays' own, or none,
+# and the project did not name it. A solver that the project names is taken by every caller,
+# one of SparseArrays too. `preferred` is the project's default solver of `f`, or `nothing`.
+_keeps_builtin_route(f::F, ::Type{MT}) where {F,MT} = _keeps_builtin_route(f, MT, _projectsolver(f))
+_keeps_builtin_route(f::F, ::Type{MT}, preferred::Union{Nothing,SparseSolver}) where {F,MT} =
+    _takes(f, preferred, MT) === nothing && _is_builtin_solver(_defaultsolver(f, MT, nothing))
 
 # ---- The project's default solvers ----
 
