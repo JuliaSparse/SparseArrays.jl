@@ -106,6 +106,10 @@ end
     @test F isa LQ{BigFloat,Matrix{BigFloat}} && F.L == lq(D[1:2, :]).L
     F = @inferred lu(A, RowMaximum())
     @test F isa LU{BigFloat,Matrix{BigFloat}} && F.factors == lu(D, RowMaximum()).factors
+    # a view is factorized, and solved with, as the matrix it stands for; LinearAlgebra's
+    # method would ask for the `qr` with column pivoting
+    V = view(A, :, 1:2)
+    @test factorize(V) isa QR{BigFloat,Matrix{BigFloat}} && V \ D[:, 3] ≈ D[:, 1:2] \ D[:, 3]
     # the transpose of a tall complex matrix is solved with that `qr`, which has an adjoint only
     C = sparse(Complex{BigFloat}[1 im; 2 1; 0 3im])
     @test (transpose(C) \ [1, 2im])::Vector{Complex{BigFloat}} ≈ transpose(Matrix(C)) \ [1, 2im]

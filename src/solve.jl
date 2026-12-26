@@ -393,6 +393,12 @@ _sparse_wide_ldiv(op, A, B) = _sparse_solversolve(identity, qr(op(_qr_matrix(A, 
 \(A::AbstractSparseMatrixCSC, B::AbstractVecOrMat) = _sparsematrix_ldiv(identity, A, B)
 \(xA::AdjOrTrans{<:Any,<:AbstractSparseMatrixCSC}, B::AbstractVecOrMat) =
     _sparsematrix_ldiv(wrapperop(xA), parent(xA), B)
+# A view, and the adjoint or transpose of one, is copied once, in O(nnz), into the matrix it
+# stands for, and solved as that matrix with any right-hand side. LinearAlgebra's method would
+# read its structure entry by entry and ask `qr` of a rectangular one for column pivoting.
+\(A::SparseMatrixCSCSubArray, B::AbstractVecOrMat) = SparseMatrixCSC(A) \ B
+\(xA::AdjOrTrans{<:Any,<:SparseMatrixCSCSubArray}, B::AbstractVecOrMat) =
+    wrapperop(xA)(SparseMatrixCSC(parent(xA))) \ B
 
 \(A::Transpose{<:Complex,<:Hermitian{<:Complex,<:AbstractSparseMatrixCSC}}, B::VecOrMat) = copy(A) \ B
 
@@ -542,11 +548,8 @@ for xformtype in (:Adjoint, :Transpose)
         return _rhs_shape(_sparse_rhs_solve(copy(A), _rhs_matrix(B)), B)
     end
 end
-# a view of columns, a `Symmetric` or `Hermitian` wrapper, and the adjoint or transpose of
-# one are copied once, in O(nnz), into the matrix they stand for
-\(A::SparseMatrixCSCColumnSubset, B::SparseSolveRHS) = SparseMatrixCSC(A) \ B
-\(A::AdjOrTrans{<:Any,<:SparseMatrixCSCColumnSubset}, B::SparseSolveRHS) =
-    wrapperop(A)(SparseMatrixCSC(parent(A))) \ B
+# a `Symmetric` or `Hermitian` wrapper, and the adjoint or transpose of one, are copied once,
+# in O(nnz), into the matrix they stand for, as a view is for any right-hand side
 \(A::HermOrSym{<:Any,<:SparseMatrixCSCOrColumnSubset}, B::SparseSolveRHS) = sparse(A) \ B
 # LinearAlgebra's `B / A` solves with `adjoint(A)`, which wraps a complex `transpose(A)` twice
 const _SparseNestedWrapper = Union{SparseMatrixCSCLazyConj,
@@ -642,6 +645,12 @@ LinearAlgebra._lu(A::AbstractSparseMatrixCSC; kwargs...) = lu(A; kwargs...)
 function factorize(A::AbstractSparseMatrixCSC)
     return _bystructure(A, A -> Diagonal(diag(A)), A -> LowerTriangular(A), A -> UpperTriangular(A),
                         A -> _hermitian_route(A) ? factorize(Hermitian(A)) : lu(A), lu, qr, lq)
+end
+
+# a view is factorized as the matrix it stands for, as `\` solves it
+function factorize(A::SparseMatrixCSCSubArray)
+    S = SparseMatrixCSC(A)
+    return factorize(S)
 end
 
 # A `Symmetric` or `Hermitian` sparse matrix is factorized as `\` solves it: by

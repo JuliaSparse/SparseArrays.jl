@@ -351,6 +351,13 @@ end
     V = view([A spzeros(n, 2)], :, 1:n)
     @test mismatch(V \ b, D \ Vector(b); approx=true) === nothing
     @test sparselu(V).p == sparselu(A).p
+    @static if COMPREHENSIVE
+        # a view of rows too, whatever its structure, and its adjoint
+        L = tril(A)
+        @test mismatch(view(L, 1:n, :) \ b, Matrix(L) \ Vector(b); approx=true) === nothing
+        @test mismatch(view(L, 1:n, :)' \ B, Matrix(L)' \ Matrix(B); approx=true) === nothing
+        @test factorize(view(L, 1:n, :)) isa LowerTriangular{Float64,SparseMatrixCSC{Float64,Int}}
+    end
     # a stored zero in the other triangle leaves the matrix triangular
     Z = tril(A)
     Z[1, n] = 1.0
