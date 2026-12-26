@@ -451,6 +451,12 @@ end
     @test SparseArrays._defaultsolver(lu, MT, MockSolver()) === MockSolver()
     @test SparseArrays._defaultsolver(lu, SparseMatrixCSC{ComplexF64,Int}, MockSolver()) ===
         SparseArrays._defaultsolver(lu, SparseMatrixCSC{ComplexF64,Int}, nothing)
+    # every solver that SparseArrays falls back on after those says that it is one of its own
+    BT = SparseMatrixCSC{BigFloat,Int}
+    @test all(SparseArrays._is_builtin_solver(SparseArrays._builtinsolver(f, T))
+              for f in (lu, cholesky, ldlt, qr, bunchkaufman),
+                  T in (MT, BT, SparseMatrixCSC{Float64,Int16}, Hermitian{BigFloat,BT},
+                        Symmetric{Complex{BigFloat},SparseMatrixCSC{Complex{BigFloat},Int}}))
     @static if COMPREHENSIVE
         for (key, name, msg) in (("lu", "GenericSparseLU", "must name a solver type with its module"),
                                  ("lu", 1, "must name a solver type with its module"),
