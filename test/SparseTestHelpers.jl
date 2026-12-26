@@ -429,7 +429,8 @@ struct MockColumnOrdering <: SparseArrays.ColumnOrdering end
 function mockorder!(perm::Vector{Int}, colptr::Vector{Int}, rowval::Vector{Int})
     n = length(perm)
     length(colptr) == n + 1 && colptr[1] == 1 && issorted(colptr) &&
-        all(i -> 1 <= i <= n, view(rowval, 1:(colptr[n + 1] - 1))) || error("not the pattern promised")
+        all(i -> 1 <= i <= n, view(rowval, 1:(colptr[n + 1] - 1))) &&
+        all(j -> allunique(view(rowval, colptr[j]:(colptr[j + 1] - 1))), 1:n) || error("not the pattern promised")
     perm .= n:-1:1
     return perm
 end
