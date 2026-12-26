@@ -232,7 +232,9 @@ computes. For `F = SparseArrays.sparselu(A)`,
 | `F.q`    | column permutation                           |
 
 satisfy `F.L * F.U ≈ A[F.p, F.q]`, where `A[F.p, F.q]` is block upper triangular and `F.L`
-is block diagonal.
+is block diagonal. `F.L`, `F.p` and `F.q` are the arrays of the factorization itself, not
+copies, and a solve reads them without checking them again: do not change them, and `copy`
+one to modify it. `F.U` is assembled anew each time it is read.
 
 `F \\ B`, `F' \\ B` and `transpose(F) \\ B` solve with `A`, its adjoint and its transpose,
 and return a sparse solution when `B` is sparse. `ldiv!(F, B)` solves in place for a dense
@@ -1436,14 +1438,10 @@ sparse_workspace(F::SparseLU{Tv}) where {Tv} = _SparseLUWorkspace(Vector{Tv}(und
 _lu_scratch(ws::_SparseLUWorkspace{T}, ::Type{T}, n) where {T} = resize!(ws.y, n)
 _lu_scratch(ws, ::Type{T}, n) where {T} = Vector{T}(undef, n)
 
-# `op` is `nothing` for F itself
+# Solve in place in `B`; `op` is `nothing` for F itself. The caller has checked that `F` is
+# nonsingular and that `B` has its rows.
 function _ldiv_lu!(F::SparseLU, B::StridedVecOrMat, op, workspace = nothing)
-    require_one_based_indexing(B)
-    _checknonsingular(F)
-    n = size(F, 1)
-    size(B, 1) == n ||
-        throw(DimensionMismatch(lazy"the factorization has $n rows, but the right-hand side has $(size(B, 1))"))
-    y = _lu_scratch(workspace, eltype(B), n)
+    y = _lu_scratch(workspace, eltype(B), size(F, 1))
     for c in axes(B, 2)
         op === nothing ? _lusolve!(view(B, :, c), F, y) : _lusolve!(view(B, :, c), F, y, op)
     end
@@ -1456,6 +1454,13 @@ end
 # `sparse_ldiv_widens` declares.
 function sparse_ldiv!(X::StridedVecOrMat{T}, F::SparseLU, B::StridedVecOrMat{T}, op::Op;
                       workspace::Union{Nothing,_SparseLUWorkspace} = nothing) where {T,Op}
+    require_one_based_indexing(X, B)
+    # `X` is solved in place once it holds `B`. A singular factorization, or an `X` or a `B`
+    # of another size, throws before `X` is written.
+    _checknonsingular(F)
+    n = size(F, 1)
+    size(B, 1) == n && size(X, 1) == n && size(X, 2) == size(B, 2) ||
+        throw(DimensionMismatch(lazy"the factorization has $n rows, the right-hand side has size $(size(B)) and the output has size $(size(X))"))
     X === B || copyto!(X, B)
     return _ldiv_lu!(F, X, op === identity ? nothing : op, workspace)
 end
