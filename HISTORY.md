@@ -45,8 +45,10 @@ Changes on `main` that no release branch has yet.
   it as a sparse matrix instead of by LinearAlgebra's generic Bunch-Kaufman, in O(n³).
   `factorize` returns the factorization that `\` takes, of any eltype, and a `Diagonal` for
   a diagonal matrix. `det`, `logdet` and `logabsdet` of a `Symmetric` or `Hermitian` sparse
-  matrix take the same sparse factorization as `\`, with or without a solver ([#1230],
-  [#1239], [#1294], [#1296], [#1297]).
+  matrix take the same sparse factorization as `\`, with or without a solver. `lq` of a
+  view, a fixed-pattern matrix or a `Symmetric` or `Hermitian` sparse matrix returns the
+  sparse factorization that `lq` of the matrix does, instead of LinearAlgebra's `LQ`,
+  computed in O(n³) ([#1230], [#1239], [#1294], [#1296], [#1297], [#1338]).
 * **Faster:** `sortslices` of a sparse matrix or vector compares slices through their
   stored entries and moves them in O(nnz), hundreds of times faster. Its result stores
   just the entries of its argument ([#1266]).
@@ -1106,6 +1108,7 @@ Released with Julia v1.0.0 on 2018-08-08. SuiteSparse 4.4.5.
 [#1316]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1316
 [#1318]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1318
 [#1322]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1322
+[#1338]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1338
 [JuliaLang/julia#24980]: https://github.com/JuliaLang/julia/pull/24980
 [JuliaLang/julia#28242]: https://github.com/JuliaLang/julia/pull/28242
 [JuliaLang/julia#28469]: https://github.com/JuliaLang/julia/pull/28469
