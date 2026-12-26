@@ -846,6 +846,8 @@ end
 
 # a view, an adjoint or transpose, or a `Symmetric` or `Hermitian` wrapper, through one copy
 rank(A::SparseWrappedOrView; kws...) = rank(SparseMatrixCSC(A); kws...)
+# and so a triangular wrapper, which LinearAlgebra's method has no singular values for
+rank(A::Union{SparseTriangular,SparseAdjOrTransTriangular}; kws...) = rank(sparse(A); kws...)
 
 # cond
 """

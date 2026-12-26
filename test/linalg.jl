@@ -258,6 +258,7 @@ end
     @test cond(B', 1) ≈ cond(Matrix(B)', 1) && cond(view(B, :, 1:3), Inf) ≈ cond(Matrix(B), Inf)
     @test cond(Hermitian(B), 1) ≈ cond(Hermitian(Matrix(B)), 1)
     @test_throws "no solver computes" rank(transpose(B))
+    @test_throws "no solver computes" rank(UpperTriangular(B))
     # #1177: `abs(typemin)` is negative in the element type
     for M in (Int8[1 -128; 1 0], [typemin(Int) 0 -2; 0 0 0; -2 0 0]), p in (1, Inf)
         @test opnorm(sparse(M), p) === opnorm(M, p)

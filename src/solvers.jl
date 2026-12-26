@@ -433,6 +433,18 @@ end
 qr(A::SparseMaybeWrappedOrView; alg::Union{Nothing,SparseSolver} = nothing, kws...) =
     _solverfactorize(qr, alg, A; kws...)
 
+# A triangular wrapper of a sparse matrix is not a form that a solver takes. It is copied once,
+# in O(nnz), into the sparse matrix it equals, where LinearAlgebra's `qr` and `lq` would run
+# the dense algorithm on a sparse copy, entry by entry.
+function qr(A::Union{SparseTriangular,SparseAdjOrTransTriangular}; kws...)
+    S = sparse(A)
+    return qr(S; kws...)
+end
+function lq(A::Union{SparseTriangular,SparseAdjOrTransTriangular}; kws...)
+    S = sparse(A)
+    return lq(S; kws...)
+end
+
 # A positional pivoting strategy. The solvers choose their own pivoting, so `NoPivot` for
 # `cholesky` is the same as none, and another strategy is an error where a default solver takes
 # the matrix; otherwise `DenseSolver` takes it, as its keyword `pivot`, to LinearAlgebra's
