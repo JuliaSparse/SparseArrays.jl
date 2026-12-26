@@ -549,8 +549,8 @@ order of the columns, and `ordering`, the fill-reducing ordering that finds one 
 `:auto` or `:amd`, which take SuiteSparse.jl's AMD where it is loaded and the natural order
 where it is not, `:natural`, or a
 [`SparseArrays.SymmetricOrdering`](https://sparsearrays.juliasparse.org/dev/devdocs/).
-A matrix of fewer than 16 columns keeps its natural order unless `perm` is given. `ldlt!`
-takes them too, with `reuse_symbolic`.
+With `ordering = :auto`, a matrix of fewer than 16 columns keeps its natural order. `ldlt!`
+takes these keywords too, with `reuse_symbolic`.
 
 The factorization does not pivot, so it meets a zero pivot for some nonsingular matrices
 that are not positive definite, such as one with a zero on its diagonal, and loses accuracy

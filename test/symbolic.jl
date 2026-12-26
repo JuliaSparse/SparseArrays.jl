@@ -31,11 +31,11 @@ pattern_of(S) = (Vector{Int}(SparseArrays.getcolptr(S)), Vector{Int}(rowvals(S))
 @testset "symmetric patterns" begin
     A = unsymmetric_pattern()
     S = offdiagonal(A .| A')
-    colptr, rowval = SparseArrays._symmetrized_pattern(A)
+    colptr, rowval = SparseArrays._plus_transpose_pattern(A)
     @test (colptr, rowval) == pattern_of(S)
     perm = [3, 8, 1, 6, 2, 7, 5, 4]
     @test SparseArrays._permuted_symmetric_pattern(colptr, rowval, perm, 8) == pattern_of(S[perm, perm])
-    @test_throws DimensionMismatch SparseArrays._symmetrized_pattern(A[:, 1:7])
+    @test_throws DimensionMismatch SparseArrays._plus_transpose_pattern(A[:, 1:7])
     # a wrapper reads one triangle of its parent, whatever the other holds
     sorted((colptr, rowval)) = (colptr, [i for j in 1:8 for i in sort(rowval[colptr[j]:(colptr[j + 1] - 1)])])
     @test sorted(SparseArrays._symmetric_pattern(Symmetric(A, :U))) == pattern_of(offdiagonal(Symmetric(Matrix(A), :U)))
@@ -44,7 +44,7 @@ end
 
 @testset "elimination tree, postorder and column counts" begin
     A = unsymmetric_pattern()
-    colptr, rowval = SparseArrays._symmetrized_pattern(A)
+    colptr, rowval = SparseArrays._plus_transpose_pattern(A)
     L = cholesky_pattern(A)
     parent = SparseArrays._elimination_tree(colptr, rowval, 8)
     @test parent == tree_of(L)
@@ -86,7 +86,7 @@ end
 
 @testset "fill-reducing order of a whole matrix" begin
     A = unsymmetric_pattern()
-    colptr, rowval = SparseArrays._symmetrized_pattern(A)
+    colptr, rowval = SparseArrays._plus_transpose_pattern(A)
     pattern = (copy(colptr), copy(rowval))
     symmetric(ordering) = SparseArrays._symmetric_fill_ordering(colptr, rowval, 8, ordering)
     @test symmetric(:natural) == 1:8
@@ -97,7 +97,7 @@ end
     # an ordering that fails leaves the natural order, and one that misbehaves throws
     @test symmetric(MockSymmetricOrdering(nothing, false)) == 1:8
     @test_throws "must write a permutation of 1:8 for a matrix" symmetric(MockSymmetricOrdering(missing, false))
-    @test_throws "must be a `SparseArrays.SymmetricOrdering`" symmetric(MockColumnOrdering())
+    @test_throws "or a `SparseArrays.SymmetricOrdering`, got a" symmetric(MockColumnOrdering())
     @test_throws "must be one of :auto, :amd, :natural" symmetric(:colamd)
 
     T = A[:, 1:5]                        # tall
@@ -118,9 +118,11 @@ end
     symmetric_order(A, perm, ordering) = SparseArrays._symmetric_factor_order(A, perm, ordering)
     column_order(A, perm, ordering) = SparseArrays._column_factor_order(A, perm, ordering, :q)
     small = Symmetric(unsymmetric_pattern(), :L)
-    # fewer than 16 columns keep their natural order, and the ordering is still checked
-    @test symmetric_order(small, nothing, MockSymmetricOrdering(missing, true)) == 1:8
-    @test column_order(parent(small), nothing, MockColumnOrdering()) == 1:8
+    # `:auto` leaves fewer than 16 columns in their natural order, and an ordering that
+    # the caller names is taken whatever the size
+    @test symmetric_order(small, nothing, :auto) == column_order(parent(small), nothing, :auto) == 1:8
+    @test symmetric_order(small, nothing, MockSymmetricOrdering(missing, true)) == 8:-1:1
+    @test column_order(parent(small), nothing, MockColumnOrdering()) == 8:-1:1
     @test_throws "must be one of :auto, :amd, :natural" symmetric_order(small, nothing, :colamd)
     @test_throws "got a Nothing" column_order(parent(small), nothing, nothing)
     path = spdiagm(20, 20, 0 => trues(20), 1 => trues(19))
@@ -136,6 +138,15 @@ end
     @test_throws "`q` must be a permutation of 1:20" column_order(path, 1:8, :auto)
     @test_throws "as a vector of integers, not a Float64" column_order(path, 1.0, :auto)
     @test_throws DimensionMismatch symmetric_order(Symmetric(path[:, 1:17]), nothing, :auto)
+    @static if COMPREHENSIVE
+        # a column that stores a row twice, which the constructor accepts: an ordering is
+        # promised a pattern without duplicates, which the mock orderings check
+        rows = copy(rowvals(path))
+        rows[3] = 1
+        twice = SparseMatrixCSC(20, 20, SparseArrays.getcolptr(path), rows, nonzeros(path))
+        @test column_order(twice, nothing, MockColumnOrdering()) == 20:-1:1
+        @test symmetric_order(Symmetric(twice, :U), nothing, MockSymmetricOrdering(missing, true)) == 20:-1:1
+    end
 end
 
 end # module

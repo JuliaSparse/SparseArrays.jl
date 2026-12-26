@@ -907,6 +907,29 @@ function _orderblocks!(limit::Vector{Int}, p::Vector{Int}, q::Vector{Int}, rowpo
     return predicted
 end
 
+# Throws unless `ordering`, the keyword of a factorization, names an ordering that it takes:
+# one of the symbols of the kind `Kind`, an ordering of that kind or, where `functions`, a
+# function. `Kind` is `SparseOrdering` for a factorization that takes both kinds, as
+# `sparselu` does. The error names the type of any other value and not the value, which
+# may be as long as the permutation that a caller means for `perm` or `q`.
+function _check_ordering_keyword(ordering, ::Type{Kind}, functions::Bool) where {Kind<:SparseOrdering}
+    (ordering isa Kind || (ordering isa Symbol && ordering in _ordering_symbols(Kind)) ||
+        (functions && ordering isa Function)) && return nothing
+    _throw_ordering_keyword(ordering, Kind, functions)
+end
+_ordering_symbols(::Type{SparseOrdering}) = (:auto, :colamd, :amd, :natural)
+_ordering_symbols(::Type{SymmetricOrdering}) = (:auto, :amd, :natural)
+_ordering_symbols(::Type{ColumnOrdering}) = (:auto, :colamd, :natural)
+@noinline function _throw_ordering_keyword(ordering, ::Type{Kind}, functions::Bool) where {Kind<:SparseOrdering}
+    symbols = join(map(s -> string(':', s), collect(_ordering_symbols(Kind))), ", ")
+    throw(ArgumentError(LazyString("the ordering must be one of ", symbols, functions ? ", a `SparseArrays." : " or a `SparseArrays.",
+        nameof(Kind), functions ? "` or a function, got " : "`, got ", _ordering_keyword_given(ordering))))
+end
+_ordering_keyword_given(ordering::Symbol) = LazyString(":", ordering)
+_ordering_keyword_given(ordering::AbstractVector) =
+    LazyString("a ", typeof(ordering), ": a permutation is not an ordering, and a factorization that takes one takes it as `perm` or `q`")
+_ordering_keyword_given(ordering) = LazyString("a ", typeof(ordering))
+
 # the symmetric and column orderings that `ordering` takes, `nothing` for none
 _blockorderings(::Symbol) = (default_ordering(SymmetricOrdering), default_ordering(ColumnOrdering))
 _blockorderings(ord::SymmetricOrdering) = (ord, nothing)
@@ -1154,8 +1177,7 @@ function _checkedsparselu(A::AbstractSparseMatrixCSC, tol::Union{Real,Nothing}, 
     checksquare(A)
     tol === nothing || 0 <= tol <= 1 ||
         throw(ArgumentError(lazy"the pivot tolerance must be in [0, 1], got $tol"))
-    ordering isa Union{Function,SparseOrdering} || (ordering isa Symbol && ordering in (:auto, :colamd, :amd, :natural)) ||
-        throw(ArgumentError(lazy"the ordering must be :auto, :colamd, :amd, :natural, a `SparseArrays.SparseOrdering` or a function, got $(repr(ordering))"))
+    _check_ordering_keyword(ordering, SparseOrdering, true)
     return _sparselu(A, tol === nothing ? nothing : Float64(tol), ordering, prune, check)
 end
 sparselu(A::SparseMatrixCSCView; tol::Union{Real,Nothing} = nothing,
