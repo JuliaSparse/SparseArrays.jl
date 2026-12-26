@@ -49,7 +49,9 @@ end
     @test_throws ZeroPivotException(1) G \ b[1:2]
     # `ldlt!` factorizes another matrix in the same object
     @test ldlt!(G, A) === G && G \ b ≈ D \ b
-    @test_throws "takes the keywords `check`, `perm` and `ordering` of `ldlt`, not `shift`" ldlt(A; shift=1)
+    # `shift` factorizes `A + shift*I`
+    @test ldlt(A; shift=2) \ b ≈ (D + 2I) \ b
+    @test_throws "takes the keywords `check`, `shift`, `perm` and `ordering` of `ldlt`, not `tol`" ldlt(A; tol=1)
 end
 
 @static if COMPREHENSIVE
@@ -99,6 +101,23 @@ end
     # an element type without the arithmetic throws from that arithmetic, as for `lu`
     M = Hermitian(sparse(Meters.([1 2; 2 1])))
     @test_throws MethodError ldlt(M)
+    # the pivots of a Hermitian matrix are multiplied as real numbers, so that a determinant
+    # that overflows, or an infinite pivot, gives no NaN
+    V = Hermitian(sparse(Diagonal(ComplexF64[1e200, 1e200, Inf])))
+    @test det(ldlt(V; alg)) === complex(Inf) && logabsdet(ldlt(V; alg)) === (Inf, complex(1.0))
+    # `shift` reaches a diagonal entry that is not stored, and `ldlt!` takes it too
+    Z = sparse(Rational{Int}[0 1; 1 0])
+    F = ldlt(Z; alg, shift=1 // 2)
+    @test F.L * F.D * F.L' == (Z + I // 2)[F.p, F.p]
+    @test ldlt!(F, Z; shift=2) === F && F.L * F.D * F.L' == (Z + 2I)[F.p, F.p]
+    # the conjugate of a matrix is solved with through its factors only for real and complex
+    # numbers, whose product commutes
+    N = ldlt(Symmetric(opcount_sparse(sparse([4.0 1; 1 3]))))
+    @test_throws "only for real and complex numbers" N' \ OpCount.([1.0, 2.0])
+    # the default solver is inferred for either wrapper
+    @test @inferred(SparseArrays._defaultsolver(ldlt, typeof(Symmetric(C)))) === alg
+    @test propertynames(F) == (:L, :U, :D, :p, :info)
+    @test_throws "has no property `P`" F.P
 end
 
 @testset "the order of the columns" begin
@@ -135,6 +154,15 @@ end
     F = ldlt(Z; alg, perm=[1, 3, 2], check=false)
     @test F.info == 3 && F.p[F.info] == 2
     @test_throws ZeroPivotException(2) F \ [1, 2, 3]
+    # which leaves the destination of an in-place solve as it was
+    x = Rational{Int}[7, 7, 7]
+    @test_throws ZeroPivotException(2) ldiv!(x, F, Rational{Int}[1, 2, 3])
+    @test x == [7, 7, 7]
+    # only a zero fails: a NaN or an infinite pivot is a pivot, as in a dense factorization
+    for (value, pivots) in ((NaN, [1, NaN, NaN]), (Inf, [1, Inf, 1]))
+        F = ldlt(Hermitian(sparse([1 1 0; 1 value 1; 0 1 1])); alg, perm=1:3)
+        @test issuccess(F) && isequal(F.D.diag, pivots)
+    end
 end
 
 @testset "ldlt! reuses the analysis of a matrix with the same pattern" begin
@@ -152,6 +180,10 @@ end
     @test ldlt!(F, A; perm=16:-1:1).p == 16:-1:1 && F \ b ≈ D \ b
     L = F.L
     @test ldlt!(F, A; reuse_symbolic=false).L !== L && F \ b ≈ D \ b
+    # an ordering that the caller named is that of the next analysis too
+    F = ldlt(A; ordering=:natural)
+    @test ldlt!(F, A; reuse_symbolic=false).p == 1:16 && ldlt!(F, T).p == 1:16
+    @test ldlt!(F, A; ordering=:auto).p == ldlt(A).p
     # a complex symmetric matrix in the factorization of a Hermitian one
     C = indefinite(Complex{BigFloat})
     S = Symmetric(triu(C))
@@ -161,7 +193,9 @@ end
     L = F.L
     @test_throws InexactError ldlt!(F, Hermitian(C))
     @test F.L === L && F \ b ≈ D \ b
-    @test_throws "`reuse_symbolic` of `ldlt!`, not `shift`" ldlt!(F, A; shift=1)
+    @test_throws "`reuse_symbolic` of `ldlt!`, not `tol`" ldlt!(F, A; tol=1)
+    # `F` keeps its element type: a matrix of a wider one is converted to it
+    @test ldlt!(ldlt(indefinite(Float32); alg=GenericSparseLDLt()), indefinite(Float64)) isa SparseCholesky{Float32,Int}
     # a zero pivot leaves it failed
     Z = sparse(BigFloat[0 1; 1 0])
     @test_throws ZeroPivotException(1) ldlt!(F, Z)
