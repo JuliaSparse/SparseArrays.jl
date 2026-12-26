@@ -106,6 +106,15 @@ end
     @test F isa LQ{BigFloat,Matrix{BigFloat}} && F.L == lq(D[1:2, :]).L
     F = @inferred lu(A, RowMaximum())
     @test F isa LU{BigFloat,Matrix{BigFloat}} && F.factors == lu(D, RowMaximum()).factors
+    # the adjoint or transpose of a rectangular one is factorized as the matrix it equals:
+    # with the adjoint of the `qr` of its parent, LinearAlgebra's `/` returns too many columns
+    F = factorize(A[:, 1:2]')
+    @test F isa LQ{BigFloat,Matrix{BigFloat}} && F \ [1, 2] ≈ D[:, 1:2]' \ [1, 2]
+    @static if COMPREHENSIVE
+        C = sparse(Complex{BigFloat}[1 im; 2 1; 0 3im])
+        @test factorize(transpose(C)) \ [1, 2im] ≈ transpose(Matrix(C)) \ [1, 2im]
+        @test factorize(C[1:2, :]') isa LinearAlgebra.AdjointFactorization{Complex{BigFloat},<:SparseLU}
+    end
     # an index type that no solver takes, in which the LQ factorization of the sparse matrix
     # itself could not be solved with
     W = SparseMatrixCSC{Float64,Int16}(sparse([1.0 0 2; 0 3 4]))

@@ -640,6 +640,20 @@ function factorize(A::AbstractSparseMatrixCSC)
                         A -> _hermitian_route(A) ? factorize(Hermitian(A)) : lu(A), lu, qr, lq)
 end
 
+# LinearAlgebra factorizes an adjoint or transpose as the adjoint or transpose of the
+# factorization of its parent. Of a rectangular parent whose `qr` is LinearAlgebra's, of a
+# dense copy, that wraps a `QR` or an `LQ`, with which LinearAlgebra's `B / F` solves in place
+# in a buffer of the size of `B`, so that its result silently has too many columns, and which
+# has no transpose for a complex matrix. Such a matrix is factorized as the matrix it equals.
+function factorize(A::AdjOrTrans{<:Any,<:SparseMatrixCSCOrSubArray})
+    P = parent(A)
+    if !_qrsolves(nothing, P) && size(P, 1) != size(P, 2)
+        S = copy(wrapperop(A)(_cscparent(P)))
+        return size(S, 1) > size(S, 2) ? qr(S) : lq(S)
+    end
+    return wrapperop(A)(factorize(P))
+end
+
 # A `Symmetric` or `Hermitian` sparse matrix is factorized as `\` solves it: by
 # `_hermitian_factorize` where `\` takes `_hermitian_ldiv`, and otherwise as its full sparse
 # matrix. LinearAlgebra's method would factorize it by Bunch-Kaufman, which `bunchkaufman`
