@@ -433,6 +433,15 @@ end
 qr(A::SparseMaybeWrappedOrView; alg::Union{Nothing,SparseSolver} = nothing, kws...) =
     _solverfactorize(qr, alg, A; kws...)
 
+# A solver is the keyword `alg`. As an argument it would reach LinearAlgebra's methods of `lu`
+# and `qr` for any matrix, which copy the matrix and then throw a `MethodError` of `lu!` or `qr!`.
+for f in (:lu, :cholesky, :ldlt, :qr, :bunchkaufman)
+    @eval $f(A::SparseMaybeWrappedOrView, alg::SparseSolver; kws...) = _throwpositionalsolver($f, alg)
+end
+@noinline _throwpositionalsolver(f, alg) = throw(ArgumentError(LazyString("`", f, "` of a sparse ",
+    "matrix takes its solver as the keyword `alg`, not as an argument. Call `", f, "(A; alg = ",
+    typeof(alg), "())`.")))
+
 # A positional pivoting strategy. The solvers choose their own pivoting, so `NoPivot` for
 # `cholesky` is the same as none, and another strategy is an error where a default solver takes
 # the matrix; otherwise `DenseSolver` takes it, as its keyword `pivot`, to LinearAlgebra's
