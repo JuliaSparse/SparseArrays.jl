@@ -10,7 +10,7 @@ export COMPREHENSIVE, STD_ELTYPES, itypes, core_itypes, eachvalue, pairwise,
     same_pattern, exact_equal, WrappedSparseVector, OpCount, mulcount, eqcount,
     opcount_sparse, CountedReads, hasunionlocal, quaternion_type, SimpleSMatrix,
     NonCSCSparse, LegacyCSC, ConcatArray, KeysVector, AllBut, MockTropical, Variable, Expression, Meters,
-    DualNumber, MockSolver, MockFactorization, MockLU, MOCK_LDIV_COLUMNS, MockQR, MockWidening,
+    DualNumber, MockSolver, MockFactorization, MockLU, MockQR, MockWidening,
     MockSymmetricOrdering, MockColumnOrdering,
     MockSymmetricSolver, MockWorkspace, OneSided, Tagged, CustomType, UndefElt, Positive,
     check_trisolve, check_scalar_broadcast, allocated_bytes,
@@ -344,6 +344,7 @@ Base.size(F::MockLU) = size(F.lu)
 LinearAlgebra.aliasparts(F::MockLU) = (F.lu.factors,)
 # the columns of the right-hand side of the last solve with a `MockLU`
 const MOCK_LDIV_COLUMNS = Ref(0)
+export MOCK_LDIV_COLUMNS
 function SparseArrays.sparse_ldiv!(X::StridedVecOrMat{T}, F::MockLU{T}, B::StridedVecOrMat{T}, op) where {T}
     size(X) == size(B) && (X === B || !Base.mightalias(X, B)) &&
         all(Y -> (size(Y, 1) <= 1 || stride(Y, 1) == 1) &&
