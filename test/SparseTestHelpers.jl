@@ -401,7 +401,8 @@ function SparseArrays.sparse_qmul!(B::StridedVecOrMat{T}, F::MockQR{T}, op) wher
     size(B, 1) == size(F, 1) && (size(B, 1) <= 1 || stride(B, 1) == 1) || error("not the array promised")
     return LinearAlgebra.lmul!(op(LinearAlgebra.qr(F.A).Q), B)
 end
-function SparseArrays.sparse_rmulq!(C::StridedMatrix{T}, F::MockQR{T}, op) where {T}
+# with the signature that the docstring gives it
+function SparseArrays.sparse_rmulq!(C, F::MockQR{T}, op) where {T}
     size(C, 2) == size(F, 1) && (size(C, 1) <= 1 || stride(C, 1) == 1) || error("not the array promised")
     return LinearAlgebra.rmul!(C, op(LinearAlgebra.qr(F.A).Q))
 end
