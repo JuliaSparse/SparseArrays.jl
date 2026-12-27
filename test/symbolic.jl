@@ -154,14 +154,25 @@ end
     @test_throws "`q` must be a permutation of 1:20" column_order(path, 1:8, :auto)
     @test_throws "as a vector of integers, not a Float64" column_order(path, 1.0, :auto)
     @test_throws DimensionMismatch symmetric_order(Symmetric(path[:, 1:17]), nothing, :auto)
+    # a column that stores a row twice, which the constructor accepts, throws as it does for
+    # `sparselu`, whatever the order is: found by an ordering, natural, or the caller's.
+    # For a wrapper the triangle that is not read counts too.
+    rows = copy(rowvals(path))
+    rows[3] = 1
+    twice = SparseMatrixCSC(20, 20, SparseArrays.getcolptr(path), rows, nonzeros(path))
+    @test_throws "whose column 2 stores row 1 twice" column_order(twice, nothing, MockColumnOrdering())
+    @test_throws "whose column 2 stores row 1 twice" column_order(twice, 20:-1:1, :auto)
+    @test_throws "whose column 2 stores row 1 twice" symmetric_order(Symmetric(twice, :L), nothing, :natural)
     @static if COMPREHENSIVE
-        # a column that stores a row twice, which the constructor accepts: an ordering is
-        # promised a pattern without duplicates, which the mock orderings check
-        rows = copy(rowvals(path))
-        rows[3] = 1
-        twice = SparseMatrixCSC(20, 20, SparseArrays.getcolptr(path), rows, nonzeros(path))
-        @test column_order(twice, nothing, MockColumnOrdering()) == 20:-1:1
-        @test symmetric_order(Symmetric(twice, :U), nothing, MockSymmetricOrdering(missing, true)) == 20:-1:1
+        @test_throws "whose column 2 stores row 1 twice" column_order(twice, nothing, :auto)
+        @test_throws "whose column 2 stores row 1 twice" symmetric_order(Symmetric(twice, :U), Int32.(1:20), :auto)
+        @test_throws "whose column 2 stores row 1 twice" symmetric_order(Symmetric(twice, :U), nothing, MockSymmetricOrdering(missing, true))
+        # the keywords are checked first, and rows that are only out of order are fine
+        @test_throws "must be one of :auto, :amd, :natural" symmetric_order(Symmetric(twice, :U), nothing, :colamd)
+        rows[2:3] = [2, 1]
+        unsorted = SparseMatrixCSC(20, 20, SparseArrays.getcolptr(path), rows, nonzeros(path))
+        @test column_order(unsorted, nothing, MockColumnOrdering()) == 20:-1:1
+        @test symmetric_order(Symmetric(unsorted, :U), nothing, MockSymmetricOrdering(missing, true)) == 20:-1:1
     end
 end
 

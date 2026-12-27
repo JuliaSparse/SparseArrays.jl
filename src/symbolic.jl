@@ -366,7 +366,6 @@ end
 # may overwrite the pattern it is given.
 function symmetric_fill_ordering!(colptr::Vector{Int}, rowval::Vector{Int}, n::Int, ord::SymmetricOrdering)
     perm = collect(1:n)
-    drop_repeated_rows!(colptr, rowval, n, n)
     result = ordering_permute!(perm, ord, colptr, rowval)
     return checked_ordering!(perm, result, ord, n)
 end
@@ -376,45 +375,37 @@ end
 # pivoting: column `perm[k]` comes k-th. `ordering` is `:natural`, `:auto` or `:colamd`,
 # which both take the default column ordering, or a `ColumnOrdering`. Where there is no
 # default ordering, `:auto` gives the natural order and `:colamd` throws; where an ordering
-# fails, the order is the natural one.
+# fails, the order is the natural one. A column of `A` that stores a row twice throws, with
+# any `ordering`: see `refuse_repeated_rows`.
 function column_fill_ordering(A::AbstractSparseMatrixCSC, ordering)
     m, n = size(A)
     ord = whole_matrix_ordering(ColumnOrdering, ordering)
+    refuse_repeated_rows(A)
     perm = collect(1:n)
     (ord === nothing || n == 0) && return perm
     colptr = Vector{Int}(getcolptr(A))
     rowval = Vector{Int}(view(rowvals(A), 1:nnz(A)))
-    drop_repeated_rows!(colptr, rowval, n, m)
     result = ordering_permute!(perm, ord, colptr, rowval, m)
     return checked_ordering!(perm, result, ord, n)
 end
 
-# Drop from the pattern `colptr`, `rowval` of `n` columns and `m` rows, in place, every row
-# that a column stores again. An ordering is promised a pattern without duplicates, and
-# need not check for them, but the constructor of a `SparseMatrixCSC` accepts a column that
-# stores a row twice. Columns whose rows increase, as those of a matrix do, have none.
-function drop_repeated_rows!(colptr::Vector{Int}, rowval::Vector{Int}, n::Int, m::Int)
+# Throw the `ArgumentError` of `sparselu` if a column of `A` stores a row twice, as a matrix
+# from the constructor of a `SparseMatrixCSC` can: such an entry has no one value, and an
+# ordering is promised a pattern without duplicates. Every factorization written in Julia
+# refuses the matrix here, whichever order it takes, before it reads a value. The rows of
+# a column are distinct where they increase, as those of a valid matrix do, which one pass
+# over the row indices tells; only a matrix that fails it takes the marks of
+# `checkdistinctrows`, which names the column and the row.
+function refuse_repeated_rows(A::AbstractSparseMatrixCSC)
+    rows = rowvals(A)
     increasing = true
-    for j in 1:n, position in (colptr[j] + 1):(colptr[j + 1] - 1)
-        increasing &= rowval[position - 1] < rowval[position]
-    end
-    increasing && return nothing
-    seen_in_column = zeros(Int, m)
-    kept = 0
-    for j in 1:n
-        start = colptr[j]
-        colptr[j] = kept + 1
-        for position in start:(colptr[j + 1] - 1)
-            i = rowval[position]
-            if seen_in_column[i] != j
-                seen_in_column[i] = j
-                kept += 1
-                rowval[kept] = i
-            end
+    for j in axes(A, 2)
+        range = nzrange(A, j)
+        for position in (first(range) + 1):last(range)
+            increasing &= rows[position - 1] < rows[position]
         end
     end
-    colptr[n + 1] = kept + 1
-    resize!(rowval, kept)
+    increasing || checkdistinctrows(A)
     return nothing
 end
 
@@ -466,11 +457,22 @@ end
 # diagonal, of the matrix that the wrapper `A` stands for, and `column_factor_order` for
 # one that pivots on rows freely. A factorization that takes no order from its caller
 # passes `nothing` as `perm`.
+#
+# Both are where a factorization first meets its matrix, so both throw for one in which a
+# column stores a row twice, as `sparselu` does, once the keywords are checked and whatever
+# they say: see `refuse_repeated_rows`. For a wrapper it is the parent that is scanned, the
+# triangle that is not read too, so that a matrix is refused by every factorization or by
+# none.
 function symmetric_factor_order(A::HermOrSym{<:Any,<:AbstractSparseMatrixCSC}, perm, ordering,
                                 name::Symbol = :perm)
     n = checksquare(A)
-    perm === nothing || return given_factor_order(perm, ordering, n, name)
+    if perm !== nothing
+        order = given_factor_order(perm, ordering, n, name)
+        refuse_repeated_rows(parent(A))
+        return order
+    end
     ord = factor_ordering(SymmetricOrdering, ordering, n)
+    refuse_repeated_rows(parent(A))
     (ord === nothing || n == 0) && return collect(1:n)
     # the pattern is built for the ordering alone, which may overwrite it
     colptr, rowval = symmetric_pattern(A)
@@ -478,9 +480,13 @@ function symmetric_factor_order(A::HermOrSym{<:Any,<:AbstractSparseMatrixCSC}, p
 end
 function column_factor_order(A::AbstractSparseMatrixCSC, perm, ordering, name::Symbol = :perm)
     n = size(A, 2)
-    perm === nothing || return given_factor_order(perm, ordering, n, name)
+    if perm !== nothing
+        order = given_factor_order(perm, ordering, n, name)
+        refuse_repeated_rows(A)
+        return order
+    end
     ord = factor_ordering(ColumnOrdering, ordering, n)
-    return ord === nothing ? collect(1:n) : column_fill_ordering(A, ord)
+    return column_fill_ordering(A, ord === nothing ? :natural : ord)
 end
 # The ordering of the kind `Kind` that `ordering` names for the `n` columns of a matrix, or
 # `nothing` for the natural order. `:auto` is the choice of the solver, which leaves a
