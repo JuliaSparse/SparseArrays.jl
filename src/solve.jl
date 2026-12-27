@@ -326,6 +326,10 @@ end
 _solve_factor(F) = F
 _solve_factor(D::Diagonal) = Diagonal(Vector(diag(D)))
 _sparse_solve(op, F, B) = \(op(_solve_factor(F)), B)
+# LinearAlgebra's QR factorization, of the dense copy of a matrix that no solver takes, has an
+# adjoint but, for a complex matrix, no transpose: transpose(A) \ B is conj(A' \ conj(B))
+_sparse_solve(::typeof(transpose), F::Union{QR{<:Complex},LinearAlgebra.QRCompactWY{<:Complex}}, B) =
+    conj!(adjoint(F) \ conj(B))
 # The eltype that dense `\` gives, or `nothing` for an abstract eltype, which has no `one` and
 # whose solution is returned as the solver gives it
 _ldiv_eltype(A, B) = isconcretetype(eltype(A)) && isconcretetype(eltype(B)) ?
@@ -389,6 +393,12 @@ _sparse_wide_ldiv(op, A, B) = _sparse_solversolve(identity, qr(op(_qr_matrix(A, 
 \(A::AbstractSparseMatrixCSC, B::AbstractVecOrMat) = _sparsematrix_ldiv(identity, A, B)
 \(xA::AdjOrTrans{<:Any,<:AbstractSparseMatrixCSC}, B::AbstractVecOrMat) =
     _sparsematrix_ldiv(wrapperop(xA), parent(xA), B)
+# A view, and the adjoint or transpose of one, is copied once, in O(nnz), into the matrix it
+# stands for, and solved as that matrix with any right-hand side. LinearAlgebra's method would
+# ask `qr` of a rectangular one for column pivoting, which a sparse `qr` does not take.
+\(A::SparseMatrixCSCSubArray, B::AbstractVecOrMat) = SparseMatrixCSC(A) \ B
+\(xA::AdjOrTrans{<:Any,<:SparseMatrixCSCSubArray}, B::AbstractVecOrMat) =
+    wrapperop(xA)(SparseMatrixCSC(parent(xA))) \ B
 
 \(A::Transpose{<:Complex,<:Hermitian{<:Complex,<:AbstractSparseMatrixCSC}}, B::VecOrMat) = copy(A) \ B
 
@@ -538,11 +548,8 @@ for xformtype in (:Adjoint, :Transpose)
         return _rhs_shape(_sparse_rhs_solve(copy(A), _rhs_matrix(B)), B)
     end
 end
-# a view of columns, a `Symmetric` or `Hermitian` wrapper, and the adjoint or transpose of
-# one are copied once, in O(nnz), into the matrix they stand for
-\(A::SparseMatrixCSCColumnSubset, B::SparseSolveRHS) = SparseMatrixCSC(A) \ B
-\(A::AdjOrTrans{<:Any,<:SparseMatrixCSCColumnSubset}, B::SparseSolveRHS) =
-    wrapperop(A)(SparseMatrixCSC(parent(A))) \ B
+# a `Symmetric` or `Hermitian` wrapper, and the adjoint or transpose of one, are copied once,
+# in O(nnz), into the matrix they stand for, as a view is for any right-hand side
 \(A::HermOrSym{<:Any,<:SparseMatrixCSCOrColumnSubset}, B::SparseSolveRHS) = sparse(A) \ B
 # LinearAlgebra's `B / A` solves with `adjoint(A)`, which wraps a complex `transpose(A)` twice
 const _SparseNestedWrapper = Union{SparseMatrixCSCLazyConj,
@@ -638,6 +645,12 @@ LinearAlgebra._lu(A::AbstractSparseMatrixCSC; kwargs...) = lu(A; kwargs...)
 function factorize(A::AbstractSparseMatrixCSC)
     return _bystructure(A, A -> Diagonal(diag(A)), A -> LowerTriangular(A), A -> UpperTriangular(A),
                         A -> _hermitian_route(A) ? factorize(Hermitian(A)) : lu(A), lu, qr, lq)
+end
+
+# a view is factorized as the matrix it stands for, as `\` solves it
+function factorize(A::SparseMatrixCSCSubArray)
+    S = SparseMatrixCSC(A)
+    return factorize(S)
 end
 
 # LinearAlgebra factorizes an adjoint or transpose as the adjoint or transpose of the
@@ -790,20 +803,13 @@ end
 # The keywords, such as a workspace, go to `ldiv!`.
 function _rdiv_factorization!(B::AbstractMatrix, G::Factorization; kws...)
     if B isa Adjoint
-        _ldiv_unwrapped!(adjoint(G), parent(B); kws...)
+        ldiv!(adjoint(G), parent(B); kws...)
     elseif B isa Transpose
-        _ldiv_unwrapped!(transpose(G), parent(B); kws...)
+        ldiv!(transpose(G), parent(B); kws...)
     elseif G isa AdjointFactorization
-        _ldiv_unwrapped!(parent(G), adjoint(B); kws...)
+        ldiv!(parent(G), adjoint(B); kws...)
     else
-        _ldiv_unwrapped!(transpose(G), transpose(B); kws...)
+        ldiv!(transpose(G), transpose(B); kws...)
     end
     return B
 end
-# `adjoint(transpose(F))` and `transpose(adjoint(F))` of a complex `F` are `conj(F)`, which no
-# solver takes: `conj(F) * Y = P` is `F * conj(Y) = conj(P)`, solved in a copy so that a solve
-# that throws leaves `P` untouched.
-_ldiv_unwrapped!(H::Union{AdjointFactorization{<:Any,<:TransposeFactorization},
-                          TransposeFactorization{<:Any,<:AdjointFactorization}}, P; kws...) =
-    copyto!(P, conj!(ldiv!(parent(parent(H)), conj(P); kws...)))
-_ldiv_unwrapped!(H, P; kws...) = ldiv!(H, P; kws...)
