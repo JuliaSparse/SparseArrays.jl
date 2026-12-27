@@ -31,29 +31,29 @@ pattern_of(S) = (Vector{Int}(SparseArrays.getcolptr(S)), Vector{Int}(rowvals(S))
 @testset "symmetric patterns" begin
     A = unsymmetric_pattern()
     S = offdiagonal(A .| A')
-    colptr, rowval = SparseArrays._plus_transpose_pattern(A)
+    colptr, rowval = SparseArrays.plus_transpose_pattern(A)
     @test (colptr, rowval) == pattern_of(S)
     perm = [3, 8, 1, 6, 2, 7, 5, 4]
-    @test SparseArrays._permuted_symmetric_pattern(colptr, rowval, perm, 8) == pattern_of(S[perm, perm])
-    @test_throws DimensionMismatch SparseArrays._plus_transpose_pattern(A[:, 1:7])
+    @test SparseArrays.permuted_symmetric_pattern(colptr, rowval, perm, 8) == pattern_of(S[perm, perm])
+    @test_throws DimensionMismatch SparseArrays.plus_transpose_pattern(A[:, 1:7])
     # a wrapper reads one triangle of its parent, whatever the other holds
     sorted((colptr, rowval)) = (colptr, [i for j in 1:8 for i in sort(rowval[colptr[j]:(colptr[j + 1] - 1)])])
-    @test sorted(SparseArrays._symmetric_pattern(Symmetric(A, :U))) == pattern_of(offdiagonal(Symmetric(Matrix(A), :U)))
-    @test sorted(SparseArrays._symmetric_pattern(Hermitian(A, :L))) == pattern_of(offdiagonal(Symmetric(Matrix(A), :L)))
+    @test sorted(SparseArrays.symmetric_pattern(Symmetric(A, :U))) == pattern_of(offdiagonal(Symmetric(Matrix(A), :U)))
+    @test sorted(SparseArrays.symmetric_pattern(Hermitian(A, :L))) == pattern_of(offdiagonal(Symmetric(Matrix(A), :L)))
 end
 
 @testset "elimination tree, postorder and column counts" begin
     A = unsymmetric_pattern()
-    colptr, rowval = SparseArrays._plus_transpose_pattern(A)
+    colptr, rowval = SparseArrays.plus_transpose_pattern(A)
     L = cholesky_pattern(A)
-    parent = SparseArrays._elimination_tree(colptr, rowval, 8)
+    parent = SparseArrays.elimination_tree(colptr, rowval, 8)
     @test parent == tree_of(L)
     @test count(iszero, parent) == 2 && sum(counts_of(L)) > nnz(tril(A .| A', -1))    # a forest, with fill
-    @test SparseArrays._cholesky_column_counts(colptr, rowval, parent, 8) == counts_of(L)
+    @test SparseArrays.cholesky_column_counts(colptr, rowval, parent, 8) == counts_of(L)
     # the upper triangle alone, with its diagonal, gives the same tree
-    @test SparseArrays._elimination_tree(pattern_of(sparse(triu(Matrix(A .| A'))))..., 8) == parent
+    @test SparseArrays.elimination_tree(pattern_of(sparse(triu(Matrix(A .| A'))))..., 8) == parent
     # every node after its descendants, and each subtree numbered consecutively
-    postorder = SparseArrays._tree_postorder(parent)
+    postorder = SparseArrays.tree_postorder(parent)
     position = invperm(postorder)
     @test all(v -> parent[v] == 0 || position[v] < position[parent[v]], 1:8)
     relabelled = [parent[v] == 0 ? 0 : position[parent[v]] for v in postorder]
@@ -67,7 +67,7 @@ end
         top = 9
         for position in colptr[k]:(colptr[k + 1] - 1)
             rowval[position] < k || continue
-            top = SparseArrays._tree_path!(pattern, mark, parent, rowval[position], k, top)
+            top = SparseArrays.tree_path!(pattern, mark, parent, rowval[position], k, top)
         end
         row = pattern[top:8]
         @test sort(row) == findall(view(L, k, 1:(k - 1)))
@@ -80,15 +80,15 @@ end
     order = [2, 5, 1, 6, 3, 4]
     B = Matrix(A[:, order])
     product = (Int.(B)' * Int.(B)) .> 0
-    @test SparseArrays._column_elimination_tree(A, order) == tree_of(cholesky_pattern(product))
-    @test_throws DimensionMismatch SparseArrays._column_elimination_tree(A, [1, 2])
+    @test SparseArrays.column_elimination_tree(A, order) == tree_of(cholesky_pattern(product))
+    @test_throws DimensionMismatch SparseArrays.column_elimination_tree(A, [1, 2])
 end
 
 @testset "fill-reducing order of a whole matrix" begin
     A = unsymmetric_pattern()
-    colptr, rowval = SparseArrays._plus_transpose_pattern(A)
+    colptr, rowval = SparseArrays.plus_transpose_pattern(A)
     pattern = (copy(colptr), copy(rowval))
-    symmetric(ordering) = SparseArrays._symmetric_fill_ordering(colptr, rowval, 8, ordering)
+    symmetric(ordering) = SparseArrays.symmetric_fill_ordering(colptr, rowval, 8, ordering)
     @test symmetric(:natural) == 1:8
     # the default ordering is AMD where SuiteSparse.jl is loaded, and none otherwise
     @test isperm(symmetric(:auto)) && symmetric(:amd) == symmetric(:auto)
@@ -105,22 +105,22 @@ end
     end
 
     T = A[:, 1:5]                        # tall
-    @test SparseArrays._column_fill_ordering(T, :natural) == 1:5
-    @test isperm(SparseArrays._column_fill_ordering(T, :colamd))
-    @test SparseArrays._column_fill_ordering(T, MockColumnOrdering()) == 5:-1:1
-    @test SparseArrays._column_fill_ordering(copy(T'), MockColumnOrdering()) == 8:-1:1
-    @test_throws "must be one of :auto, :colamd, :natural" SparseArrays._column_fill_ordering(T, :amd)
+    @test SparseArrays.column_fill_ordering(T, :natural) == 1:5
+    @test isperm(SparseArrays.column_fill_ordering(T, :colamd))
+    @test SparseArrays.column_fill_ordering(T, MockColumnOrdering()) == 5:-1:1
+    @test SparseArrays.column_fill_ordering(copy(T'), MockColumnOrdering()) == 8:-1:1
+    @test_throws "must be one of :auto, :colamd, :natural" SparseArrays.column_fill_ordering(T, :amd)
 
-    @test SparseArrays._given_permutation(Int32[2, 3, 1], 3, :perm)::Vector{Int} == [2, 3, 1]
-    @test_throws "`q` must be a permutation of 1:3" SparseArrays._given_permutation([1, 1, 3], 3, :q)
-    @test_throws "`perm` must be a permutation of 1:3" SparseArrays._given_permutation([1, 2], 3, :perm)
+    @test SparseArrays.given_permutation(Int32[2, 3, 1], 3, :perm)::Vector{Int} == [2, 3, 1]
+    @test_throws "`q` must be a permutation of 1:3" SparseArrays.given_permutation([1, 1, 3], 3, :q)
+    @test_throws "`perm` must be a permutation of 1:3" SparseArrays.given_permutation([1, 2], 3, :perm)
     @test_throws "got a Nothing" symmetric(nothing)
-    @test_throws "got a Int" SparseArrays._column_fill_ordering(T, 2)
+    @test_throws "got a Int" SparseArrays.column_fill_ordering(T, 2)
 end
 
 @testset "the order that the keywords of a factorization give" begin
-    symmetric_order(A, perm, ordering) = SparseArrays._symmetric_factor_order(A, perm, ordering)
-    column_order(A, perm, ordering) = SparseArrays._column_factor_order(A, perm, ordering, :q)
+    symmetric_order(A, perm, ordering) = SparseArrays.symmetric_factor_order(A, perm, ordering)
+    column_order(A, perm, ordering) = SparseArrays.column_factor_order(A, perm, ordering, :q)
     small = Symmetric(unsymmetric_pattern(), :L)
     # `:auto` leaves fewer than 16 columns in their natural order, and an ordering that
     # the caller names is taken whatever the size
