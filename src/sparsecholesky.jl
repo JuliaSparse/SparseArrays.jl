@@ -638,6 +638,9 @@ true
 """
 struct GenericSparseCholesky <: SparseSolver end
 _is_builtin_solver(::GenericSparseCholesky) = true
+# `factorize` refactorizes its `SparseCholesky` as LDLᵀ, though `GenericSparseLDLt` is the
+# solver of `ldlt`: a `SparseCholesky` holds either factorization
+_ldlt_refactorizes(::GenericSparseCholesky, A) = true
 # The eltype of the Cholesky factorization of a matrix of the eltype `T`, which holds the
 # square roots of its numbers. A number type without a method of `sqrt`, which inference
 # tells, has no Cholesky factorization here.

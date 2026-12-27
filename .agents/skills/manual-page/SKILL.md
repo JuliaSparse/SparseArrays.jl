@@ -19,6 +19,10 @@ nothing else. Julia's docs build, not this repository's, is the one that has to 
 - Julia's build counts the public docstrings missing from its manual, and fails when the
   count changes. A docstring that moves between the two pages changes it, and the version
   bump updates the count that Julia expects.
+- Julia expects the same count from a build without GPL libraries, which leaves the page
+  of the solvers' package out. So a public docstring of this package is listed on one of
+  its own pages, even when that page covers it. CI builds the manual both ways and keeps
+  the list of the docstrings it leaves out.
 - An `@ref` to anything outside the manual page breaks Julia's build.
 - A `@docs` entry for a function that LinearAlgebra's page also lists (`lu`, `cholesky`)
   breaks it unless the entry carries the exact method signature of the sparse docstring.

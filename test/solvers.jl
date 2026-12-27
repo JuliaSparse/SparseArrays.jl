@@ -400,6 +400,8 @@ end
     @test !issuccess(lu(S; alg=GenericSparseLU(), check=false))
     # a keyword of another solver
     @test_throws "takes the keywords `check`" lu(A; alg=GenericSparseLU(), q=1:3)
+    # a solver as an argument
+    @test_throws "as the keyword `alg`" lu(A, GenericSparseLU())
     # the error that every solver throws for a keyword that it does not take
     @test_throws "`MockSolver` takes the keywords `check` and `tol` of `lu`, not `q`" SparseArrays.throw_solver_keywords(
         lu, MockSolver(), (; q=1), (:check, :tol))
@@ -415,6 +417,9 @@ end
         Z = sparse(Complex{Rational{Int}}[-1 0; 0 0])
         @test logdet(lu(Z; alg=GenericSparseLU(), check=false)) === log(complex(0.0))
         @test lu(A; alg=GenericSparseLU(), allowsingular=false, tol=1).p == F.p
+        for f in (cholesky, ldlt, qr, bunchkaufman)
+            @test_throws "as the keyword `alg`" f(Symmetric(A), SparseArrays.DenseSolver())
+        end
     end
     @test_throws ArgumentError cholesky(view(A, :, 1:3); alg=GenericSparseLU())
 end
@@ -442,6 +447,9 @@ end
     @test_throws "NotLoaded is not loaded" SparseArrays._resolve(lu, s)
     s = SparseArrays._NamedSolver("SparseArrays.GenericSparseLU", [:SparseArrays, :GenericSparseLU], nothing)
     @test SparseArrays._resolve(lu, s) === GenericSparseLU()
+    # a key that SparseArrays does not have, such as a misspelt one, is a warning at load
+    @test_logs (:warn, r"ignores the preference `luu`") SparseArrays._checkpreferences(prefs("luu" => "A.B", "qr" => "A.B"))
+    @test_logs SparseArrays._checkpreferences(prefs("qr" => "A.B"))
     # it is the default only for the matrices it takes
     @test SparseArrays._takes(lu, GenericSparseLU(), SparseMatrixCSC{Float64,Int}) === GenericSparseLU()
     @test SparseArrays._takes(lu, GenericSparseLU(), SparseMatrixCSC{Any,Int}) === nothing
@@ -476,6 +484,12 @@ end
         BT = Hermitian{BigFloat,SparseMatrixCSC{BigFloat,Int}}
         @test SparseArrays._keeps_builtin_route(cholesky, BT, nothing)
         @test !SparseArrays._keeps_builtin_route(cholesky, BT, SparseArrays.GenericSparseCholesky())
+        # `factorize` refactorizes a `cholesky` that failed as LDLᵀ only where the solver of
+        # `cholesky` computes `ldlt` too, or returns a `SparseCholesky`, which holds either
+        H = Hermitian(sparse([1.0 2; 2 1]))
+        @test SparseArrays._ldlt_refactorizes(MockSolver(), H)
+        @test !SparseArrays._ldlt_refactorizes(DenseSolver(), H)
+        @test SparseArrays._ldlt_refactorizes(SparseArrays.GenericSparseCholesky(), H)
     end
 end
 

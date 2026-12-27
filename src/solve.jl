@@ -657,19 +657,21 @@ function factorize(A::HermOrSym{<:Any,<:SparseMatrixCSCOrSubArray})
 end
 # the factorization that `_hermitian_ldiv` solves with: the Cholesky factorization when `A` is
 # positive definite, its LDLᵀ factorization when that succeeds, and otherwise the LU
-# factorization of the full matrix
+# factorization of the full matrix. The LDLᵀ factorization is a refactorization of the
+# Cholesky one, which only a solver that computes `ldlt` too has; with another, a matrix
+# that is not positive definite takes the LU factorization, as in `\`.
 function _hermitian_factorize(A::HermOrSym{<:Any,<:AbstractSparseMatrixCSC})
     F = cholesky(A; check = false)
     LinearAlgebra.issuccess(F) && return F
-    # the factorization of a dense copy, of `DenseSolver` where the project names it, has
-    # no LDLᵀ to be refactorized as
-    if !(F isa Cholesky)
+    if _ldlt_refactorizes(_defaultsolver(cholesky, _solvertype(cholesky, A)), A)
         ldlt!(F, A; check = false)
         LinearAlgebra.issuccess(F) && return F
     end
     # an indefinite matrix may need pivoting, which only the LU does, as in `\`
     return lu(_symherm_full(A))
 end
+# whether `solver`, the solver of `cholesky` of `A`, computes `ldlt` of `A` too
+_ldlt_refactorizes(solver, A) = _takes(ldlt, solver, _solvertype(ldlt, A)) !== nothing
 # the factorization of the full matrix of `A`, as `\` takes it for one that no solver factorizes
 # by `cholesky`: the LU factorization
 _symherm_factorize(A::HermOrSym{<:Any,<:AbstractSparseMatrixCSC}) = lu(_symherm_full(A))
