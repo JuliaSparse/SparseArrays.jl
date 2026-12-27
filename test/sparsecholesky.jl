@@ -116,10 +116,20 @@ end
     F = ldlt(Z; alg, shift=1 // 2)
     @test F.L * F.D * F.L' == (Z + I // 2)[F.p, F.p]
     @test ldlt!(F, Z; shift=2) === F && F.L * F.D * F.L' == (Z + 2I)[F.p, F.p]
-    # the conjugate of a matrix is solved with through its factors only for real and complex
-    # numbers, whose product commutes
-    N = ldlt(Symmetric(opcount_sparse(sparse([4.0 1; 1 3]))))
-    @test_throws "only for real and complex numbers" N' \ OpCount.([1.0, 2.0])
+    # The symmetric form requires a multiplication that commutes, which is known of real and
+    # complex numbers alone: a `Symmetric` matrix of another eltype is refused, by `ldlt!`
+    # before it writes, and the Hermitian form is exact for it. The conjugate of a matrix is
+    # solved with through its factors for those numbers only too.
+    Quaternion = quaternion_type()
+    Q = sparse(reshape(Quaternion.(eachcol(fixturedense(Float64, 9, 4))...), 3, 3))
+    H = Hermitian(Q + Q' + 40I)
+    N = ldlt(H)
+    L = N.L
+    @test maximum(abs, L * N.D * L' - H[N.p, N.p]) < 1e-12
+    @test_throws "requires real or complex numbers" ldlt(Symmetric(Q))
+    @test_throws "Wrap a Hermitian matrix in `Hermitian`" ldlt!(N, Symmetric(Q))
+    @test N.L === L && issuccess(N)
+    @test_throws "only for real and complex numbers" transpose(N) \ Quaternion.(1.0:3, 0, 0, 0)
     # the default solver is inferred for either wrapper
     @test @inferred(SparseArrays._defaultsolver(ldlt, typeof(Symmetric(C)))) === alg
     @test propertynames(F) == (:L, :U, :D, :p, :info)

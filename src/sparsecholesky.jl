@@ -436,6 +436,18 @@ hermitian_pivot(::typeof(identity), pivot) = pivot
 wrapper_conj(::Hermitian) = conj
 wrapper_conj(::Symmetric) = identity
 
+# A symmetric matrix that is not Hermitian has a factorization L D Lᵀ only where the product
+# of its elements commutes, which is known of real and complex numbers alone: for another
+# eltype the kernel computes factors whose product is not the matrix, without an error. Its
+# Hermitian form L D Lᴴ needs no such product, so `Hermitian` is the wrapper to point to.
+check_symmetric_eltype(::Hermitian) = nothing
+check_symmetric_eltype(::Symmetric{<:Union{Real,Complex}}) = nothing
+check_symmetric_eltype(A::Symmetric) = throw_symmetric_eltype(eltype(A))
+@noinline throw_symmetric_eltype(::Type{T}) where {T} =
+    throw(ArgumentError(LazyString("the `ldlt` factorization of a symmetric, non-Hermitian matrix, ",
+        "L*D*transpose(L), requires real or complex numbers, whose multiplication commutes, but the ",
+        "element type is ", T, ". Wrap a Hermitian matrix in `Hermitian` for its factorization L*D*L'.")))
+
 # The keyword `shift` of a factorization of A + shift*I, as the kernel takes it: in the
 # eltype `Tv` of the factorization, or `nothing` for none, which adds nothing to a pivot.
 cholesky_shift(::Type{Tv}, shift::Real) where {Tv} = iszero(shift) ? nothing : convert(Tv, shift)
@@ -448,6 +460,7 @@ named_ordering(perm, ordering) = perm === nothing && ordering isa Symbol ? order
 # otherwise, with the columns in the order that the keywords `perm` and `ordering` give.
 function cholesky_factorize(A::HermOrSym{<:Any,<:AbstractSparseMatrixCSC{<:Any,Ti}}, ::Type{Tv},
                             is_ldlt::Bool, perm, ordering, shift::Real) where {Tv,Ti}
+    check_symmetric_eltype(A)
     n = size(A, 1)
     shift_entry = cholesky_shift(Tv, shift)
     order = symmetric_factor_order(A, perm, ordering)
@@ -478,6 +491,7 @@ function cholesky_refactorize!(F::SparseCholesky{Tv,Ti}, A::HermOrSym{<:Any,<:Ab
                                shift::Real) where {Tv,Ti}
     n = checksquare(A)
     n == size(F, 1) || throw_refactorize_size(is_ldlt, size(A), size(F))
+    check_symmetric_eltype(A)
     shift_entry = cholesky_shift(Tv, shift)
     # a call that names no order, with `ordering = :auto`, leaves the ordering that `F` keeps
     # as it is
@@ -546,8 +560,10 @@ SuiteSparse.jl is not loaded, or a complex `Symmetric` one.
 [`SparseArrays.SparseCholesky`](@ref), the factorization `A[p, p] = L * D * L'` without
 pivoting, in the element type of `oneunit(eltype(A)) / oneunit(eltype(A))`: that of a matrix
 of rationals is exact. A complex matrix wrapped in `Symmetric` is factorized as
-`L * D * transpose(L)`. Only the triangle that a `Symmetric` or `Hermitian` wrapper reads is
-used.
+`L * D * transpose(L)`, which requires a multiplication that commutes: a `Symmetric` matrix
+of an element type that is neither real nor complex throws an `ArgumentError`, and
+`Hermitian` is the wrapper for it, as for dense `bunchkaufman`. Only the triangle that a
+`Symmetric` or `Hermitian` wrapper reads is used.
 
 The keywords are `check`, `shift`, a real number for which `A + shift*I` is factorized
 instead of `A`, as CHOLMOD's `ldlt` takes it, `perm`, a permutation vector to use as the
