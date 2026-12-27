@@ -63,6 +63,11 @@ solver that works in double precision takes a matrix of integers. The answer dep
 `f` and the types of `alg` and `MT` only, never on a value, so that the solver of a call is
 inferred, and an app that calls it can be trimmed.
 
+A matrix that is already of the type returned is handed over as it is, without a copy, and
+any other is copied whole, its values too. So a solver that copies the indices anyway, to
+another width or to count from zero, returns the index type of `MT` and narrows as it
+copies.
+
 `MT` is a `SparseMatrixCSC{Tv,Ti}` for `lu` and `qr`, or a wrapper, below. For `cholesky`,
 `ldlt` and `bunchkaufman` it is a `Hermitian{Tv,SparseMatrixCSC{Tv,Ti}}`, also for a real
 symmetric matrix, or for a complex symmetric one a `Symmetric{Tv,SparseMatrixCSC{Tv,Ti}}`.
@@ -87,6 +92,13 @@ Compute the factorization `f`, one of `lu`, `cholesky`, `ldlt`, `qr` and `bunchk
 [`SparseArrays.sparse_matrixtype`](@ref) returned. `A` may be the caller's own matrix, so
 the method must not change it, and must copy what it keeps. It returns a factorization of
 one concrete type for the types of `alg` and `A`, so that the result of the call is inferred.
+
+A `Hermitian` or `Symmetric` `A` names the triangle to read, as `A.uplo`, and the other
+triangle of its parent may hold anything; a matrix that the caller did not wrap arrives as
+`Hermitian(S, :L)`, with both triangles stored. A library that takes a matrix by rows takes
+the arrays of `A` as those of its transpose, without a copy: its
+[`SparseArrays.sparse_ldiv!`](@ref) then solves with the transpose of what it holds for
+`identity`, with what it holds for `transpose`, and with the conjugate for `adjoint`.
 
 The keywords are those of the call, without `alg`. A solver may take any, and gives those
 it shares with others the same name and meaning:
@@ -146,9 +158,9 @@ none. `MT` is as for [`SparseArrays.sparse_matrixtype`](@ref), and as for it the
 depends on types only. A solver returned for a type that its `sparse_matrixtype` does not
 take is not used.
 
-`\\`, `factorize`, `det`, `logdet`, `logabsdet`, `cond`, `rank` and `isposdef` of a sparse
-matrix also use the default solvers, and call more on their factorizations than a solve, as
-they do with a solver that a project names:
+`\\`, `factorize`, `lq`, `det`, `logdet`, `logabsdet`, `cond`, `rank` and `isposdef` of a
+sparse matrix also use the default solvers, and call more on their factorizations than a
+solve, as they do with a solver that a project names:
 
 - `lu`, `cholesky` and `ldlt` take `check = false`, and their factorizations define
   `LinearAlgebra.issuccess`. With `check = true`, `lu` of a singular matrix throws a
@@ -658,6 +670,14 @@ passed as a keyword, which each task makes its own with
 [`SparseArrays.sparse_workspace`](@ref). `sparse_refactorize!` writes `F`, and SparseArrays
 never calls it while another task uses `F`; a user must not either.
 
+A subtype defines for itself what the table names without a link, as any factorization
+does, and `size`, `getproperty` for its factors, `LinearAlgebra.isposdef` and
+`LinearAlgebra.aliasparts`. It leaves `\\`, `/`, `ldiv!`, `rdiv!`, `det`, `logdet`,
+`logabsdet`, `rank`, `lu!`, `cholesky!`, `ldlt!` and the low-rank updates to SparseArrays,
+whose methods serve `F`, `F'` and `transpose(F)` and call those of the table: a method of
+one of them that a subtype defined for itself would serve `F` alone, and leave its adjoint,
+its transpose and a right-hand side of another eltype to throw.
+
 A factorization from a default solver supports more, which
 [`SparseArrays.sparse_solver_default`](@ref) lists.
 
@@ -673,9 +693,11 @@ Solve `op(A) * X = B` for the matrix `A` that `F` factorizes, where `op` is `ide
 `adjoint` or `transpose`. For a rectangular `A`, `X` is the solution that the solver defines,
 such as the least-squares solution of an overdetermined system. `X` and `B` are vectors or
 matrices of element type `T` with as many columns as each other: `B` has `size(op(A), 1)`
-rows and `X` has `size(op(A), 2)`. Both are in the layout of LAPACK: their columns have unit
-stride, and each starts at least as many elements after the one before as the array has
-rows. For a square `A` they are either the same array, to solve in place, or do not overlap;
+rows and `X` has `size(op(A), 2)`. Both are in the memory of the host and in the layout of
+LAPACK, an `Array` or a view of one: their columns have unit stride, and each starts at
+least as many elements after the one before as the array has rows. A right-hand side or an
+output of any other kind, such as an array on a device, is copied to an `Array` for the
+call. For a square `A` they are either the same array, to solve in place, or do not overlap;
 for a rectangular one they do not overlap. The keywords are those of the user's call of
 `ldiv!` or `rdiv!`, such as `workspace`, the one that
 [`SparseArrays.sparse_workspace`](@ref) gives for `F`, which is passed only when it is not
@@ -710,8 +732,9 @@ The sparse solution `X` of `op(A) * X = B` for a sparse `B`, as
 [`SparseArrays.sparse_ldiv!`](@ref) defines the solution for a dense one. `F \\ B`, `F' \\ B`,
 `B / F` and their transposes call it, with a sparse vector as a matrix of one column. `S` is
 the eltype of the solution, which is that of `F` unless the right-hand side is complex for a
-real `F`, or needs a wider floating-point type, and `Ti` is the index type of the solution.
-`X` stores the nonzero entries of the solution only.
+real `F`, or needs a wider floating-point type, and `Ti` is the index type that those of `F`
+and of the right-hand side promote to: `B` arrives converted to both, and `X` is of the type
+of `B`, whatever the index type of `F`. `X` stores the nonzero entries of the solution only.
 
 The method for any factorization solves a block of columns at a time with `sparse_ldiv!`,
 with each block made dense, for an `S` that is the eltype of `F`, and makes the whole
@@ -1502,9 +1525,11 @@ The keywords are those of the call: `check`, and for `lu` `allowsingular`, `q` a
 `cholesky` and `ldlt` `perm`, as for [`SparseArrays.sparse_factorize`](@ref), and
 `reuse_symbolic::Bool = true`, whether to reuse the analysis of the pattern of the matrix
 that `F` factorized; with `false`, or a given `q` or `perm`, the pattern of `A` is analyzed
-anew. A solver throws an `ArgumentError` for a keyword that it does not take, naming those
-it takes, with [`SparseArrays.throw_solver_keywords`](@ref). SparseArrays never calls it
-while another task uses `F`.
+anew. An `A` with another pattern than the one analyzed is analyzed anew too, or refused
+with an error: it is never factorized with the analysis of another pattern. A solver throws
+an `ArgumentError` for a keyword that it does not take, naming those it takes, with
+[`SparseArrays.throw_solver_keywords`](@ref). SparseArrays never calls it while another task
+uses `F`.
 
 Without a method, these calls throw an `ArgumentError`.
 
