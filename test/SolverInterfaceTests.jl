@@ -367,16 +367,20 @@ end
 # What `\`, `factorize`, the determinants, `isposdef`, `rank` and `cond` of a sparse matrix
 # call on the factorizations of a default solver, besides a solve.
 function _test_default(alg, f, ::Type{T}, ::Type{Ti}) where {T,Ti}
-    # A method of `sparse_solver_default` of the solver's package that takes this type of
-    # matrix returns the solver: one that another package's method is ambiguous with, or
-    # more specific than, does not make it the default.
+    # A method of `sparse_solver_default` of the solver's package, for this type of matrix or
+    # for every matrix that the solver takes, returns the solver: one that another package's
+    # method is ambiguous with, or more specific than, does not make it the default.
     MT = f isa HermitianKinds ? Hermitian{T,SparseMatrixCSC{T,Ti}} : SparseMatrixCSC{T,Ti}
     root = Base.moduleroot(parentmodule(typeof(alg)))
-    sig = Tuple{typeof(sparse_solver_default),typeof(f),Type{MT}}
-    fallback = which(sparse_solver_default, Tuple{Nothing,Type{Nothing}})
-    if any(m -> m !== fallback && Base.moduleroot(m.module) === root && sig <: m.sig,
-           methods(sparse_solver_default))
+    fallbacks = (which(sparse_solver_default, Tuple{Nothing,Type{Nothing}}),
+                 which(sparse_solver_default, Tuple{Nothing}))
+    declared(sig) = any(m -> !(m in fallbacks) && Base.moduleroot(m.module) === root && sig <: m.sig,
+                        methods(sparse_solver_default))
+    if declared(Tuple{typeof(sparse_solver_default),typeof(f),Type{MT}})
         @test sparse_solver_default(f, MT) isa typeof(alg)
+    end
+    if declared(Tuple{typeof(sparse_solver_default),typeof(f)})
+        @test sparse_solver_default(f) isa typeof(alg)
     end
     if f === lu
         A = _general(T, Ti)

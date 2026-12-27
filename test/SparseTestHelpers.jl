@@ -15,7 +15,8 @@ export COMPREHENSIVE, STD_ELTYPES, itypes, core_itypes, eachvalue, pairwise,
     MockSymmetricSolver, MockWorkspace, OneSided, Tagged, CustomType, UndefElt, Positive,
     check_trisolve, check_scalar_broadcast, allocated_bytes,
     show_plain, show_contents,
-    mismatch, fixture, fixturevec, fixturepair, fixturedense, fixturestrided, FIXTURE_SHAPES
+    mismatch, fixture, fixturevec, fixturepair, fixturedense, fixturestrided, FIXTURE_SHAPES,
+    mockfactorization
 
 using Test
 using LinearAlgebra: LinearAlgebra
@@ -332,6 +333,18 @@ SparseArrays.sparse_matrixtype(::typeof(LinearAlgebra.lu), ::MockSymmetricSolver
     ::Type{<:SparseMatrixCSC{<:Real,Ti}}) where {Ti} = SparseMatrixCSC{Float64,Ti}
 SparseArrays.sparse_factorize(f, ::MockSymmetricSolver, A; kws...) =
     MockFactorization{Float64,typeof(f),typeof(A),typeof(values(kws))}(f, A, values(kws))
+
+# A factorization of the tests' own, which has a default solver in each tier that a package
+# declares one in, so that no test changes the default solver of a factorization that
+# another computes: `MockSolver` for every matrix that it takes, as SuiteSparse.jl's solvers
+# are, and `MockSymmetricSolver` for a matrix of `Meters`, the eltype that the tests own.
+# Both take that matrix.
+function mockfactorization end
+SparseArrays.sparse_matrixtype(::typeof(mockfactorization), ::Union{MockSolver,MockSymmetricSolver},
+    ::Type{MT}) where {MT<:SparseMatrixCSC{<:Union{Real,Meters}}} = MT
+SparseArrays.sparse_solver_default(::typeof(mockfactorization)) = MockSolver()
+SparseArrays.sparse_solver_default(::typeof(mockfactorization),
+    ::Type{<:AbstractSparseMatrixCSC{Meters}}) = MockSymmetricSolver()
 
 # A factorization that solves through `SparseArrays.sparse_ldiv!` with a dense `lu`, and
 # checks that it is handed the arrays that the interface promises.

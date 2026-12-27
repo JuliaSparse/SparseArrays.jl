@@ -151,12 +151,30 @@ _keywordlist(names) = join(map(n -> string('`', n, '`'), collect(names)), ", ", 
 
 """
     SparseArrays.sparse_solver_default(f, ::Type{MT})
+    SparseArrays.sparse_solver_default(f)
 
-The solver that computes the factorization `f`, one of `lu`, `cholesky`, `ldlt`, `qr` and
-`bunchkaufman`, of a matrix of type `MT` when the call has no `alg`, or `nothing` if there is
-none. `MT` is as for [`SparseArrays.sparse_matrixtype`](@ref), and as for it the answer
-depends on types only. A solver returned for a type that its `sparse_matrixtype` does not
-take is not used.
+A default solver of the factorization `f`, one of `lu`, `cholesky`, `ldlt`, `qr` and
+`bunchkaufman`, or `nothing`, which both forms return unless a package adds a method. A call
+without `alg` takes the default solver of its matrix, whose type `MT` is as for
+[`SparseArrays.sparse_matrixtype`](@ref). The default solvers are in tiers, and the solver
+of the matrix is that of the first tier whose solver takes it, which is to say that its
+`sparse_matrixtype` returns a type for `MT`:
+
+1. the solver that the project names with a preference; see
+   [Choosing a project's default solver](@ref man-sparse-default-solver);
+2. `sparse_solver_default(f, MT)`, the solver of the package that defines the element type
+   of `MT`, such as its own number type;
+3. `sparse_solver_default(f)`, the solver of SuiteSparse.jl, the solver library that Julia
+   ships and SparseArrays loads, for every matrix that it takes;
+4. a solver of SparseArrays.
+
+The tier decides, and not how specific a method is: the solver of a package for its element
+type comes before SuiteSparse.jl's however the signature of either method is written, and
+after the project's. A package adds a method of the first form only for a matrix of an
+element type that it defines: for any other, loading it would change the result of `lu(A)`
+in code that does not use it. For the same reason only SuiteSparse.jl adds methods of the
+second form; any other solver library is taken as `alg`, or named by the project. As for
+`sparse_matrixtype`, the answer depends on types only.
 
 `\\`, `factorize`, `lq`, `det`, `logdet`, `logabsdet`, `cond`, `rank` and `isposdef` of a
 sparse matrix also use the default solvers, and call more on their factorizations than a
@@ -177,34 +195,32 @@ solve, as they do with a solver that a project names:
 - The factorizations of `cholesky` define `LinearAlgebra.isposdef`, which `isposdef` of a
   sparse matrix calls on `cholesky(Hermitian(A); check = false)`.
 
-SuiteSparse.jl adds methods to this function for the element types its solvers take. Another
-package adds one only for a matrix of an element type that it defines, such as its own
-number type: for any other, loading it would change the result of `lu(A)` in code that does
-not use it. The solvers of SparseArrays are not methods of this function: one of them is the
-default only where this function returns `nothing`. A project can choose another default
-solver with a preference, which comes first for every one of these functions; see
-[Choosing a project's default solver](@ref man-sparse-default-solver).
-
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
 """
 sparse_solver_default(f, ::Type) = nothing
+sparse_solver_default(f) = nothing
 
-# The solver that `f` of a matrix of type `MT` takes when the call has no `alg`: the project's
-# default solver, or else SuiteSparse.jl's, or else one of SparseArrays' own, or `nothing`.
+# The solver that `f` of a matrix of type `MT` takes when the call has no `alg`: that of the
+# first tier whose solver takes `MT`, or `nothing`. The tiers are the project's default
+# solver, the solver of the package of the eltype, SuiteSparse.jl's, and SparseArrays' own.
 # Every caller that needs the default asks here, the factorizations and `\`, `factorize` and
 # the determinants where they choose between their routes, so that the order is decided in
-# one place, one solver computes all of them, and a solver of SparseArrays never competes with
-# a method of SuiteSparse.jl's by how specific its signature is. A solver that does not take
-# `MT` is passed over, so that a matrix that it cannot factorize takes the route it takes
-# without that solver. Some of these callers ask for a failed factorization rather than an
-# error, with `check = false`, which a solver that is a default therefore supports.
+# one place and one solver computes all of them. Each tier is asked by a function of its own,
+# so that no solver competes with that of another tier by how specific the signature of its
+# method is: a package cannot be ambiguous with SuiteSparse.jl, or less specific than it, for
+# its own eltype, nor SuiteSparse.jl with a solver of SparseArrays. A solver that does not
+# take `MT` is passed over, so that a matrix that it cannot factorize takes the route it
+# takes without that solver. Some of these callers ask for a failed factorization rather than
+# an error, with `check = false`, which a solver that is a default therefore supports.
 _defaultsolver(f::F, ::Type{MT}) where {F,MT} = _defaultsolver(f, MT, _projectsolver(f))
 # `preferred` is the project's default solver of `f`, or `nothing`
 function _defaultsolver(f::F, ::Type{MT}, preferred::Union{Nothing,SparseSolver}) where {F,MT}
     solver = _takes(f, preferred, MT)
     solver === nothing || return solver
     solver = _takes(f, sparse_solver_default(f, MT), MT)
+    solver === nothing || return solver
+    solver = _takes(f, sparse_solver_default(f), MT)
     return solver === nothing ? _builtinsolver(f, MT) : solver
 end
 # The default solvers of SparseArrays, after SuiteSparse.jl's: `GenericSparseLU` for `lu`,

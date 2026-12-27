@@ -142,12 +142,21 @@ The workspace of a solve, [`SparseArrays.sparse_workspace`](@ref), and the estim
 
 ## [Default solvers](@id man-sparse-default-solvers)
 
-A solver is the default one for a matrix where a method of
-[`SparseArrays.sparse_solver_default`](@ref) returns it, which also says what more is asked
-of it and which package may add such a method. A project that
-[names a solver](@ref man-sparse-default-solver) as its default asks the same of it. For
-that, the factorization above takes two more methods, which give `issuccess` and the
-determinants of `F`, `F'` and `transpose(F)`:
+The default solver of a matrix is chosen by tier: the solver that the project names, then
+that of the package that defines the element type of the matrix, then SuiteSparse.jl's, then
+one of SparseArrays. A package makes its solver the default for the matrices of a number
+type of its own with one method of [`SparseArrays.sparse_solver_default`](@ref):
+
+```julia
+SparseArrays.sparse_solver_default(::typeof(lu), ::Type{<:SparseMatrixCSC{MyNumber}}) = MySolver()
+```
+
+Each tier is asked on its own, so the method competes with no other package's: however the
+type of the matrix is written, it is neither ambiguous with SuiteSparse.jl's default nor
+passed over for it. The docstring also says what more is asked of a default solver, and a
+project that [names a solver](@ref man-sparse-default-solver) as its default asks the same
+of it. For that, the factorization above takes two more methods, which give `issuccess` and
+the determinants of `F`, `F'` and `transpose(F)`:
 
 ```jldoctest solver
 julia> LinearAlgebra.issuccess(F::SmallLU) = issuccess(F.lu)

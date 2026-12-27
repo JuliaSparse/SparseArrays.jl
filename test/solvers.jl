@@ -76,6 +76,19 @@ using Main.SolverInterfaceTests
     end
 end
 
+@testset "default solvers by tier" begin
+    S = SparseMatrixCSC{Float64,Int}
+    M = SparseMatrixCSC{Meters,Int}
+    # the solver of a library is the default for every matrix that it takes, after the solver
+    # of the package that defines the eltype, which the library's also takes, and before
+    # SparseArrays' own, which this factorization has none of
+    @test @inferred(SparseArrays._defaultsolver(mockfactorization, S)) === MockSolver()
+    @test @inferred(SparseArrays._defaultsolver(mockfactorization, M)) === MockSymmetricSolver()
+    @test @inferred(SparseArrays._defaultsolver(mockfactorization, SparseMatrixCSC{ComplexF64,Int})) === nothing
+    # the project's solver comes before both
+    @test SparseArrays._defaultsolver(mockfactorization, M, MockSolver()) === MockSolver()
+end
+
 @testset "a matrix that the solver does not take" begin
     A = sparse([1 2; 3 4])
     @test sparse_matrixtype(lu, MockSolver(), SparseMatrixCSC{ComplexF64,Int}) === nothing
