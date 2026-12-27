@@ -423,12 +423,12 @@ end
 # They test what the testsets above already do, so they run in comprehensive mode only.
 @static if COMPREHENSIVE
 @testset "the tests of the interface that a solver's package runs" begin
-    test_solver(GenericSparseLU(), lu; default=true)
-    test_solver(GenericSparseLU(), lu; eltype=Complex{BigFloat}, indtype=Int32, default=true)
+    test_solver(GenericSparseLU(), lu; default=true, exact=true)
+    test_solver(GenericSparseLU(), lu; eltype=Complex{BigFloat}, indtype=Int32, default=true, exact=true)
     D = [4.0 1 0; 2 3 1; 0 1 5]
-    test_factorization(MockLU(sparse(D)), D)
+    test_factorization(MockLU(sparse(D)), D; exact=true)
     D = [1.0 0; 0 3; 4 1]
-    test_factorization(MockQR(sparse(D)), D)
+    test_factorization(MockQR(sparse(D)), D; exact=true)
 end
 end
 
