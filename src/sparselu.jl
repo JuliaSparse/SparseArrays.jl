@@ -10,7 +10,8 @@
 #
 # Names: `_sptrisolve` is the triangular solve with a sparse right-hand side; `_gplu!` factors
 # the diagonal blocks a column at a time into a `GPState`, `_sparselu` orders and factors a
-# matrix into a `SparseLU`;
+# matrix into a `SparseLU`, and `orderedsparselu` factors it with its columns in the order
+# that the caller gives;
 # `_lusolve!` solves with a `SparseLU` in place for a dense right-hand side and `_lusolve`
 # into a new sparse solution for a sparse one.
 #
@@ -1254,11 +1255,19 @@ type with division, and the default solver of `lu` for a matrix that no other so
 such as one of `BigFloat`, of dual numbers or with `Int16` indices, also wrapped in
 `Symmetric` or `Hermitian`. `lu(A; alg = SparseArrays.GenericSparseLU())` returns the
 [`SparseArrays.SparseLU`](@ref) that [`SparseArrays.sparselu`](@ref)`(A)` does, and takes its
-keywords and `check` and `allowsingular`. With `check = false` or `allowsingular = true`, a
-singular matrix gives a factorization with a zero on the diagonal of `U` rather than an
+keywords and `check`, `allowsingular` and `q`. With `check = false` or `allowsingular = true`,
+a singular matrix gives a factorization with a zero on the diagonal of `U` rather than an
 error; a structurally singular one is then factored as one block, ordered to reduce fill as a
 block is, and fails even where rounding leaves its pivots nonzero. A rectangular matrix
 throws a `DimensionMismatch`; `qr` factorizes one.
+
+`q` is the order of the columns, a permutation of `1:size(A, 2)`: column `q[k]` is the `k`-th
+to be factorized, and `F.q == q`. The matrix is then factorized as one block, without the
+block triangular form and without a fill-reducing ordering, which `q` stands for, so it is
+given with the default `ordering` only. In each column the diagonal entry of `A` is the pivot
+when it is at least `tol` times the largest candidate, 0.1 by default. UMFPACK, the solver
+of `lu` for a `Float64` or `ComplexF64` matrix once SuiteSparse.jl is loaded, starts from
+`q` and may return another order.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
@@ -1278,13 +1287,68 @@ sparse_matrixtype(::typeof(lu), ::GenericSparseLU, ::Type{MT}) where {MT<:Sparse
     isconcretetype(eltype(MT)) ? MT : nothing
 function sparse_factorize(f::typeof(lu), alg::GenericSparseLU, A::SparseMatrixCSC; check::Bool = true,
                           allowsingular::Bool = false, tol::Union{Real,Nothing} = nothing,
-                          ordering::Union{Symbol,Function,SparseOrdering} = :auto, prune::Bool = true, kws...)
-    isempty(kws) || throw_solver_keywords(f, alg, kws, (:check, :allowsingular, :tol, :ordering, :prune))
+                          ordering::Union{Symbol,Function,SparseOrdering} = :auto, prune::Bool = true,
+                          q = nothing, kws...)
+    isempty(kws) || throw_solver_keywords(f, alg, kws, (:check, :allowsingular, :tol, :ordering, :prune, :q))
     m, n = size(A)
     m == n || throw(DimensionMismatch(lazy"`GenericSparseLU` factorizes a square matrix, not a $m×$n one; `qr` factorizes a rectangular one"))
-    check && !allowsingular && return sparselu(A; tol, ordering, prune)
     # `allowsingular` makes a singular matrix a success, so `check` throws for none
+    q === nothing || return orderedsparselu(A, q, tol, ordering, prune, check && !allowsingular)
+    check && !allowsingular && return sparselu(A; tol, ordering, prune)
     return _checkedsparselu(A, tol, ordering, prune, false)
+end
+
+# The factorization of `A` with its columns in the order `q` that the caller gives `lu`: one
+# block, with no block triangular form and no fill-reducing ordering, so that `F.q == q`.
+# The rows start in the order of the columns, so that the entry that the pivot test prefers
+# in a column is the diagonal entry of `A`, at the tolerance of a block that no symmetric
+# ordering orders. Without a block triangular form nothing has matched the columns to rows,
+# so a maximum matching tells a structurally singular matrix, which fails as in `_sparselu`.
+function orderedsparselu(A::AbstractSparseMatrixCSC{TvA,Ti}, q, tol::Union{Real,Nothing}, ordering,
+                         prune::Bool, check::Bool) where {TvA,Ti}
+    require_one_based_indexing(A)
+    n = checksquare(A)
+    order = givencolumnorder(q, ordering, n)
+    tol === nothing || 0 <= tol <= 1 ||
+        throw(ArgumentError(lazy"the pivot tolerance must be in [0, 1], got $tol"))
+    checkdistinctrows(A)
+    Tv = typeof(oneunit(TvA) / oneunit(TvA))
+    structural = something(findfirst(iszero, _maxmatching(A)[2]), 0)
+    check && structural != 0 && throw(LinearAlgebra.SingularException(structural))
+    rowpos = invperm(order)
+    bp = n == 0 ? [1] : [1, n + 1]
+    S = GPState{Tv,Ti}(n, n, nnz(A))
+    crow, cval = _columnbuffers(A)
+    _gplu!(S, A, rowpos, bp, 1, [0], [tol === nothing ? _TOL_OTHER : Float64(tol)], prune, order,
+           crow, cval, check)
+    lower, upper, pinv = _gpfinish!(S)
+    p = Vector{Ti}(undef, n)
+    @inbounds for i in 1:n
+        p[pinv[i]] = order[i]
+    end
+    return _sparselu(lower, upper, p, convert(Vector{Ti}, order), bp, structural)
+end
+# The order `q` of the `n` columns that a caller gives `lu`, as a `Vector{Int}` checked to
+# be a permutation of `1:n`. It is the order itself, and `ordering` a way to find one, so a
+# caller gives one of the two.
+function givencolumnorder(q, ordering, n::Int)
+    ordering === :auto ||
+        throw(ArgumentError("`q` is the order of the columns itself, and `ordering` a way to find one: pass one of them"))
+    q isa AbstractVector{<:Integer} ||
+        throw(ArgumentError(lazy"`q` must be a permutation of 1:$n as a vector of integers, not a $(typeof(q))"))
+    require_one_based_indexing(q)
+    order = Vector{Int}(undef, n)
+    valid = length(q) == n
+    if valid
+        for k in 1:n
+            valid = 1 <= q[k] <= n
+            valid || break
+            order[k] = Int(q[k])
+        end
+    end
+    valid && _isperm!(Int[], order, n) ||
+        throw(ArgumentError(lazy"`q` must be a permutation of 1:$n, the order of the $n columns of the matrix"))
+    return order
 end
 
 # A structurally singular matrix, which has no block triangular form, throws before any
