@@ -124,8 +124,9 @@ it shares with others the same name and meaning:
   ordering: `:auto` keeps the natural order, and `:amd` and `:colamd`, which name an
   ordering that is not there, are an `ArgumentError` that says to load SuiteSparse.jl or
   to pass an ordering object. A solver may take other values too, as those of
-  SparseArrays take a [`SparseArrays.SparseOrdering`](@ref). It is not given together
-  with `q` or `perm`.
+  SparseArrays take a [`SparseArrays.SparseOrdering`](@ref): an ordering object is taken
+  by the solvers written in Julia, and the solver of a library takes the orderings of
+  its library. It is not given together with `q` or `perm`.
 * `rook::Bool`, for `bunchkaufman`, given as `true` only: rook pivoting, which
   `bunchkaufman(A, true)` asks for. As for a dense matrix, the call takes `rook` only as
   that positional argument.

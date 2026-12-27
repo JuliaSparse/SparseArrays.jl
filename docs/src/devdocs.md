@@ -193,7 +193,9 @@ factors, as [`SparseArrays.sparselu`](@ref) orders each of its diagonal blocks. 
 is a subtype of [`SparseArrays.SymmetricOrdering`](@ref) or of
 [`SparseArrays.ColumnOrdering`](@ref) with a method of
 [`SparseArrays.ordering_permute!`](@ref), which orders a pattern and returns what its
-docstring asks for, here `missing`. This one takes the columns with the fewest entries first:
+docstring asks for, here `missing`. An ordering object is taken by the solvers written in
+Julia; the solver of a library takes the orderings of its library. This one takes the
+columns with the fewest entries first:
 
 ```jldoctest solver
 julia> struct FewestFirst <: SparseArrays.ColumnOrdering end
