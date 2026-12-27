@@ -341,7 +341,7 @@ end
 MockLU(A::SparseMatrixCSC{T,Ti}) where {T,Ti} =
     (F = LinearAlgebra.lu(Matrix(A)); MockLU{T,Ti,typeof(F)}(F))
 Base.size(F::MockLU) = size(F.lu)
-LinearAlgebra.aliasparts(F::MockLU) = (F.lu.factors,)
+LinearAlgebra.aliasparts(F::MockLU) = LinearAlgebra.aliasparts(F.lu)
 # the columns of the right-hand side of the last solve with a `MockLU`
 const MOCK_LDIV_COLUMNS = Ref(0)
 export MOCK_LDIV_COLUMNS

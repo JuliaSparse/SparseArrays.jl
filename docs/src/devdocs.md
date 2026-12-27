@@ -81,11 +81,11 @@ A solver may return a factorization of any type, which then needs its own method
 `ldiv!`, `size` and `issuccess`. One that subtypes
 [`SparseArrays.SparseFactorization`](@ref) needs `size`, one kernel,
 [`SparseArrays.sparse_ldiv!`](@ref), and the `LinearAlgebra.aliasparts` that the kernel
-asks for, and each optional method listed with that type gives it more; that type also says
-which functions of LinearAlgebra a factorization defines, and which it leaves to
-SparseArrays. Here a second solver, for the same matrices, returns such a
-factorization, and SparseArrays solves with its adjoint, from the right, and with a sparse
-right-hand side:
+asks for, which name every array that it holds, and each optional method listed with that
+type gives it more; that type also says which functions of LinearAlgebra a factorization
+defines, and which it leaves to SparseArrays. Here a second solver, for the same matrices,
+returns such a factorization, and SparseArrays solves with its adjoint, from the right, and
+with a sparse right-hand side:
 
 ```jldoctest solver
 julia> struct SmallLU{T,Ti} <: SparseArrays.SparseFactorization{T,Ti}
@@ -94,7 +94,7 @@ julia> struct SmallLU{T,Ti} <: SparseArrays.SparseFactorization{T,Ti}
 
 julia> Base.size(F::SmallLU) = size(F.lu)
 
-julia> LinearAlgebra.aliasparts(F::SmallLU) = (F.lu.factors,)
+julia> LinearAlgebra.aliasparts(F::SmallLU) = (F.lu.factors, F.lu.ipiv)
 
 julia> SparseArrays.sparse_ldiv!(X, F::SmallLU, B, op) = ldiv!(X, op(F.lu), B);
 
