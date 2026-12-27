@@ -341,7 +341,7 @@ end
 MockLU(A::SparseMatrixCSC{T,Ti}) where {T,Ti} =
     (F = LinearAlgebra.lu(Matrix(A)); MockLU{T,Ti,typeof(F)}(F))
 Base.size(F::MockLU) = size(F.lu)
-LinearAlgebra.aliasparts(F::MockLU) = (F.lu.factors,)
+LinearAlgebra.aliasparts(F::MockLU) = LinearAlgebra.aliasparts(F.lu)
 function SparseArrays.sparse_ldiv!(X::StridedVecOrMat{T}, F::MockLU{T}, B::StridedVecOrMat{T}, op) where {T}
     size(X) == size(B) && (X === B || !Base.mightalias(X, B)) &&
         all(Y -> (size(Y, 1) <= 1 || stride(Y, 1) == 1) &&

@@ -271,7 +271,12 @@ LinearAlgebra.issuccess(F::SparseLU; allowsingular::Bool = false) = getfield(F, 
 # it names the column of `A` with the zero pivot, as `sparselu` does
 _checknonsingular(F::SparseLU) = (info = getfield(F, :info)) == 0 ||
     throw(LinearAlgebra.SingularException(Int(getfield(F, :q)[info])))
-LinearAlgebra.aliasparts(F::SparseLU) = (nonzeros(getfield(F, :lower)), nonzeros(getfield(F, :upper)))
+# every array that `F` holds, the index arrays too: a solve handed one of them as its output
+# throws rather than overwrite, say, the permutation that it reads
+LinearAlgebra.aliasparts(F::SparseLU) =
+    (LinearAlgebra.aliasparts(getfield(F, :lower))..., LinearAlgebra.aliasparts(getfield(F, :upper))...,
+     getfield(F, :p), getfield(F, :q), getfield(F, :pinv), getfield(F, :blockptr),
+     getfield(F, :blockof), getfield(F, :solveptr), getfield(F, :graphptr), getfield(F, :graphadj))
 # the factorization in a wider eltype, with which `F \ B` solves for a `B` of that eltype
 LinearAlgebra.Factorization{T}(F::SparseLU{T}) where {T} = F
 function LinearAlgebra.Factorization{T}(F::SparseLU{<:Any,Ti}) where {T,Ti}
