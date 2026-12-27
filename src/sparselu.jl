@@ -724,7 +724,9 @@ end
 ## Fill-reducing ordering of the diagonal blocks
 
 
-# a block smaller than this is factored in its natural order: it cannot fill in much
+# `:auto` factors a block smaller than this in its natural order: it cannot fill in much.
+# An ordering that the caller names is taken for a block of any size, as it is for a matrix
+# of any size by the factorizations that order a whole matrix.
 const _ORDERING_MIN_BLOCK = 16
 # `:auto` orders a block with AMD when at least this fraction of its columns have a
 # diagonal entry that the pivot test accepts, or at least this fraction of the entries off
@@ -920,7 +922,7 @@ function _orderblocks!(limit::Vector{Int}, p::Vector{Int}, q::Vector{Int}, rowpo
             _permuteblock!(p, q, rowpos, perm, ptr, lo, hi)
             continue
         end
-        nblk >= _ORDERING_MIN_BLOCK || continue
+        nblk >= (ordering === :auto ? _ORDERING_MIN_BLOCK : 2) || continue
         # the pattern of the block, and its columns with a strong diagonal
         resize!(ptr, nblk + 1)
         empty!(ind)
@@ -978,10 +980,12 @@ end
 # Throws unless `ordering`, the keyword of a factorization, names an ordering that it takes:
 # one of the symbols of the kind `Kind`, an ordering of that kind or, where `functions`, a
 # function. `Kind` is `SparseOrdering` for a factorization that takes both kinds, as
-# `sparselu` does. The error names the type of any other value and not the value, which
-# may be as long as the permutation that a caller means for `perm` or `q`.
+# `sparselu` does: an ordering is of one of the two, and a `SparseOrdering` of neither has
+# no pattern that it could be handed. The error names the type of any other value and not
+# the value, which may be as long as the permutation that a caller means for `perm` or `q`.
 function _check_ordering_keyword(ordering, ::Type{Kind}, functions::Bool) where {Kind<:SparseOrdering}
-    (ordering isa Kind || (ordering isa Symbol && ordering in _ordering_symbols(Kind)) ||
+    ((ordering isa Kind && ordering isa Union{SymmetricOrdering,ColumnOrdering}) ||
+        (ordering isa Symbol && ordering in _ordering_symbols(Kind)) ||
         (functions && ordering isa Function)) && return nothing
     _throw_ordering_keyword(ordering, Kind, functions)
 end
@@ -990,8 +994,9 @@ _ordering_symbols(::Type{SymmetricOrdering}) = (:auto, :amd, :natural)
 _ordering_symbols(::Type{ColumnOrdering}) = (:auto, :colamd, :natural)
 @noinline function _throw_ordering_keyword(ordering, ::Type{Kind}, functions::Bool) where {Kind<:SparseOrdering}
     symbols = join(map(s -> string(':', s), collect(_ordering_symbols(Kind))), ", ")
+    kinds = Kind === SparseOrdering ? "SymmetricOrdering`, a `SparseArrays.ColumnOrdering" : string(nameof(Kind))
     throw(ArgumentError(LazyString("the ordering must be one of ", symbols, functions ? ", a `SparseArrays." : " or a `SparseArrays.",
-        nameof(Kind), functions ? "` or a function, got " : "`, got ", _ordering_keyword_given(ordering))))
+        kinds, functions ? "` or a function, got " : "`, got ", _ordering_keyword_given(ordering))))
 end
 _ordering_keyword_given(ordering::Symbol) = LazyString(":", ordering)
 _ordering_keyword_given(ordering::AbstractVector) =
@@ -1233,11 +1238,13 @@ Keywords:
   COLAMD when its factors hold well over the entries that AMD predicted. AMD and COLAMD are
   SuiteSparse's, the `SparseArrays.default_ordering` of each kind once SuiteSparse.jl
   is loaded; without it every block keeps its natural order. It may also be a
-  `SparseArrays.SparseOrdering`, applied as AMD or COLAMD is to the pattern of each
-  block of at least 16 columns, or a function, which is called on each diagonal block with
-  more than one column, as a sparse matrix `B`, and returns a permutation of `1:size(B, 2)`,
-  the order of its columns. Either way the rows follow the columns, keeping the diagonal
-  that `btfperm` matched.
+  `SparseArrays.SymmetricOrdering` or a `SparseArrays.ColumnOrdering`, applied as AMD or
+  COLAMD is to the pattern of a block, or a function, which is called on a block as a
+  sparse matrix `B`, and returns a permutation of `1:size(B, 2)`, the order of its columns.
+  `:auto` leaves a block of fewer than 16 columns in its natural order; an ordering that
+  is named, by a symbol, an object or a function, is taken for every block of more than
+  one column. Either way the rows follow the columns, keeping the diagonal that `btfperm`
+  matched.
 * `prune`: `false` turns pruning off, which changes the work and the rounding, not the
   factorization.
 

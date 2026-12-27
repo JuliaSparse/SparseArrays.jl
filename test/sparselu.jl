@@ -100,11 +100,18 @@ end
     end
     # a failed ordering keeps the natural order
     @test sparselu(A; ordering = MockSymmetricOrdering(nothing, true)).q == 1:n
+    # `:auto` leaves a block of fewer than 16 columns as it is, and an ordering that the
+    # caller names is taken whatever the size, as by the factorizations of a whole matrix
+    S = A[1:8, 1:8]
+    @test sparselu(S).q == 1:8 && sparselu(S; ordering = MockColumnOrdering()).q == 8:-1:1
     @test_throws "must write a permutation" sparselu(A; ordering = MockSymmetricOrdering(3n, false))
     @test_throws "must return an integer" sparselu(A; ordering = MockSymmetricOrdering(1.5, true))
     @static if COMPREHENSIVE
         # an ordering without a method of `ordering_permute!` throws, rather than keep the natural order
         @test_throws MethodError sparselu(A; ordering = MockMethodlessOrdering())
+        # an ordering of neither kind is refused, as the other factorizations refuse it,
+        # rather than taken for the natural order
+        @test_throws "a `SparseArrays.ColumnOrdering` or a function, got a" sparselu(A; ordering = MockKindlessOrdering())
     end
 end
 
