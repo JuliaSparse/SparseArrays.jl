@@ -63,6 +63,11 @@ solver that works in double precision takes a matrix of integers. The answer dep
 `f` and the types of `alg` and `MT` only, never on a value, so that the solver of a call is
 inferred, and an app that calls it can be trimmed.
 
+A matrix that is already of the type returned is handed over as it is, without a copy, and
+any other is copied whole, its values too. So a solver that copies the indices anyway, to
+another width or to count from zero, returns the index type of `MT` and narrows as it
+copies.
+
 `MT` is a `SparseMatrixCSC{Tv,Ti}` for `lu` and `qr`, or a wrapper, below. For `cholesky`,
 `ldlt` and `bunchkaufman` it is a `Hermitian{Tv,SparseMatrixCSC{Tv,Ti}}`, also for a real
 symmetric matrix, or for a complex symmetric one a `Symmetric{Tv,SparseMatrixCSC{Tv,Ti}}`.
@@ -87,6 +92,13 @@ Compute the factorization `f`, one of `lu`, `cholesky`, `ldlt`, `qr` and `bunchk
 [`SparseArrays.sparse_matrixtype`](@ref) returned. `A` may be the caller's own matrix, so
 the method must not change it, and must copy what it keeps. It returns a factorization of
 one concrete type for the types of `alg` and `A`, so that the result of the call is inferred.
+
+A `Hermitian` or `Symmetric` `A` names the triangle to read, as `A.uplo`, and the other
+triangle of its parent may hold anything; a matrix that the caller did not wrap arrives as
+`Hermitian(S, :L)`, with both triangles stored. A library that takes a matrix by rows takes
+the arrays of `A` as those of its transpose, without a copy: its
+[`SparseArrays.sparse_ldiv!`](@ref) then solves with the transpose of what it holds for
+`identity`, with what it holds for `transpose`, and with the conjugate for `adjoint`.
 
 The keywords are those of the call, without `alg`. A solver may take any, and gives those
 it shares with others the same name and meaning:
@@ -159,15 +171,15 @@ none. `MT` is as for [`SparseArrays.sparse_matrixtype`](@ref), and as for it the
 depends on types only. A solver returned for a type that its `sparse_matrixtype` does not
 take is not used.
 
-`\\`, `factorize`, `det`, `logdet`, `logabsdet`, `cond`, `rank` and `isposdef` of a sparse
-matrix also use the default solvers, and call more on their factorizations than a solve, as
-they do with a solver that a project names:
+`\\`, `factorize`, `lq`, `det`, `logdet`, `logabsdet`, `cond`, `rank` and `isposdef` of a
+sparse matrix also use the default solvers, and call more on their factorizations than a
+solve, as they do with a solver that a project names:
 
 - `lu`, `cholesky` and `ldlt` take `check = false`, and their factorizations define
   `LinearAlgebra.issuccess`. With `check = true`, `lu` of a singular matrix throws a
   `LinearAlgebra.SingularException`, as dense `lu` does, which `cond` catches.
-- The factorizations of `lu` define `det` and `logabsdet`, also for one that failed, which
-  gives a zero determinant as a dense one does, and those of `cholesky` define `logabsdet`.
+- The factorizations of `lu` and of `cholesky` define `LinearAlgebra.logabsdet`, those of
+  `lu` also for one that failed, which gives a zero determinant as a dense one does.
 - `factorize` of a Hermitian matrix that is not positive definite refactorizes its
   `cholesky` factorization `F` as LDLᵀ with `ldlt!(F, A; check = false)`, which for a
   [`SparseArrays.SparseFactorization`](@ref) calls [`SparseArrays.sparse_refactorize!`](@ref),
@@ -176,8 +188,7 @@ they do with a solver that a project names:
 - `\\` solves with `F`, `F'` and, for `lu`, `transpose(F)`. That of `qr` gives the
   least-squares solution for a tall matrix, and that of its adjoint the minimum-norm solution
   for a wide one, as `lq` does.
-- `qr` takes the keyword `tol`, and its factorization defines
-  [`SparseArrays.sparse_rank`](@ref).
+- `qr` takes the keyword `tol`, and its factorization defines `LinearAlgebra.rank`.
 - The factorizations of `cholesky` define `LinearAlgebra.isposdef`, which `isposdef` of a
   sparse matrix calls on `cholesky(Hermitian(A); check = false)`.
 
@@ -673,9 +684,9 @@ Each further method that a subtype defines gives it more:
 | `LinearAlgebra.Factorization{S}(F)`, or [`SparseArrays.sparse_ldiv_widens`](@ref) | solves in a wider eltype than that of `F`, below |
 | [`SparseArrays.sparse_workspace`](@ref) | `ldiv!` and `rdiv!` that solve without allocating |
 | [`SparseArrays.sparse_refactorize!`](@ref) | `lu!`, `cholesky!` and `ldlt!` |
-| [`SparseArrays.sparse_logabsdet`](@ref), and where it helps [`SparseArrays.sparse_det`](@ref) | `det`, `logdet` and `logabsdet` of `F`, `F'` and `transpose(F)` |
-| [`SparseArrays.sparse_rank`](@ref) | `rank` of `F`, `F'` and `transpose(F)` |
-| [`SparseArrays.sparse_rcond`](@ref) | [`SparseArrays.rcond`](@ref) |
+| `LinearAlgebra.logabsdet`, and where it helps `LinearAlgebra.det` | `det`, `logdet` and `logabsdet` of `F'` and `transpose(F)` |
+| `LinearAlgebra.rank` | `rank` of `F'` and `transpose(F)` |
+| `SparseArrays.rcond` | that of `F'` and `transpose(F)` |
 | [`SparseArrays.sparse_lowrankupdate!`](@ref), [`SparseArrays.sparse_lowrankdowndate!`](@ref) and `copy` | `lowrankupdate!`, `lowrankdowndate!`, `lowrankupdate` and `lowrankdowndate` |
 | `copy` | `copy` of `F'` and `transpose(F)` |
 | [`SparseArrays.sparse_qmul!`](@ref), and where it helps [`SparseArrays.sparse_rmulq!`](@ref) | every product with the `Q` of a QR factorization, which it returns as a [`SparseArrays.SparseQ`](@ref) |
@@ -696,6 +707,37 @@ passed as a keyword, which each task makes its own with
 [`SparseArrays.sparse_workspace`](@ref). `sparse_refactorize!` writes `F`, and SparseArrays
 never calls it while another task uses `F`; a user must not either.
 
+A subtype defines the functions that the table names without a link, and `size`,
+`getproperty` for its factors, `LinearAlgebra.isposdef` and `LinearAlgebra.aliasparts`, as
+any factorization does: for its own type, and not for `F'` or `transpose(F)`. Three of
+them have more to say. Each only reads `F`, so that several tasks can call it at once, and
+without a method throws an `ArgumentError`.
+
+* `LinearAlgebra.logabsdet(F)` returns `(d, s)` as `logabsdet(A)` gives them for the square
+  matrix `A` that `F` factorizes: `d` is real, and `s` has the eltype `T`, or its real type
+  for a solver whose determinants are real. `det(F)` and `logdet(F)` are then those of
+  LinearAlgebra for any factorization: `det(F)` is `exp(d) * s`, which rounds, and is `Inf`
+  or zero where the determinant is beyond the range of its type. A solver that computes
+  the determinant another way, such as the product of the pivots, which is exact for a
+  rational eltype, also defines `LinearAlgebra.det(F)`. A factorization of a rectangular
+  matrix throws a `DimensionMismatch`, as `LinearAlgebra.checksquare(F)` does. One that
+  failed, where `issuccess(F)` is `false`, returns what LinearAlgebra's factorization of
+  the same kind returns, such as `(-Inf, 0)` for a singular LU factorization, or throws as
+  it throws.
+* `LinearAlgebra.rank(F)` returns as an `Int` the numerical rank of `A`, as the solver found
+  it with the tolerance given to the factorization, such as the keyword `tol` of `qr`, and
+  takes no keyword. A factorization that reveals the rank, such as a QR factorization
+  with column pivoting, defines it, and one that does not, such as LU, defines none.
+  `rank(A; tol)` of a sparse matrix is `rank(qr(A; tol))`.
+* [`SparseArrays.rcond`](@ref)`(F)` returns the solver's own estimate of the reciprocal
+  condition number of `A`.
+
+A subtype defines no method of `\\`, `/`, `ldiv!`, `rdiv!`, `lu!`, `cholesky!`, `ldlt!`, the
+low-rank updates or a product with its `Q`. Those of SparseArrays serve `F`, `F'` and
+`transpose(F)`, with arrays of any kind and eltype, and call the methods of the table that
+have a link: a method of one of them that a subtype defined for itself would serve `F` with
+the arrays it names alone, and leave the rest to throw.
+
 A factorization from a default solver supports more, which
 [`SparseArrays.sparse_solver_default`](@ref) lists.
 
@@ -711,9 +753,11 @@ Solve `op(A) * X = B` for the matrix `A` that `F` factorizes, where `op` is `ide
 `adjoint` or `transpose`. For a rectangular `A`, `X` is the solution that the solver defines,
 such as the least-squares solution of an overdetermined system. `X` and `B` are vectors or
 matrices of element type `T` with as many columns as each other: `B` has `size(op(A), 1)`
-rows and `X` has `size(op(A), 2)`. Both are in the layout of LAPACK: their columns have unit
-stride, and each starts at least as many elements after the one before as the array has
-rows. For a square `A` they are either the same array, to solve in place, or do not overlap;
+rows and `X` has `size(op(A), 2)`. Both are in the memory of the host and in the layout of
+LAPACK, an `Array` or a view of one: their columns have unit stride, and each starts at
+least as many elements after the one before as the array has rows. A right-hand side or an
+output of any other kind, such as an array on a device, is copied to an `Array` for the
+call. For a square `A` they are either the same array, to solve in place, or do not overlap;
 for a rectangular one they do not overlap. A method writes `X` only: a `B` that is not `X`
 can be the array of the caller of `\\` or `ldiv!`, and is left as it is. The keywords are
 those of the user's call of `ldiv!` or `rdiv!`, such as `workspace`, the one that
@@ -741,6 +785,8 @@ function sparse_ldiv! end
 
 const SparseFactorizationOrWrapped{T} = Union{SparseFactorization{T},
     AdjointFactorization{T,<:SparseFactorization}, TransposeFactorization{T,<:SparseFactorization}}
+const AdjOrTransSparseFactorization{T} = Union{AdjointFactorization{T,<:SparseFactorization},
+    TransposeFactorization{T,<:SparseFactorization}}
 
 """
     SparseArrays.sparse_ldiv(F::SparseArrays.SparseFactorization, B::SparseMatrixCSC{S,Ti}, op) -> X::SparseMatrixCSC{S,Ti}
@@ -749,11 +795,9 @@ The sparse solution `X` of `op(A) * X = B` for a sparse `B`, as
 [`SparseArrays.sparse_ldiv!`](@ref) defines the solution for a dense one. `F \\ B`, `F' \\ B`,
 `B / F` and their transposes call it, with a sparse vector as a matrix of one column. `S` is
 the eltype of the solution, which is that of `F` unless the right-hand side is complex for a
-real `F`, or needs a wider floating-point type, and `Ti` is the index type of the solution,
-the one that the index types of `F` and of the right-hand side promote to: `B` arrives
-converted to both, and a method returns a matrix of exactly that type, not one with the
-index type of `F`.
-`X` stores the nonzero entries of the solution only.
+real `F`, or needs a wider floating-point type, and `Ti` is the index type that those of `F`
+and of the right-hand side promote to: `B` arrives converted to both, and `X` is of the type
+of `B`, whatever the index type of `F`. `X` stores the nonzero entries of the solution only.
 
 The method for any factorization solves a block of columns at a time with `sparse_ldiv!`,
 with each block made dense, where the arrays that `sparse_ldiv!` is handed have the eltype
@@ -1196,125 +1240,75 @@ _scratch(ws, ::Type{T}, n::Int) where {T} = Vector{T}(undef, n)
 
 # ---- Determinants ----
 
-"""
-    SparseArrays.sparse_logabsdet(F::SparseArrays.SparseFactorization{T}) -> (d, s)
+# A solver defines `LinearAlgebra.logabsdet`, and where it helps `LinearAlgebra.det`, for its
+# own factorization, as the docstring of `SparseFactorization` asks. `det` and `logdet` of
+# one that defines `logabsdet` alone are LinearAlgebra's methods for any `Factorization`.
+# The methods here give those of `F'` and `transpose(F)`, and the error of a factorization
+# that defines none.
+LinearAlgebra.logabsdet(F::SparseFactorization) =
+    (checksquare(F); throw(ArgumentError(lazy"a $(typeof(F)) does not compute its determinant")))
 
-The logarithm of the absolute value of the determinant of the square matrix `A` that `F`
-factorizes, and its sign, as `logabsdet(A)` gives them: `d` is real, and `s` has the
-eltype `T`, or its real type for a solver whose determinants are real. `logabsdet`, `det`
-and `logdet` of `F`, `F'` and `transpose(F)` call it, and with it
-[`SparseArrays.sparse_det`](@ref). A solver defines it to give its factorization
-determinants; without a method, these throw an `ArgumentError`.
-
-For a factorization that failed, where `issuccess(F)` is `false`, a solver returns what
-LinearAlgebra's factorization of the same kind returns, such as `(-Inf, 0)` for a singular
-LU factorization, or throws as it throws.
-
-Several tasks can call it with one `F` at the same time, so it only reads `F`.
-
-!!! warning "Experimental"
-    The interface for solvers is new in Julia 1.15 and may still change.
-"""
-sparse_logabsdet(F::SparseFactorization) =
-    throw(ArgumentError(lazy"a $(typeof(F)) does not compute its determinant"))
-
-"""
-    SparseArrays.sparse_det(F::SparseArrays.SparseFactorization) -> d
-
-The determinant of the square matrix `A` that `F` factorizes, which `det` of `F`, `F'` and
-`transpose(F)` returns. The method for any factorization is `exp(d) * s` from
-[`SparseArrays.sparse_logabsdet`](@ref), as LinearAlgebra computes `det` of any
-factorization; it is `Inf` or zero where the determinant is beyond the range of its type,
-and it rounds. A solver defines it where it computes the determinant another way, such as
-the product of the pivots, which is exact for a rational eltype.
-
-!!! warning "Experimental"
-    The interface for solvers is new in Julia 1.15 and may still change.
-"""
-sparse_det(F::SparseFactorization) = ((d, s) = sparse_logabsdet(F); exp(d) * s)
-
-# the determinant of the adjoint is the conjugate, and that of the transpose the same;
-# LinearAlgebra's `logdet` of any factorization takes `logabsdet`
-function LinearAlgebra.logabsdet(F::SparseFactorizationOrWrapped)
+# the determinant of the adjoint is the conjugate, and that of the transpose the same
+function LinearAlgebra.logabsdet(F::AdjOrTransSparseFactorization)
     G, op = _solveop(F)
     checksquare(G)
-    d, s = sparse_logabsdet(G)
+    d, s = logabsdet(G)
     return d, op === adjoint ? conj(s) : s
 end
-function LinearAlgebra.det(F::SparseFactorizationOrWrapped)
+function LinearAlgebra.det(F::AdjOrTransSparseFactorization)
     G, op = _solveop(F)
     checksquare(G)
-    d = sparse_det(G)
+    d = det(G)
     return op === adjoint ? conj(d) : d
 end
-LinearAlgebra.issuccess(F::Union{AdjointFactorization{<:Any,<:SparseFactorization},
-                                 TransposeFactorization{<:Any,<:SparseFactorization}}; kws...) =
-    issuccess(parent(F); kws...)
+LinearAlgebra.issuccess(F::AdjOrTransSparseFactorization; kws...) = issuccess(parent(F); kws...)
 
 
 # ---- Rank and the reciprocal condition number ----
 
-"""
-    SparseArrays.sparse_rank(F::SparseArrays.SparseFactorization) -> Integer
-
-The numerical rank of the matrix `A` that `F` factorizes, as the solver found it with the
-tolerance given to the factorization, such as the keyword `tol` of `qr`. `rank` of `F`, `F'`
-and `transpose(F)` returns it as an `Int`, and `rank(A; tol)` of a sparse matrix is
-`rank(qr(A; tol))`. A solver whose factorization reveals the rank, such as a QR
-factorization with column pivoting, defines it; without a method, `rank` throws an
-`ArgumentError`. A factorization that does not reveal the rank, such as LU, defines none.
-
-Several tasks can call it with one `F` at the same time, so it only reads `F`.
-
-!!! warning "Experimental"
-    The interface for solvers is new in Julia 1.15 and may still change.
-"""
-sparse_rank(F::SparseFactorization) =
-    throw(ArgumentError(lazy"a $(typeof(F)) does not reveal the rank of the matrix it factorizes. Call `rank(A)` of the sparse matrix `A`, which factorizes it with `qr`."))
-
-# the tolerance is the factorization's, so `rank` of `F` takes no `atol` or `rtol`
-LinearAlgebra.rank(F::SparseFactorizationOrWrapped) = Int(sparse_rank(first(_solveop(F))))
-
-"""
-    SparseArrays.sparse_rcond(F::SparseArrays.SparseFactorization) -> Real
-
-The solver's own estimate of the reciprocal condition number of the matrix `A` that `F`
-factorizes, between `0` for a singular matrix and `1`, which [`SparseArrays.rcond`](@ref)
-returns for `F`, `F'` and `transpose(F)` alike. A solver that computes such an estimate
-defines it, and says in its documentation how it estimates and in which norm; without a
-method, `SparseArrays.rcond` throws an `ArgumentError`. `cond` of a sparse matrix does not
-call it.
-
-Several tasks can call it with one `F` at the same time, so it only reads `F`.
-
-!!! warning "Experimental"
-    The interface for solvers is new in Julia 1.15 and may still change.
-"""
-sparse_rcond(F::SparseFactorization) =
-    throw(ArgumentError(lazy"a $(typeof(F)) has no estimate of the reciprocal condition number of the matrix it factorizes. Call `cond(A, 1)` of the sparse matrix `A`."))
+# A solver whose factorization reveals the rank defines `LinearAlgebra.rank` for it. The
+# tolerance is the factorization's, so `rank` of `F` takes no `atol` or `rtol`.
+LinearAlgebra.rank(F::SparseFactorization) = Int(sparse_rank(F))
+LinearAlgebra.rank(F::AdjOrTransSparseFactorization) = Int(rank(parent(F)))
 
 """
     SparseArrays.rcond(F::SparseArrays.SparseFactorization) -> Real
 
 The solver's own estimate of the reciprocal condition number of the matrix `A` that `F`
-factorizes, between `0` for a singular matrix and `1`, from
-`SparseArrays.sparse_rcond`. It costs little, as the solver computes it with the
-factorization, but its accuracy depends on the solver. Those of CHOLMOD and UMFPACK are the
-ratio of the smallest to the largest entry on the diagonal of a factor, and can be off by
-orders of magnitude in either direction; `1 / cond(A, 1)` of the sparse matrix `A` estimates
-the reciprocal condition number in the 1-norm far better, for about the cost of another
-factorization. Use `rcond` to detect a singular or badly conditioned factorization, not to
-measure conditioning.
+factorizes, between `0` for a singular matrix and `1`. It costs little, as the solver
+computes it with the factorization, but its accuracy depends on the solver. Those of CHOLMOD
+and UMFPACK are the ratio of the smallest to the largest entry on the diagonal of a factor,
+and can be off by orders of magnitude in either direction; `1 / cond(A, 1)` of the sparse
+matrix `A` estimates the reciprocal condition number in the 1-norm far better, for about the
+cost of another factorization. Use `rcond` to detect a singular or badly conditioned
+factorization, not to measure conditioning.
 
 `rcond(F')` and `rcond(transpose(F))` return `rcond(F)`. That is the solver's estimate for
 `A`, which names no norm: the reciprocal condition numbers of `A` and its transpose are the
-same in the 2-norm, but in the 1-norm that of the transpose is that of `A` in the ∞-norm. A
-factorization without a method of `SparseArrays.sparse_rcond` throws an `ArgumentError`.
+same in the 2-norm, but in the 1-norm that of the transpose is that of `A` in the ∞-norm.
+
+A solver that computes such an estimate defines a method for its factorization, which only
+reads `F`, and says in its documentation how it estimates and in which norm. A
+factorization without one throws an `ArgumentError`. `cond` of a sparse matrix does not
+call it.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
 """
-rcond(F::SparseFactorizationOrWrapped) = sparse_rcond(first(_solveop(F)))
+rcond(F::SparseFactorization) =
+    throw(ArgumentError(lazy"a $(typeof(F)) has no estimate of the reciprocal condition number of the matrix it factorizes. Call `cond(A, 1)` of the sparse matrix `A`."))
+rcond(F::AdjOrTransSparseFactorization) = rcond(parent(F))
+
+# The SuiteSparse.jl that Julia ships defines the determinants, the rank and the estimate
+# of its factorizations under these four names, the hooks that the methods above replace.
+# Three are those functions under another name, so that its methods are theirs; the rank
+# it returns is of the index type, so `rank` converts it. They are not public, and go once
+# Julia ships a SuiteSparse.jl that does not name them.
+const sparse_logabsdet = LinearAlgebra.logabsdet
+const sparse_det = LinearAlgebra.det
+const sparse_rcond = rcond
+sparse_rank(F::SparseFactorization) =
+    throw(ArgumentError(lazy"a $(typeof(F)) does not reveal the rank of the matrix it factorizes. Call `rank(A)` of the sparse matrix `A`, which factorizes it with `qr`."))
 
 
 # ---- Low-rank updates ----
@@ -1479,7 +1473,9 @@ Several tasks can call it with one `F` at the same time, so it only reads `F`.
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
 """
-sparse_rmulq!(C::StridedMatrix{T}, F::SparseFactorization{T}, op) where {T} = _rmulq_viaq!(C, F, op)
+sparse_rmulq!(C, F::SparseFactorization, op) = _rmulq_viaq!(C, F, op)
+# `C` is not typed above, so that a solver's method for its factorization is more specific
+# than that one, however it types `C`, rather than ambiguous with it.
 # `C * op(Q)` as `(op(Q)' * C')'`, through the blocked transposes of LinearAlgebra
 function _rmulq_viaq!(C::StridedMatrix{T}, F, op) where {T}
     Y = adjoint!(Matrix{T}(undef, size(C, 2), size(C, 1)), C)
@@ -1668,9 +1664,11 @@ The keywords are those of the call: `check`, and for `lu` `allowsingular`, `q` a
 `cholesky` and `ldlt` `perm`, as for [`SparseArrays.sparse_factorize`](@ref), and
 `reuse_symbolic::Bool = true`, whether to reuse the analysis of the pattern of the matrix
 that `F` factorized; with `false`, or a given `q` or `perm`, the pattern of `A` is analyzed
-anew. A solver throws an `ArgumentError` for a keyword that it does not take, naming those
-it takes, with [`SparseArrays.throw_solver_keywords`](@ref). SparseArrays never calls it
-while another task uses `F`.
+anew. An `A` with another pattern than the one analyzed is analyzed anew too, or refused
+with an error: it is never factorized with the analysis of another pattern. A solver throws
+an `ArgumentError` for a keyword that it does not take, naming those it takes, with
+[`SparseArrays.throw_solver_keywords`](@ref). SparseArrays never calls it while another task
+uses `F`.
 
 Without a method, these calls throw an `ArgumentError`.
 

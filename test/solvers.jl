@@ -185,7 +185,7 @@ end
         @test rdiv!(sparse(Sy), Fd)::SparseMatrixCSC{Float64,Int} == Xr
     end
     @test transpose(F)' === F && size(F', 1) == 3 && size(F, 3) == 1
-    # the determinants of `F`, `F'` and `transpose(F)`, from `sparse_logabsdet`
+    # the determinants of `F`, `F'` and `transpose(F)`, from `logabsdet` of `F`
     Dc = D + im * [0 1 0; 0 0 1; 1 0 0]
     Fc = MockLU(sparse(Dc))
     for (G, M) in ((Fc, Dc), (Fc', Dc'), (transpose(Fc), transpose(Dc)))
@@ -193,7 +193,7 @@ end
     end
     @test logdet(F') ≈ logdet(D) && issuccess(F') && issuccess(transpose(F))
     @test_throws "does not compute its determinant" det(MockQR(sparse(D)))
-    # the rank from `sparse_rank`, and the solver's estimate from `sparse_rcond`
+    # the rank and the solver's estimate, from the methods of `rank` and `rcond` for `F`
     G = MockQR(SparseMatrixCSC{Float64,Int32}([1.0 2; 2 4; 0 1e-20]))
     @test @inferred(rank(G)) === rank(G') === rank(transpose(G)) === 1
     @test_throws "does not reveal the rank" rank(F')
@@ -480,12 +480,12 @@ end
 # They test what the testsets above already do, so they run in comprehensive mode only.
 @static if COMPREHENSIVE
 @testset "the tests of the interface that a solver's package runs" begin
-    test_solver(GenericSparseLU(), lu; default=true)
-    test_solver(GenericSparseLU(), lu; eltype=Complex{BigFloat}, indtype=Int32, default=true)
+    test_solver(GenericSparseLU(), lu; default=true, exact=true)
+    test_solver(GenericSparseLU(), lu; eltype=Complex{BigFloat}, indtype=Int32, default=true, exact=true)
     D = [4.0 1 0; 2 3 1; 0 1 5]
-    test_factorization(MockLU(sparse(D)), D)
+    test_factorization(MockLU(sparse(D)), D; exact=true)
     D = [1.0 0; 0 3; 4 1]
-    test_factorization(MockQR(sparse(D)), D)
+    test_factorization(MockQR(sparse(D)), D; exact=true)
 end
 end
 
