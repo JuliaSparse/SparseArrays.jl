@@ -1375,10 +1375,11 @@ function orderedsparselu(A::AbstractSparseMatrixCSC{TvA,Ti}, q, tol::Union{Real,
                          prune::Bool, check::Bool) where {TvA,Ti}
     require_one_based_indexing(A)
     n = checksquare(A)
-    order = givencolumnorder(q, ordering, n)
+    # `q` is given with the default `ordering` only, so no other value of the keyword passes
+    order = given_factor_order(q, ordering, n, :q)
     tol === nothing || 0 <= tol <= 1 ||
         throw(ArgumentError(lazy"the pivot tolerance must be in [0, 1], got $tol"))
-    checkdistinctrows(A)
+    refuse_repeated_rows(A)
     Tv = typeof(oneunit(TvA) / oneunit(TvA))
     structural = something(findfirst(iszero, _maxmatching(A)[2]), 0)
     check && structural != 0 && throw(LinearAlgebra.SingularException(structural))
@@ -1394,28 +1395,6 @@ function orderedsparselu(A::AbstractSparseMatrixCSC{TvA,Ti}, q, tol::Union{Real,
         p[pinv[i]] = order[i]
     end
     return _sparselu(lower, upper, p, convert(Vector{Ti}, order), bp, structural)
-end
-# The order `q` of the `n` columns that a caller gives `lu`, as a `Vector{Int}` checked to
-# be a permutation of `1:n`. It is the order itself, and `ordering` a way to find one, so a
-# caller gives one of the two.
-function givencolumnorder(q, ordering, n::Int)
-    ordering === :auto ||
-        throw(ArgumentError("`q` is the order of the columns itself, and `ordering` a way to find one: pass one of them"))
-    q isa AbstractVector{<:Integer} ||
-        throw(ArgumentError(lazy"`q` must be a permutation of 1:$n as a vector of integers, not a $(typeof(q))"))
-    require_one_based_indexing(q)
-    order = Vector{Int}(undef, n)
-    valid = length(q) == n
-    if valid
-        for k in 1:n
-            valid = 1 <= q[k] <= n
-            valid || break
-            order[k] = Int(q[k])
-        end
-    end
-    valid && _isperm!(Int[], order, n) ||
-        throw(ArgumentError(lazy"`q` must be a permutation of 1:$n, the order of the $n columns of the matrix"))
-    return order
 end
 
 # A structurally singular matrix, which has no block triangular form, throws before any
