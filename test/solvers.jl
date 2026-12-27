@@ -234,6 +234,11 @@ end
     X = F \ S
     @test X isa SparseMatrixCSC{Float64,Int} && X ≈ D \ Matrix(S) && nnz(X) == count(!iszero, D \ Matrix(S))
     @static if COMPREHENSIVE
+        # a complex one takes the same blocks, the real and imaginary parts side by side: the
+        # last block holds 6 columns of each
+        Sc = S + im * sparse([2, 1], [3, 66], [5.0, 7.0], 3, 70)
+        X = F \ Sc
+        @test X isa SparseMatrixCSC{ComplexF64,Int} && X ≈ D \ Matrix(Sc) && MOCK_LDIV_COLUMNS[] == 12
         Dc = D + [0 im 0; 0 0 0; 2im 0 0]
         Fc = MockLU(sparse(Dc))
         @test Fc' \ B ≈ Dc' \ B
