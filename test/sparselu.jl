@@ -306,91 +306,6 @@ end
     @test (F.p, F.q) == ([3, 1, 2], [3, 1, 2]) && F \ b == [1, 2, 3]
 end
 
-@testset "lu! and copy of a SparseLU" begin
-    alg = SparseArrays.GenericSparseLU()
-    A = reducible(Float64)
-    n = size(A, 1)
-    b = collect(1.0:n)
-    F = lu(A; alg)
-    G = copy(F)
-    values = nonzeros(F.L)
-    # a matrix with the pattern of `A` keeps the block form, the order of the columns, the
-    # pivots and the arrays of the factors: only their values are computed
-    B = copy(A)
-    nonzeros(B) .*= 1 .+ (1:nnz(B)) ./ 100
-    @test @inferred(lu!(F, B)) === F
-    @test nonzeros(F.L) === values && F.p == G.p && F.q == G.q
-    @test F.L * F.U ≈ B[F.p, F.q] && F \ b ≈ Matrix(B) \ b
-    # the copy shares the arrays that `lu!` only reads, and is still the factorization of `A`
-    @test rowvals(G.L) === rowvals(F.L) && G \ b ≈ Matrix(A) \ b
-    # a pivot that fails the pivot test is chosen again
-    small = sparse([4.0 1; 1 4])
-    P = lu(small; alg)
-    @test lu!(P, sparse([1.0 1; 4 4.5])).p == [1, 2]
-    @test lu!(P, sparse([0.1 1; 4 4.5])).p == [2, 1] && P \ [1.1, 8.5] ≈ [1, 1]
-    # a matrix of another pattern is ordered and factorized anew, one of another size is refused
-    C = sparse(B')
-    @test lu!(F, C) === F && F.L * F.U ≈ C[F.p, F.q] && F \ b ≈ Matrix(C) \ b
-    @test_throws DimensionMismatch lu!(F, C[1:3, 1:3])
-    # a singular matrix throws, and leaves the factorization that `check = false` returns
-    S = copy(C)
-    nonzeros(S)[nzrange(S, 2)] .= 0
-    @test_throws SingularException lu!(F, S)
-    @test !issuccess(F) && det(F) == 0
-    @test_throws SingularException F \ b
-    @test lu!(F, S; check = false) === F && !issuccess(F)
-    @test issuccess(lu!(F, C)) && F \ b ≈ Matrix(C) \ b
-    @static if COMPREHENSIVE
-        # what is refused is refused before `F` changes: an entry that does not convert, a
-        # keyword, and a structurally singular matrix
-        @test_throws InexactError lu!(F, im * C)
-        @test_throws "`reuse_symbolic` of `lu!`, not `control`" lu!(F, C; control = zeros(20))
-        @test_throws ArgumentError lu!(F, C; tol = 2)
-        @test_throws ArgumentError lu!(F, C; q = n:-1:1, ordering = :natural)
-        @test_throws SingularException lu!(F, spzeros(n, n))
-        @test F \ b ≈ Matrix(C) \ b
-        # `F` keeps its types: a matrix of other ones is converted
-        @test lu!(F, SparseMatrixCSC{BigFloat,Int32}(C)) isa SparseLU{Float64,Int} && F \ b ≈ Matrix(C) \ b
-        # the tolerance and the ordering of the call are those of the later ones, and a
-        # named ordering, like `reuse_symbolic = false`, orders the matrix anew
-        @test lu!(P, sparse([1.0 1; 4 4.5]); tol = 1).p == [2, 1]
-        @test lu!(P, sparse([4.0 1; 3.9 4])).p == [1, 2] && lu!(P, sparse([4.0 1; 4.1 4])).p == [2, 1]
-        @test lu!(P, sparse([0.5 1; 4 4]); tol = 0.1, reuse_symbolic = false).p == [1, 2]
-        @test lu!(P, sparse([0.5 1; 4 4]); ordering = :natural).p == [1, 2]
-        # an order of the columns is that of the factorization, and of the later ones of a
-        # matrix with that pattern
-        @test lu!(F, C; q = n:-1:1).q == n:-1:1 && F \ b ≈ Matrix(C) \ b
-        @test lu!(F, sparse(B')).q == n:-1:1 && lu!(F, C; reuse_symbolic = false).q != n:-1:1
-        # a factorization of a structurally singular matrix fails whatever its pivots round to
-        unmatched = sparse([1.0 2 0; 3 4 0; 0 0 0])
-        Z = lu(unmatched; alg, check = false)
-        @test_throws SingularException(3) lu!(Z, sparse([4.0 3 0; 2 1 0; 0 0 0]))
-        @test !issuccess(lu!(Z, sparse([4.0 3 0; 2 1 0; 0 0 0]); check = false))
-        # arithmetic that throws while the factors are overwritten leaves a factorization
-        # that says so, and that `lu!` can use again
-        R = sparse(Rational{Int8}[4 1 0; 1 4 1; 0 1 4])
-        Q = lu(R; alg)
-        @test_throws OverflowError lu!(Q, sparse(Rational{Int8}[100 1 0; 1 100 1; 0 1 100]))
-        @test !issuccess(Q) && !issuccess(Q; allowsingular = true)
-        @test_throws "holds no factorization" Q \ [1, 2, 3]
-        @test_throws "holds no factorization" det(Q)
-        @test lu!(Q, R) \ Rational{Int8}[5, 6, 5] == [1, 1, 1]
-        # An arrow with its dense row and column last has no fill while its pivots are on the
-        # diagonal. Where each is far smaller than the one before, every pivot is the row
-        # that the last one filled, and U fills. `lu!` then gives up the order of the columns,
-        # for the one that `lu` finds, unless the caller named that order.
-        m = 12
-        arrow = sparse([1:m; fill(m, m - 1); 1:(m - 1)], [1:m; 1:(m - 1); fill(m, m - 1)], [fill(4.0, m); fill(1.0, 2m - 2)])
-        weak = copy(arrow)
-        nonzeros(weak)[1:2:(2m - 3)] .= 10.0 .^ (-3:-2:(-2m + 1))
-        H = lu(arrow; alg)
-        @test !SparseArrays.lu_repivot!(H, weak, 1, [0.1], true) && nnz(H.U) == 2m - 1
-        @test lu!(H, weak) === H && H.L * H.U ≈ weak[H.p, H.q]
-        H = lu(arrow; alg, ordering = :natural)
-        @test nnz(lu!(H, weak).U) > m^2 ÷ 3 && H.L * H.U ≈ weak[H.p, H.q]
-    end
-end
-
 @testset "sparselu: permuted triangular matrices and runs of 1×1 blocks" begin
     rng = MersenneTwister(1992)
     for _ in 1:300
@@ -571,6 +486,91 @@ end
         @test mismatch(view(sparse(B'), :, [3, 1, 2, 4:n...]) / A, Matrix(B')[:, [3, 1, 2, 4:n...]] / D; approx=true) === nothing
     end
 end
+end
+
+@testset "lu! and copy of a SparseLU" begin
+    alg = SparseArrays.GenericSparseLU()
+    A = reducible(Float64)
+    n = size(A, 1)
+    b = collect(1.0:n)
+    F = lu(A; alg)
+    G = copy(F)
+    values = nonzeros(F.L)
+    # a matrix with the pattern of `A` keeps the block form, the order of the columns, the
+    # pivots and the arrays of the factors: only their values are computed
+    B = copy(A)
+    nonzeros(B) .*= 1 .+ (1:nnz(B)) ./ 100
+    @test @inferred(lu!(F, B)) === F
+    @test nonzeros(F.L) === values && F.p == G.p && F.q == G.q
+    @test F.L * F.U ≈ B[F.p, F.q] && F \ b ≈ Matrix(B) \ b
+    # the copy shares the arrays that `lu!` only reads, and is still the factorization of `A`
+    @test rowvals(G.L) === rowvals(F.L) && G \ b ≈ Matrix(A) \ b
+    # a pivot that fails the pivot test is chosen again
+    small = sparse([4.0 1; 1 4])
+    P = lu(small; alg)
+    @test lu!(P, sparse([1.0 1; 4 4.5])).p == [1, 2]
+    @test lu!(P, sparse([0.1 1; 4 4.5])).p == [2, 1] && P \ [1.1, 8.5] ≈ [1, 1]
+    # a matrix of another pattern is ordered and factorized anew, one of another size is refused
+    C = sparse(B')
+    @test lu!(F, C) === F && F.L * F.U ≈ C[F.p, F.q] && F \ b ≈ Matrix(C) \ b
+    @test_throws DimensionMismatch lu!(F, C[1:3, 1:3])
+    # a singular matrix throws, and leaves the factorization that `check = false` returns
+    S = copy(C)
+    nonzeros(S)[nzrange(S, 2)] .= 0
+    @test_throws SingularException lu!(F, S)
+    @test !issuccess(F) && det(F) == 0
+    @test_throws SingularException F \ b
+    @test lu!(F, S; check = false) === F && !issuccess(F)
+    @test issuccess(lu!(F, C)) && F \ b ≈ Matrix(C) \ b
+    @static if COMPREHENSIVE
+        # what is refused is refused before `F` changes: an entry that does not convert, a
+        # keyword, and a structurally singular matrix
+        @test_throws InexactError lu!(F, im * C)
+        @test_throws "`reuse_symbolic` of `lu!`, not `control`" lu!(F, C; control = zeros(20))
+        @test_throws ArgumentError lu!(F, C; tol = 2)
+        @test_throws ArgumentError lu!(F, C; q = n:-1:1, ordering = :natural)
+        @test_throws SingularException lu!(F, spzeros(n, n))
+        @test F \ b ≈ Matrix(C) \ b
+        # `F` keeps its types: a matrix of other ones is converted
+        @test lu!(F, SparseMatrixCSC{BigFloat,Int32}(C)) isa SparseLU{Float64,Int} && F \ b ≈ Matrix(C) \ b
+        # the tolerance and the ordering of the call are those of the later ones, and a
+        # named ordering, like `reuse_symbolic = false`, orders the matrix anew
+        @test lu!(P, sparse([1.0 1; 4 4.5]); tol = 1).p == [2, 1]
+        @test lu!(P, sparse([4.0 1; 3.9 4])).p == [1, 2] && lu!(P, sparse([4.0 1; 4.1 4])).p == [2, 1]
+        @test lu!(P, sparse([0.5 1; 4 4]); tol = 0.1, reuse_symbolic = false).p == [1, 2]
+        @test lu!(P, sparse([0.5 1; 4 4]); ordering = :natural).p == [1, 2]
+        # an order of the columns is that of the factorization, and of the later ones of a
+        # matrix with that pattern
+        @test lu!(F, C; q = n:-1:1).q == n:-1:1 && F \ b ≈ Matrix(C) \ b
+        @test lu!(F, sparse(B')).q == n:-1:1 && lu!(F, C; reuse_symbolic = false).q != n:-1:1
+        # a factorization of a structurally singular matrix fails whatever its pivots round to
+        unmatched = sparse([1.0 2 0; 3 4 0; 0 0 0])
+        Z = lu(unmatched; alg, check = false)
+        @test_throws SingularException(3) lu!(Z, sparse([4.0 3 0; 2 1 0; 0 0 0]))
+        @test !issuccess(lu!(Z, sparse([4.0 3 0; 2 1 0; 0 0 0]); check = false))
+        # arithmetic that throws while the factors are overwritten leaves a factorization
+        # that says so, and that `lu!` can use again
+        R = sparse(Rational{Int8}[4 1 0; 1 4 1; 0 1 4])
+        Q = lu(R; alg)
+        @test_throws OverflowError lu!(Q, sparse(Rational{Int8}[100 1 0; 1 100 1; 0 1 100]))
+        @test !issuccess(Q) && !issuccess(Q; allowsingular = true)
+        @test_throws "holds no factorization" Q \ [1, 2, 3]
+        @test_throws "holds no factorization" det(Q)
+        @test lu!(Q, R) \ Rational{Int8}[5, 6, 5] == [1, 1, 1]
+        # An arrow with its dense row and column last has no fill while its pivots are on the
+        # diagonal. Where each is far smaller than the one before, every pivot is the row
+        # that the last one filled, and U fills. `lu!` then gives up the order of the columns,
+        # for the one that `lu` finds, unless the caller named that order.
+        m = 12
+        arrow = sparse([1:m; fill(m, m - 1); 1:(m - 1)], [1:m; 1:(m - 1); fill(m, m - 1)], [fill(4.0, m); fill(1.0, 2m - 2)])
+        weak = copy(arrow)
+        nonzeros(weak)[1:2:(2m - 3)] .= 10.0 .^ (-3:-2:(-2m + 1))
+        H = lu(arrow; alg)
+        @test !SparseArrays.lu_repivot!(H, weak, 1, [0.1], true) && nnz(H.U) == 2m - 1
+        @test lu!(H, weak) === H && H.L * H.U ≈ weak[H.p, H.q]
+        H = lu(arrow; alg, ordering = :natural)
+        @test nnz(lu!(H, weak).U) > m^2 ÷ 3 && H.L * H.U ≈ weak[H.p, H.q]
+    end
 end
 
 @testset "lu with the columns in the order `q`" begin
