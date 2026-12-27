@@ -12,6 +12,7 @@ include("testhelpers.jl")
 isdefined(Main, :SolverInterfaceTests) ||
     Base.include(Main, joinpath(@__DIR__, "SolverInterfaceTests.jl"))
 using Main.SolverInterfaceTests
+using Main.SolverInterfaceTests: heldarrays
 
 # A 6×4 matrix of full column rank with an empty row, whose complex entries differ from
 # their conjugates. `BigFloat` is an eltype that no solver of SuiteSparse.jl takes, so its
@@ -177,6 +178,13 @@ end
     # the adjoint gives the least-squares solution of minimum norm whatever the rank
     c = BigFloat.(1:4)
     @test Float64.(F' \ c) ≈ pinv(Float64.(D')) * (1:4)
+    # That solve stored the factorization of the rows of `R`. `F` names its arrays from then
+    # on, as it names its own permutations, and a solve handed one as its output throws
+    @test isempty(filter(a -> !LinearAlgebra.deepmightalias(a, F), heldarrays(F)))
+    @test length(heldarrays(F)) > length(heldarrays(copy(F)))
+    kept = getfield(F, :rows).factorization
+    @test_throws "must not share memory" ldiv!(getfield(kept, :prow), F, b)
+    @test_throws "must not share memory" ldiv!(F.pcol, F, b)
     @test_throws "no solver computes" rank(sparse(Real[1 2; 2 4]))
 end
 
