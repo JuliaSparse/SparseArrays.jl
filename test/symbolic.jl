@@ -84,8 +84,9 @@ end
     pattern = (copy(colptr), copy(rowval))
     symmetric(ordering) = SparseArrays.symmetric_fill_ordering(colptr, rowval, 8, ordering)
     @test symmetric(:natural) == 1:8
-    # the default ordering is AMD where SuiteSparse.jl is loaded, and none otherwise: then
-    # `:auto` keeps the natural order, and `:amd`, which names an ordering, throws
+    # the default ordering is AMD where SuiteSparse.jl is loaded, and the minimum degree
+    # ordering of SparseArrays otherwise; were there none, `:auto` would keep the natural
+    # order, and `:amd`, which names an ordering, would throw
     if has_default_ordering(:amd)
         @test isperm(symmetric(:auto)) && symmetric(:amd) == symmetric(:auto)
     else
@@ -189,12 +190,18 @@ end
 @testset "minimum degree orderings" begin
     minimum_degree = SparseArrays.MinimumDegreeOrdering()
     column_degree = SparseArrays.ColumnMinimumDegreeOrdering()
+    # they are the orderings of SparseArrays itself, and the default where no package gives one
+    @test SparseArrays.builtin_ordering(SparseArrays.SymmetricOrdering) === minimum_degree
+    @test SparseArrays.builtin_ordering(SparseArrays.ColumnOrdering) === column_degree
+    @test SparseArrays.default_ordering(SparseArrays.SymmetricOrdering) isa SparseArrays.SymmetricOrdering
+    @test SparseArrays.default_ordering(SparseArrays.ColumnOrdering) isa SparseArrays.ColumnOrdering
     # an arrow whose hub comes first fills in completely in its natural order, and not at
     # all once the hub is among the last
     n = 40
     arrow = sparse([1:n; fill(1, n - 1); 2:n], [1:n; 2:n; fill(1, n - 1)], true)
     perm, below = ordered(minimum_degree, arrow)
     @test isperm(perm) && below == fill_of(arrow, perm) == n - 1
+    @test fill_of(arrow, SparseArrays.symmetric_fill_ordering(pattern_of(arrow)..., n, :amd)) == n - 1
     # a grid: the fill that the ordering predicts is that of its order, and well under that
     # of the natural one
     path = spdiagm(-1 => trues(11), 1 => trues(11))

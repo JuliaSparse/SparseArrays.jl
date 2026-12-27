@@ -765,7 +765,8 @@ _diagtesttol(tolamd::Float64, tolother::Float64) = tolother
 _threshold(tol::Float64, amax::Real) = tol * amax
 _threshold(tol::Float64, amax) = amax
 
-# The interface for orderings, through which SuiteSparse.jl gives AMD and COLAMD
+# The interface for orderings, through which SuiteSparse.jl gives AMD and COLAMD, and
+# `minimumdegree.jl` the orderings of SparseArrays itself
 
 """
     SparseArrays.SparseOrdering
@@ -876,17 +877,20 @@ end
     SparseArrays.default_ordering(::Type{SparseArrays.ColumnOrdering})
 
 The ordering of each kind that a solver written in Julia takes when its caller names none,
-or `nothing` if there is none: the solver then keeps the natural order for
-`ordering = :auto`, and throws an `ArgumentError` for `:amd` or `:colamd`, which name the
-default ordering of a kind. SuiteSparse.jl gives AMD and COLAMD; `sparselu` takes them for
-`ordering = :auto`, `:amd` and `:colamd`. Only SparseArrays and SuiteSparse.jl add methods
-to this function, so that loading another package does not change what a solver computes
-by default.
+which are the minimum degree orderings of SparseArrays itself,
+[`SparseArrays.MinimumDegreeOrdering`](@ref) and
+[`SparseArrays.ColumnMinimumDegreeOrdering`](@ref), unless SuiteSparse.jl is loaded, which
+gives AMD and COLAMD; `sparselu` takes them for `ordering = :auto`, `:amd` and `:colamd`.
+`nothing` says that there is no ordering of a kind: the solver then keeps the natural order
+for `ordering = :auto`, and throws an `ArgumentError` for `:amd` or `:colamd`, which name
+the default ordering of a kind. Only SparseArrays and SuiteSparse.jl add methods to this
+function, so that loading another package does not change what a solver computes by
+default.
 
 !!! warning "Experimental"
     The interface for orderings is new in Julia 1.15 and may still change.
 """
-default_ordering(::Type{<:SparseOrdering}) = nothing
+default_ordering(::Type{Kind}) where {Kind<:SparseOrdering} = builtin_ordering(Kind)
 
 # Reorder the columns of every large diagonal block of A[p, q], whose blocks are
 # bp[b]:bp[b+1]-1, to reduce the fill of its factorization: with COLAMD, which orders
@@ -1250,9 +1254,9 @@ Keywords:
   the default, which chooses AMD or COLAMD for each block, and orders a block again with
   COLAMD when its factors hold well over the entries that AMD predicted. AMD and COLAMD are
   SuiteSparse's, the `SparseArrays.default_ordering` of each kind once SuiteSparse.jl
-  is loaded; without it `:auto` keeps every block in its natural order, and `:amd` and
-  `:colamd`, which name an ordering that is not there, throw an `ArgumentError`. It may
-  also be a `SparseArrays.SymmetricOrdering` or a `SparseArrays.ColumnOrdering`, applied
+  is loaded; without it they are the minimum degree orderings of SparseArrays,
+  `SparseArrays.MinimumDegreeOrdering` and `SparseArrays.ColumnMinimumDegreeOrdering`. It
+  may also be a `SparseArrays.SymmetricOrdering` or a `SparseArrays.ColumnOrdering`, applied
   as AMD or COLAMD is to the pattern of a block. `:auto` leaves a block of fewer than 16
   columns in its natural order; an ordering that is named, by a symbol or an object, is
   taken for every block of more than one column. Either way the rows follow the columns,

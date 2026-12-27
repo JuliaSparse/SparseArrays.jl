@@ -216,7 +216,9 @@ julia> nnz(lu(A; alg = SparseArrays.GenericSparseLU(), ordering = FewestFirst())
 ```
 
 SparseArrays has one ordering of each kind itself, minimum degree orderings written in
-Julia, which a caller names as the keyword `ordering`:
+Julia, which its solvers take where the caller names none. A package that provides others
+does not replace them: only SuiteSparse.jl does, with AMD and COLAMD, and a caller names any
+other as the keyword `ordering`.
 
 ```jldoctest solver
 julia> nnz(lu(A; alg = SparseArrays.GenericSparseLU(), ordering = SparseArrays.MinimumDegreeOrdering()).L)

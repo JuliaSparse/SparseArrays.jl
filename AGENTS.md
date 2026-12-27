@@ -61,7 +61,8 @@ compatibility; those are not constants, so new code uses
 `SuiteSparse.CHOLMOD`. SparseArrays loads it also while a `juliac` app is compiled, which
 bundles the libraries of the packages in its manifest only, so an app that calls the solvers
 adds SuiteSparse.jl to its project. If it cannot be loaded,
-`lu` and `\` of a square matrix take `sparselu`, whose blocks keep their natural order.
+`lu` and `\` of a square matrix take `sparselu`, whose blocks the minimum degree orderings
+of `minimumdegree.jl` order.
 
 The tests here must pass whether or not SuiteSparse.jl is loaded. A test of a sparse `lu`,
 `qr`, `cholesky`, `ldlt` or `factorize` of a floating-point, integer or rational eltype, of
@@ -82,7 +83,9 @@ of SuiteSparse.jl only through the generic functions; `solvers.jl` holds the int
 solvers plug into and the methods of `cholesky`, `ldlt` and `qr`; `btfperm.jl` holds the block triangular form, and
 `sparselu.jl` the factorization and solves written in Julia: `sparselu`, the triangular
 solve and LU behind `\` with a sparse right-hand side, and `lu` of an eltype that no solver
-takes; `symbolic.jl` holds the symbolic analysis that the factorizations written in Julia
+takes; `minimumdegree.jl` holds the minimum degree orderings, the default ones where
+SuiteSparse.jl gives none;
+`symbolic.jl` holds the symbolic analysis that the factorizations written in Julia
 share: elimination trees, column counts, symmetric patterns and the fill-reducing order of
 a whole matrix;
 `linalg.jl` holds `dot`, `kron`, norms and the LinearAlgebra wrappers; the shared dispatch
@@ -211,7 +214,8 @@ How an operation dispatches:
 - Placement: triangular products and solves in `triangular.jl`; all concatenation in
   `concatenation.jl`; every other product in `matmul.jl`, except the vector `axpy!` and
   `dot` in `sparsevector.jl`; `transpose`, `adjoint` and `permute` in `sparsematrix.jl`;
-  `btfperm` and `sprank` in `btfperm.jl`; the symbolic analysis in `symbolic.jl`;
+  `btfperm` and `sprank` in `btfperm.jl`; the symbolic analysis and the minimum degree
+  orderings in `symbolic.jl`;
   `sparselu`, `lu` of an eltype that no solver takes, and `\` with a sparse matrix and a
   sparse right-hand side in `sparselu.jl`, except the routes to SuiteSparse above; the
   interface for solvers, with a mock solver, in `solvers.jl`.

@@ -2,7 +2,8 @@
 
 # The fill-reducing orderings that SparseArrays itself provides: a minimum degree ordering
 # of a symmetric pattern, and of the columns of a pattern through the rows that join them.
-# They are written from the papers below, which the comments name by their authors.
+# They are the `default_ordering` of each kind where no package gives another, and are
+# written from the papers below, which the comments name by their authors.
 #
 # The minimum degree algorithm eliminates, at each step, a variable with the fewest
 # neighbours in the graph of what is left of the matrix. This file follows
@@ -61,8 +62,9 @@ public MinimumDegreeOrdering, ColumnMinimumDegreeOrdering
 A minimum degree ordering written in Julia, a [`SparseArrays.SymmetricOrdering`](@ref): it
 orders the pattern of `B + Bᵀ` for a square pattern `B`, by eliminating at each step a
 variable with the fewest neighbours, as an approximate degree counts them, and predicts the
-fill of the Cholesky factor. A solver written in Julia takes it as
-`ordering = SparseArrays.MinimumDegreeOrdering()`.
+fill of the Cholesky factor. It is the default symmetric ordering of the solvers written in
+Julia where no package provides another, which SuiteSparse.jl does with AMD, and a solver
+takes it at any time as `ordering = SparseArrays.MinimumDegreeOrdering()`.
 
 A variable with more than `max(16, dense * sqrt(n))` neighbours, of the `n` of the pattern,
 is set aside and ordered last, so that an arrow or the dense row of a constraint does not
@@ -89,7 +91,9 @@ MinimumDegreeOrdering(; dense::Real = 10.0) = MinimumDegreeOrdering(dense)
 A minimum degree ordering of the columns of a pattern `A`, square or rectangular, written
 in Julia, a [`SparseArrays.ColumnOrdering`](@ref): it orders the pattern of `AᵀA`, which
 bounds the factors of a factorization that pivots on rows freely, without forming the
-product, in room in proportion to the entries of `A`. A solver written in Julia takes it as
+product, in room in proportion to the entries of `A`. It is the default column ordering of
+the solvers written in Julia where no package provides another, which SuiteSparse.jl does
+with COLAMD, and a solver takes it at any time as
 `ordering = SparseArrays.ColumnMinimumDegreeOrdering()`.
 
 A row with more than `max(16, dense * sqrt(n))` entries, of the `n` columns, is not read,
@@ -110,6 +114,11 @@ struct ColumnMinimumDegreeOrdering <: ColumnOrdering
     end
 end
 ColumnMinimumDegreeOrdering(; dense::Real = 10.0) = ColumnMinimumDegreeOrdering(dense)
+
+# The orderings of SparseArrays itself, which `default_ordering` falls back to
+builtin_ordering(::Type{SymmetricOrdering}) = MinimumDegreeOrdering()
+builtin_ordering(::Type{ColumnOrdering}) = ColumnMinimumDegreeOrdering()
+builtin_ordering(::Type{<:SparseOrdering}) = nothing
 
 function ordering_permute!(perm::Vector{Int}, ord::MinimumDegreeOrdering, colptr::Vector{Int},
                            rowval::Vector{Int})

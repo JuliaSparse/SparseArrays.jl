@@ -81,8 +81,8 @@ end
     A = sparse([1:n; fill(1, n - 1); 2:n], [1:n; 2:n; fill(1, n - 1)], [fill(4.0, n); fill(1.0, 2n - 2)])
     @test nnz(sparselu(A; ordering=:natural).L) == n * (n + 1) ÷ 2
     @test_throws ArgumentError sparselu(A; ordering=:metis)
-    # `:amd` and `:colamd` name an ordering, and throw where there is none, as without
-    # SuiteSparse.jl, rather than keep the natural order as `:auto` does
+    # `:amd` and `:colamd` name an ordering, and would throw were there none of its kind,
+    # rather than keep the natural order as `:auto` does; SparseArrays has one of each kind
     for name in (:amd, :colamd)
         has_default_ordering(name) || @test_throws "names the default" sparselu(A; ordering = name)
     end
@@ -105,6 +105,14 @@ end
     @test sparselu(A; ordering = MockSymmetricOrdering(false, true)).q == 1:n
     @test sparselu(A; ordering = MockSymmetricOrdering(nothing, true)).q == 1:n
     @test_throws "must return an integer, `missing`, or `false` where the ordering failed, got `true`" sparselu(A; ordering = MockSymmetricOrdering(true, true))
+    # the default orderings, those of SparseArrays itself where no package gives others, turn
+    # the arrow around, and the column one moves a column that meets every other one
+    @test nnz(sparselu(A).L) == nnz(sparselu(A; ordering = :amd).L) == 2n - 1
+    @test nnz(sparselu(A; ordering = SparseArrays.MinimumDegreeOrdering()).L) == 2n - 1
+    B = spdiagm(0 => fill(4.0, n), 1 => ones(n - 1))
+    B[:, 1] .= 1.0
+    F = sparselu(B; ordering = SparseArrays.ColumnMinimumDegreeOrdering())
+    @test nnz(sparselu(B; ordering = :natural).L) == n * (n + 1) ÷ 2 && nnz(F.L) == 2n - 1 && F \ b ≈ Matrix(B) \ b
     # `:auto` leaves a block of fewer than 16 columns as it is, and an ordering that the
     # caller names is taken whatever the size, as by the factorizations of a whole matrix
     S = A[1:8, 1:8]
