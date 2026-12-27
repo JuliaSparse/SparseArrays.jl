@@ -1705,7 +1705,7 @@ _rhs_shape(X::SparseMatrixCSC, b::AbstractVector) = SparseVector(size(X, 1), row
 # U, the last entry of each of its columns, times the signs of `p` and `q`. These follow
 # LinearAlgebra's for `LU`: a singular matrix has a determinant of zero and a sign of zero,
 # a positive zero, whose `log` is -Inf + 0im, whatever the signs of the other pivots.
-function sparse_det(F::SparseLU{Tv}) where {Tv}
+function LinearAlgebra.det(F::SparseLU{Tv}) where {Tv}
     getfield(F, :info) == 0 || return zero(Tv)
     upper = getfield(F, :upper)
     Ux = nonzeros(upper)
@@ -1715,7 +1715,7 @@ function sparse_det(F::SparseLU{Tv}) where {Tv}
     end
     return _isoddperm(F) ? -d : d
 end
-function sparse_logabsdet(F::SparseLU{Tv}) where {Tv}
+function LinearAlgebra.logabsdet(F::SparseLU{Tv}) where {Tv}
     getfield(F, :info) == 0 || return log(zero(real(Tv))), zero(Tv)
     upper = getfield(F, :upper)
     Ux = nonzeros(upper)
