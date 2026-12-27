@@ -142,6 +142,20 @@ end
     end
 end
 
+@testset "the version of the interface" begin
+    A = sparse([2.0 1; 1 3])
+    v = SparseArrays.sparse_solver_interface()
+    # a solver states the versions that it is written for, and one that states none is
+    # written for the first
+    @test SparseArrays.sparse_solver_interface(MockSolver()) == 1
+    @test (@inferred lu(A; alg=MockVersionSolver{v:v+1}())) isa LU
+    # a solver of another version is refused where it is chosen, with both versions
+    msg = "MockVersionSolver{$(v + 1)}` is written for version $(v + 1) of SparseArrays' " *
+        "interface for solvers, and this SparseArrays implements version $v."
+    @test_throws msg lu(A; alg=MockVersionSolver{v + 1}())
+    @test_throws ArgumentError lu(A; alg=MockVersionSolver{0:v-1}())
+end
+
 @testset "a factorization that solves through sparse_ldiv!" begin
     D = [4.0 1 0; 2 3 1; 0 1 5]
     F = MockLU(sparse(D))

@@ -162,6 +162,44 @@ true
 SparseArrays.sparse_solver_default
 ```
 
+## [The version of the interface](@id man-sparse-interface-version)
+
+The interfaces of this page have one version, an integer, which
+[`SparseArrays.sparse_solver_interface`](@ref) returns. A package states the version that
+its solvers are written for with a method of that function, and SparseArrays refuses a
+solver of another version where a factorization is asked of it, with one error that names
+both versions:
+
+```jldoctest solver
+julia> SparseArrays.sparse_solver_interface(::Union{SmallSolver,SmallLUSolver}) = 1
+
+julia> SparseArrays.sparse_solver_interface() in SparseArrays.sparse_solver_interface(SmallSolver())
+true
+```
+
+The version is raised by one when a package that is written for the version before it can
+stop working:
+
+* a function or a type of this page is removed or renamed;
+* SparseArrays calls a method with other arguments, or expects another result of it;
+* a method may rely on less than it could, such as the form of the matrix that
+  `sparse_factorize` is handed or the arrays that `sparse_ldiv!` is.
+
+It stays as it is where every such package keeps working: for a new function, for a new
+optional method, which has a fallback, for a new keyword that solvers share, and for a
+function of LinearAlgebra that SparseArrays newly gives a factorization from the methods
+that it has.
+
+A package that supports a Julia on each side of a change states both versions, as the range
+`1:2`, and chooses between its definitions by `SparseArrays.sparse_solver_interface()`. One
+whose definitions would not load with another version, or that provides an ordering and no
+solver, compares that with the version it is written for as it is loaded, and throws an
+error that names both, as SuiteSparse.jl does.
+
+```@docs
+SparseArrays.sparse_solver_interface
+```
+
 ## [Testing a solver](@id man-sparse-solver-tests)
 
 SparseArrays ships tests of what this page asks of a solver, which a package runs on its

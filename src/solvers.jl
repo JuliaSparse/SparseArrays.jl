@@ -150,6 +150,47 @@ end
 _keywordlist(names) = join(map(n -> string('`', n, '`'), collect(names)), ", ", " and ")
 
 """
+    SparseArrays.sparse_solver_interface() -> Int
+    SparseArrays.sparse_solver_interface(alg::SparseArrays.SparseSolver)
+
+The version of the interface for solvers and orderings that this SparseArrays implements,
+and the version that the solver `alg` is written for, which its package states with a
+method for its solvers:
+
+```julia
+SparseArrays.sparse_solver_interface(::MySolver) = 1
+```
+
+A solver that is written for another version is not called: a factorization that takes it,
+as `alg` or as the default solver, throws an `ArgumentError` that names both versions,
+where a method that SparseArrays no longer calls, or calls with other arguments, would fail
+inside a solve. A package that works with several versions returns them all, as the range
+`1:2`, and chooses between its definitions by the version of SparseArrays. A solver without
+a method is written for version 1, the first.
+[The version of the interface](@ref man-sparse-interface-version) says when the version
+changes.
+
+!!! warning "Experimental"
+    The interface for solvers is new in Julia 1.15 and may still change.
+"""
+sparse_solver_interface() = 1
+# A solver of SparseArrays is of its version, and a solver of another package that states
+# none is of the first.
+sparse_solver_interface(alg::SparseSolver) =
+    parentmodule(typeof(alg)) === (@__MODULE__) ? sparse_solver_interface() : 1
+# Refuse a solver of another version where it is chosen, as `alg` or as the default. The
+# versions and the module of a type are constants, so for a solver of this version the check
+# compiles to nothing.
+@inline check_solver_interface(solver::SparseSolver) =
+    sparse_solver_interface() in sparse_solver_interface(solver) || throw_solver_interface(solver)
+@noinline throw_solver_interface(solver::SparseSolver) = throw(ArgumentError(LazyString(
+    "`", typeof(solver), "` is written for version ", sparse_solver_interface(solver),
+    " of SparseArrays' interface for solvers, and this SparseArrays implements version ",
+    sparse_solver_interface(), ". Use a version of the solver's package that is written ",
+    "for version ", sparse_solver_interface(), ", or a Julia whose SparseArrays implements ",
+    "the solver's version.")))
+
+"""
     SparseArrays.sparse_solver_default(f, ::Type{MT})
 
 The solver that computes the factorization `f`, one of `lu`, `cholesky`, `ldlt`, `qr` and
@@ -395,6 +436,7 @@ function _solverfactorize(f::F, alg::Union{Nothing,SparseSolver}, A; kws...) whe
     MT = _solvertype(f, A)
     solver = alg === nothing ? _defaultsolver(f, MT) : alg
     solver === nothing && return _unsolved(f, A; kws...)
+    check_solver_interface(solver)
     # the caller's own matrix, of which it makes the one dense copy
     solver isa DenseSolver && return _densefactorize(f, A; kws...)
     T = _matrixtype(f, solver, A, MT)

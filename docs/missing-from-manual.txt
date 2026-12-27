@@ -16,4 +16,5 @@ SparseArrays.sparse_qmul!
 SparseArrays.sparse_refactorize!
 SparseArrays.sparse_rmulq!
 SparseArrays.sparse_solver_default
+SparseArrays.sparse_solver_interface
 SparseArrays.throw_solver_keywords

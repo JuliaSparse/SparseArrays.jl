@@ -13,7 +13,7 @@ export COMPREHENSIVE, STD_ELTYPES, itypes, core_itypes, eachvalue, pairwise,
     DualNumber, MockSolver, MockFactorization, MockLU, MockQR, MockWidening,
     MockSymmetricOrdering, MockColumnOrdering,
     MockSymmetricSolver, MockWorkspace, OneSided, Tagged, CustomType, UndefElt, Positive,
-    check_trisolve, check_scalar_broadcast, allocated_bytes,
+    check_trisolve, check_scalar_broadcast, allocated_bytes, MockVersionSolver,
     show_plain, show_contents,
     mismatch, fixture, fixturevec, fixturepair, fixturedense, fixturestrided, FIXTURE_SHAPES
 
@@ -321,6 +321,13 @@ SparseArrays.sparse_factorize(f, ::MockSolver, A; kws...) =
 # A default solver, of the eltype that the tests own, that does not take the matrices it is
 # the default for, as SPQR's default for `qr` does not take `BigFloat`
 SparseArrays.sparse_solver_default(::typeof(LinearAlgebra.qr), ::Type{<:SparseMatrixCSC{Meters}}) = MockSolver()
+
+# A solver that is written for the versions `V` of the interface for solvers
+struct MockVersionSolver{V} <: SparseArrays.SparseSolver end
+SparseArrays.sparse_solver_interface(::MockVersionSolver{V}) where {V} = V
+SparseArrays.sparse_matrixtype(::typeof(LinearAlgebra.lu), ::MockVersionSolver,
+    ::Type{MT}) where {MT<:SparseMatrixCSC} = MT
+SparseArrays.sparse_factorize(f, ::MockVersionSolver, A; kws...) = LinearAlgebra.lu(Matrix(A))
 
 # A solver whose `lu` takes a `Symmetric` or `Hermitian` real matrix as it is, and any other
 # real matrix as the full one

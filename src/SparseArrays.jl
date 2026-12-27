@@ -43,7 +43,7 @@ export AbstractSparseArray, AbstractSparseMatrix, AbstractSparseVector, Abstract
 public sparse!, spzeros!, sparselu, SparseLU, BTFPermutation,
     SparseSolver, GenericSparseLU, DenseSolver, sparse_matrixtype, sparse_factorize,
     throw_solver_keywords, sparse_solver_default, SparseFactorization, sparse_ldiv!,
-    sparse_ldiv, sparse_ldiv_widens, sparse_refactorize!,
+    sparse_ldiv, sparse_ldiv_widens, sparse_refactorize!, sparse_solver_interface,
     rcond, sparse_workspace,
     sparse_lowrankupdate!, sparse_lowrankdowndate!, SparseQ, sparse_qmul!, sparse_rmulq!,
     sparse_qdet,
