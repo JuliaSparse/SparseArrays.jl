@@ -891,10 +891,9 @@ default_ordering(::Type{<:SparseOrdering}) = nothing
 # which keeps the matched diagonal. `btol` receives the pivot tolerance of each block:
 # `tolamd` for a block that AMD, or another symmetric ordering, orders and whose pattern is
 # nearly symmetric, and `tolother` for any other.
-# A block whose ordering fails keeps its natural order. Only `blocks` are reordered. A
-# function `ordering` is called on each block of more than one column, as a sparse matrix,
-# and returns the order of its columns. `:amd` and `:colamd` are the default symmetric and
-# column orderings, and an ordering object is applied as they are.
+# A block whose ordering fails keeps its natural order. Only `blocks` are reordered.
+# `:amd` and `:colamd` are the default symmetric and column orderings, and an ordering
+# object is applied as they are.
 #
 # AMD predicts the fill of a factorization whose pivots stay on the diagonal. For a block
 # that `:auto` gives to AMD, `limit` receives the number of entries of its factors past
@@ -919,12 +918,6 @@ function _orderblocks!(limit::Vector{Int}, p::Vector{Int}, q::Vector{Int}, rowpo
         nblk = hi - lo + 1
         limit[b] = 0
         btol[b] = tolother
-        if ordering isa Function
-            nblk > 1 || continue
-            _userorder!(perm, ordering, A, p, q, lo, hi)
-            _permuteblock!(p, q, rowpos, perm, ptr, lo, hi)
-            continue
-        end
         nblk >= (ordering === :auto ? _ORDERING_MIN_BLOCK : 2) || continue
         # the pattern of the block, and its columns with a strong diagonal
         resize!(ptr, nblk + 1)
@@ -981,17 +974,18 @@ function _orderblocks!(limit::Vector{Int}, p::Vector{Int}, q::Vector{Int}, rowpo
 end
 
 # Throws unless `ordering`, the keyword of a factorization, names an ordering that it takes:
-# one of the symbols of the kind `Kind`, an ordering of that kind or, where `functions`, a
-# function. `Kind` is `SparseOrdering` for a factorization that takes both kinds, as
-# `sparselu` does: an ordering is of one of the two, and a `SparseOrdering` of neither has
-# no pattern that it could be handed. The error names the type of any other value and not
-# the value, which may be as long as the permutation that a caller means for `perm` or `q`.
+# one of the symbols of the kind `Kind` or an ordering of that kind. `Kind` is
+# `SparseOrdering` for a factorization that takes both kinds, as `sparselu` does: an
+# ordering is of one of the two, and a `SparseOrdering` of neither has no pattern that it
+# could be handed. The error names the type of any other value and not the value, which
+# may be as long as the permutation that a caller means for `perm` or `q`, and tells the
+# caller who passes a function to wrap it in an ordering.
 #
 # `:amd` and `:colamd` name the default ordering of a kind, and throw where there is none:
 # the natural order in its place can fill in many times over, which a caller who named an
 # ordering did not ask for. `:auto`, the choice of the solver, keeps the natural order
 # there. The test is whether an ordering of the kind exists, whichever package gives it.
-function check_ordering_keyword(ordering, ::Type{Kind}, functions::Bool) where {Kind<:SparseOrdering}
+function check_ordering_keyword(ordering, ::Type{Kind}) where {Kind<:SparseOrdering}
     if ordering isa Symbol && ordering in ordering_symbols(Kind)
         ordering === :amd && default_ordering(SymmetricOrdering) === nothing &&
             throw_ordering_unavailable(ordering, "SymmetricOrdering")
@@ -999,9 +993,8 @@ function check_ordering_keyword(ordering, ::Type{Kind}, functions::Bool) where {
             throw_ordering_unavailable(ordering, "ColumnOrdering")
         return nothing
     end
-    ((ordering isa Kind && ordering isa Union{SymmetricOrdering,ColumnOrdering}) ||
-        (functions && ordering isa Function)) && return nothing
-    throw_ordering_keyword(ordering, Kind, functions)
+    ordering isa Kind && ordering isa Union{SymmetricOrdering,ColumnOrdering} && return nothing
+    throw_ordering_keyword(ordering, Kind)
 end
 @noinline throw_ordering_unavailable(ordering::Symbol, kind::String) =
     throw(ArgumentError(LazyString("`ordering = :", ordering, "` names the default `SparseArrays.", kind,
@@ -1009,16 +1002,21 @@ end
 ordering_symbols(::Type{SparseOrdering}) = (:auto, :colamd, :amd, :natural)
 ordering_symbols(::Type{SymmetricOrdering}) = (:auto, :amd, :natural)
 ordering_symbols(::Type{ColumnOrdering}) = (:auto, :colamd, :natural)
-@noinline function throw_ordering_keyword(ordering, ::Type{Kind}, functions::Bool) where {Kind<:SparseOrdering}
+@noinline function throw_ordering_keyword(ordering, ::Type{Kind}) where {Kind<:SparseOrdering}
     symbols = join(map(s -> string(':', s), collect(ordering_symbols(Kind))), ", ")
-    kinds = Kind === SparseOrdering ? "SymmetricOrdering`, a `SparseArrays.ColumnOrdering" : string(nameof(Kind))
-    throw(ArgumentError(LazyString("the ordering must be one of ", symbols, functions ? ", a `SparseArrays." : " or a `SparseArrays.",
-        kinds, functions ? "` or a function, got " : "`, got ", ordering_keyword_given(ordering))))
+    kinds = Kind === SparseOrdering ? ", a `SparseArrays.SymmetricOrdering` or a `SparseArrays.ColumnOrdering`" :
+        string(" or a `SparseArrays.", nameof(Kind), "`")
+    # a function orders columns: it is wrapped in a `ColumnOrdering` where one is taken
+    wrapper = Kind === SymmetricOrdering ? "SymmetricOrdering" : "ColumnOrdering"
+    throw(ArgumentError(LazyString("the ordering must be one of ", symbols, kinds, ", got ",
+        ordering_keyword_given(ordering, wrapper))))
 end
-ordering_keyword_given(ordering::Symbol) = LazyString(":", ordering)
-ordering_keyword_given(ordering::AbstractVector) =
+ordering_keyword_given(ordering::Symbol, wrapper::String) = LazyString(":", ordering)
+ordering_keyword_given(ordering::AbstractVector, wrapper::String) =
     LazyString("a ", typeof(ordering), ": a permutation is not an ordering, and a factorization that takes one takes it as `perm` or `q`")
-ordering_keyword_given(ordering) = LazyString("a ", typeof(ordering))
+ordering_keyword_given(ordering::Function, wrapper::String) =
+    LazyString("a function: wrap it in a `SparseArrays.", wrapper, "`, a type with a method of `SparseArrays.ordering_permute!`, as the docstring of `SparseArrays.sparselu` shows")
+ordering_keyword_given(ordering, wrapper::String) = LazyString("a ", typeof(ordering))
 
 # the symmetric and column orderings that `ordering` takes, `nothing` for none
 _blockorderings(::Symbol) = (default_ordering(SymmetricOrdering), default_ordering(ColumnOrdering))
@@ -1129,21 +1127,6 @@ function _permuteblock!(p::Vector{Int}, q::Vector{Int}, rowpos::Vector{Int}, per
     copyto!(p, lo, perm, 1, nblk)
     @inbounds for t in lo:hi
         rowpos[p[t]] = t
-    end
-    return nothing
-end
-
-# the order that a function `ordering` gives the columns of the block lo:hi of A[p, q], into
-# `perm`
-function _userorder!(perm::Vector{Int}, ordering::F, A::AbstractSparseMatrixCSC, p::Vector{Int},
-                     q::Vector{Int}, lo::Int, hi::Int) where {F}
-    nblk = hi - lo + 1
-    order = ordering(A[p[lo:hi], q[lo:hi]])
-    order isa AbstractVector{<:Integer} && length(order) == nblk && isperm(order) ||
-        throw(ArgumentError(lazy"the ordering function must return a permutation of 1:$nblk for a block of $nblk columns"))
-    resize!(perm, nblk)
-    @inbounds for t in 1:nblk
-        perm[t] = Int(order[t])
     end
     return nothing
 end
@@ -1264,15 +1247,26 @@ Keywords:
   is loaded; without it `:auto` keeps every block in its natural order, and `:amd` and
   `:colamd`, which name an ordering that is not there, throw an `ArgumentError`. It may
   also be a `SparseArrays.SymmetricOrdering` or a `SparseArrays.ColumnOrdering`, applied
-  as AMD or COLAMD is to the pattern of a block, or a function, which is called on a block
-  as a sparse matrix `B`, and returns a permutation of `1:size(B, 2)`, the order of its
-  columns.
-  `:auto` leaves a block of fewer than 16 columns in its natural order; an ordering that
-  is named, by a symbol, an object or a function, is taken for every block of more than
-  one column. Either way the rows follow the columns, keeping the diagonal that `btfperm`
-  matched.
+  as AMD or COLAMD is to the pattern of a block. `:auto` leaves a block of fewer than 16
+  columns in its natural order; an ordering that is named, by a symbol or an object, is
+  taken for every block of more than one column. Either way the rows follow the columns,
+  keeping the diagonal that `btfperm` matched.
 * `prune`: `false` turns pruning off, which changes the work and the rounding, not the
   factorization.
+
+A function is not an ordering, and throws an `ArgumentError`. One that returns the order of
+the columns of a pattern is wrapped in a [`SparseArrays.ColumnOrdering`](@ref) by two
+definitions, and is then called for each block, with the pattern of the block as a
+`SparseMatrixCSC` stores it:
+
+```julia
+struct ByFunction{F} <: SparseArrays.ColumnOrdering; order::F; end
+SparseArrays.ordering_permute!(perm::Vector{Int}, ord::ByFunction, colptr::Vector{Int},
+                               rowval::Vector{Int}) = (perm .= ord.order(colptr, rowval); missing)
+
+fewest_first(colptr, rowval) = sortperm(diff(colptr))
+F = SparseArrays.sparselu(A; ordering = ByFunction(fewest_first))
+```
 
 Throws a `SingularException` when `A` is structurally or numerically singular, and an
 `ArgumentError` when its factors would hold more entries than the index type of `A` counts.
@@ -1307,7 +1301,7 @@ function _checkedsparselu(A::AbstractSparseMatrixCSC, tol::Union{Real,Nothing}, 
     checksquare(A)
     tol === nothing || 0 <= tol <= 1 ||
         throw(ArgumentError(lazy"the pivot tolerance must be in [0, 1], got $tol"))
-    check_ordering_keyword(ordering, SparseOrdering, true)
+    check_ordering_keyword(ordering, SparseOrdering)
     return _sparselu(A, tol === nothing ? nothing : Float64(tol), ordering, prune, check)
 end
 sparselu(A::SparseMatrixCSCView; tol::Union{Real,Nothing} = nothing,

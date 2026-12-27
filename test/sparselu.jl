@@ -74,12 +74,11 @@ end
     @test_throws SingularException sparselu(sparse(T[1 1; 1 1]))
 end
 
-@testset "sparselu: ordering by a function" begin
+@testset "sparselu: the keyword `ordering`" begin
     # an arrow pointing the wrong way fills in completely in its natural order; AMD and COLAMD
     # come with SuiteSparse.jl, and are tested there
     n = 40
     A = sparse([1:n; fill(1, n - 1); 2:n], [1:n; 2:n; fill(1, n - 1)], [fill(4.0, n); fill(1.0, 2n - 2)])
-    b = collect(1.0:n)
     @test nnz(sparselu(A; ordering=:natural).L) == n * (n + 1) ÷ 2
     @test_throws ArgumentError sparselu(A; ordering=:metis)
     # `:amd` and `:colamd` name an ordering, and throw where there is none, as without
@@ -89,10 +88,8 @@ end
     end
     # the error names the type of a value that is no ordering, and does not print a vector
     @test_throws r"got a Vector\{Int\d+\}: a permutation" lu(A; alg = SparseArrays.GenericSparseLU(), ordering = collect(1:n))
-    # a function orders each block: turning the arrow around by hand keeps the factors sparse
-    F = sparselu(A; ordering = B -> reverse(1:size(B, 2)))
-    @test nnz(F.L) == 2n - 1 && F \ b ≈ Matrix(A) \ b
-    @test_throws ArgumentError sparselu(A; ordering = B -> [1, 1])
+    # a function is not an ordering: the error says to wrap it in one
+    @test_throws "got a function: wrap it in a `SparseArrays.ColumnOrdering`" sparselu(A; ordering = B -> reverse(1:size(B, 2)))
 end
 
 @testset "sparselu: orderings through the interface" begin
@@ -119,7 +116,7 @@ end
         @test_throws MethodError sparselu(A; ordering = MockMethodlessOrdering())
         # an ordering of neither kind is refused, as the other factorizations refuse it,
         # rather than taken for the natural order
-        @test_throws "a `SparseArrays.ColumnOrdering` or a function, got a" sparselu(A; ordering = MockKindlessOrdering())
+        @test_throws "a `SparseArrays.SymmetricOrdering` or a `SparseArrays.ColumnOrdering`, got a" sparselu(A; ordering = MockKindlessOrdering())
     end
 end
 
@@ -227,7 +224,7 @@ end
     # by insertion, through the second halves of its buffers
     A = sparse(ones(60, 60) + 60I)
     scrambled = mod1.(7 .* (1:60), 60)
-    F = sparselu(A; ordering = B -> scrambled)
+    F = sparselu(A; ordering = MockGivenOrdering(scrambled))
     @test F.q == scrambled && F.L * F.U ≈ A[F.p, F.q]
     rows = [scrambled; zeros(Int, 60)]
     vals = Float64.(rows)

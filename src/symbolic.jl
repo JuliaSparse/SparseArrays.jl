@@ -415,7 +415,7 @@ end
 # take that default. Where there is none, `:auto` is the natural order and the name throws,
 # as any other value does, and as they do for `sparselu`.
 function whole_matrix_ordering(::Type{Kind}, ordering) where {Kind<:SparseOrdering}
-    check_ordering_keyword(ordering, Kind, false)
+    check_ordering_keyword(ordering, Kind)
     ordering isa Kind && return ordering
     return ordering === :natural ? nothing : default_ordering(Kind)
 end

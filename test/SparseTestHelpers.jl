@@ -12,7 +12,7 @@ export COMPREHENSIVE, STD_ELTYPES, itypes, core_itypes, eachvalue, pairwise,
     NonCSCSparse, LegacyCSC, ConcatArray, KeysVector, AllBut, MockTropical, Variable, Expression, Meters,
     DualNumber, MockSolver, MockFactorization, MockLU, MockQR, MockWidening,
     MockSymmetricOrdering, MockColumnOrdering, MockMethodlessOrdering, MockKindlessOrdering,
-    has_default_ordering,
+    MockGivenOrdering, has_default_ordering,
     MockSymmetricSolver, MockWorkspace, OneSided, Tagged, CustomType, UndefElt, Positive,
     check_trisolve, check_scalar_broadcast, allocated_bytes,
     show_plain, show_contents,
@@ -456,6 +456,12 @@ function SparseArrays.ordering_permute!(perm::Vector{Int}, ord::MockSymmetricOrd
 end
 SparseArrays.ordering_permute!(perm::Vector{Int}, ::MockColumnOrdering, colptr::Vector{Int}, rowval::Vector{Int}) =
     (mockorder!(perm, colptr, rowval); missing)
+# A column ordering that takes the columns of a block in the order it holds
+struct MockGivenOrdering <: SparseArrays.ColumnOrdering
+    order::Vector{Int}
+end
+SparseArrays.ordering_permute!(perm::Vector{Int}, ord::MockGivenOrdering, colptr::Vector{Int}, rowval::Vector{Int}) =
+    (copyto!(perm, ord.order); missing)
 
 # A dual number of forward-mode automatic differentiation, the value `v` with its derivative
 # `d`: a `Real` that is not an `AbstractFloat` and whose `float` is itself, as
