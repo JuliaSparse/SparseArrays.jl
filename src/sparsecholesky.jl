@@ -86,6 +86,13 @@ a dense or a sparse `B`, and `ldiv!(x, F, b; workspace)` with the workspace that
 `logdet(F)` and `logabsdet(F)` are those of `A`; `det(F)` is the product of the pivots,
 which is exact for a matrix of rationals.
 
+`nnz(F)`, `diag(F)` and `sparse(F)` are what CHOLMOD's factorization gives for them.
+`nnz(F)` is the number of entries of `F.L`, with its diagonal. `diag(F)` is a copy of the
+pivots in the order of the factorization: the diagonal of `F.D`, or of `F.L` for a Cholesky
+factorization. `sparse(F)` is the matrix `A` again, in its own order and with both
+triangles, as the product of the factors: it has their rounding, stores the entries that
+filled in, and costs the arithmetic of that product, which is more than a solve.
+
 A factorization that met a zero pivot, or for Cholesky a pivot that is not positive, which
 `ldlt(A; check = false)` and `cholesky(A; check = false)` return rather than throwing, has
 `issuccess(F) == false`: its factors are those of the leading rows and columns before the
@@ -98,9 +105,11 @@ does not, and the factors then hold values that are not finite. For Cholesky a p
 not positive fails, which a NaN is not, so that `isposdef` is `false` for a matrix with one;
 an infinite pivot does not.
 
-`ldlt!(F, A)` and `cholesky!(F, A)` factorize another matrix in `F`, whichever kind it held.
-Where `A` has the pattern of the matrix that `F` factorized, they keep the order, the
-analysis of the pattern and the arrays of the factors, and compute only their values.
+`ldlt!(F, A)` and `cholesky!(F, A)` factorize another matrix of the size of `F` in `F`,
+whichever kind it held, and throw a `DimensionMismatch` for one of another size, as
+CHOLMOD's do. Where `A` has the pattern of the matrix that `F` factorized, they keep the
+order, the analysis of the pattern and the arrays of the factors, and compute only their
+values.
 Otherwise they order and analyze `A` anew, as with `reuse_symbolic = false` or a given
 `perm` or `ordering`, by the `ordering` that the call names or else, with `:auto`, by the
 last one named, at the factorization or since. An order given as `perm`, or found by an
@@ -177,6 +186,21 @@ function LinearAlgebra.isposdef(F::SparseCholesky)
     issuccess(F) || return false
     getfield(F, :is_ldlt) || return true
     return getfield(F, :is_hermitian) && all(pivot -> real(pivot) > 0, getfield(F, :diagonal))
+end
+
+# What CHOLMOD's factorization gives under these names, so that code written for one runs
+# with the other: the number of entries of L, with its diagonal; a copy of the pivots, in
+# the order of the factorization; and the matrix factorized, in its own order, as the
+# product of its factors, which a factorization that failed does not have.
+nnz(F::SparseCholesky) = nnz(getfield(F, :lower))
+LinearAlgebra.diag(F::SparseCholesky) = copy(getfield(F, :diagonal))
+function sparse(F::SparseCholesky)
+    check_success(F)
+    lower = getfield(F, :lower)
+    left = getfield(F, :is_ldlt) ? lower * Diagonal(getfield(F, :diagonal)) : lower
+    product = getfield(F, :is_hermitian) ? left * adjoint(lower) : left * transpose(lower)
+    position = invperm(getfield(F, :p))
+    return permute(product, position, position)
 end
 
 function Base.show(io::IO, mime::MIME"text/plain", F::SparseCholesky)
@@ -436,6 +460,18 @@ hermitian_pivot(::typeof(identity), pivot) = pivot
 wrapper_conj(::Hermitian) = conj
 wrapper_conj(::Symmetric) = identity
 
+# A symmetric matrix that is not Hermitian has a factorization L D Lᵀ only where the product
+# of its elements commutes, which is known of real and complex numbers alone: for another
+# eltype the kernel computes factors whose product is not the matrix, without an error. Its
+# Hermitian form L D Lᴴ needs no such product, so `Hermitian` is the wrapper to point to.
+check_symmetric_eltype(::Hermitian) = nothing
+check_symmetric_eltype(::Symmetric{<:Union{Real,Complex}}) = nothing
+check_symmetric_eltype(A::Symmetric) = throw_symmetric_eltype(eltype(A))
+@noinline throw_symmetric_eltype(::Type{T}) where {T} =
+    throw(ArgumentError(LazyString("the `ldlt` factorization of a symmetric, non-Hermitian matrix, ",
+        "L*D*transpose(L), requires real or complex numbers, whose multiplication commutes, but the ",
+        "element type is ", T, ". Wrap a Hermitian matrix in `Hermitian` for its factorization L*D*L'.")))
+
 # The keyword `shift` of a factorization of A + shift*I, as the kernel takes it: in the
 # eltype `Tv` of the factorization, or `nothing` for none, which adds nothing to a pivot.
 cholesky_shift(::Type{Tv}, shift::Real) where {Tv} = iszero(shift) ? nothing : convert(Tv, shift)
@@ -448,6 +484,7 @@ named_ordering(perm, ordering) = perm === nothing && ordering isa Symbol ? order
 # otherwise, with the columns in the order that the keywords `perm` and `ordering` give.
 function cholesky_factorize(A::HermOrSym{<:Any,<:AbstractSparseMatrixCSC{<:Any,Ti}}, ::Type{Tv},
                             is_ldlt::Bool, perm, ordering, shift::Real) where {Tv,Ti}
+    check_symmetric_eltype(A)
     n = size(A, 1)
     shift_entry = cholesky_shift(Tv, shift)
     order = symmetric_factor_order(A, perm, ordering)
@@ -467,22 +504,24 @@ end
 # a real `Symmetric` matrix is Hermitian
 acts_hermitian(A::HermOrSym) = A isa Hermitian || eltype(A) <: Real
 
-# The factorization of `A + shift*I` in `F`, in the eltype and index type of `F`. With
-# `reuse_symbolic` and neither `perm` nor `ordering`, `F` keeps its order. A matrix with the
-# pattern that `F` analyzed then takes that analysis as it is; one whose L has the same tree
-# and column counts takes the arrays of `F` too; one of another size or pattern is ordered
-# anew, by the ordering that the caller named last. Everything that can throw for `A` is
-# computed before `F` changes.
+# The factorization of `A + shift*I` in `F`, in the eltype and index type of `F`, for an `A`
+# of the size of `F`. With `reuse_symbolic` and neither `perm` nor `ordering`, `F` keeps its
+# order. A matrix with the pattern that `F` analyzed then takes that analysis as it is; one
+# whose L has the same tree and column counts takes the arrays of `F` too; one of another
+# pattern is ordered anew, by the ordering that the caller named last. Everything that can
+# throw for `A` is computed before `F` changes.
 function cholesky_refactorize!(F::SparseCholesky{Tv,Ti}, A::HermOrSym{<:Any,<:AbstractSparseMatrixCSC},
                                is_ldlt::Bool, perm, ordering, reuse_symbolic::Bool,
                                shift::Real) where {Tv,Ti}
     n = checksquare(A)
+    n == size(F, 1) || throw_refactorize_size(is_ldlt, size(A), size(F))
+    check_symmetric_eltype(A)
     shift_entry = cholesky_shift(Tv, shift)
     # a call that names no order, with `ordering = :auto`, leaves the ordering that `F` keeps
     # as it is
     unnamed = perm === nothing && ordering === :auto
     named = unnamed ? getfield(F, :ordering) : named_ordering(perm, ordering)
-    keep_order = reuse_symbolic && unnamed && n == size(F, 1)
+    keep_order = reuse_symbolic && unnamed
     order = keep_order ? convert(Vector{Int}, getfield(F, :p)) :
             unnamed ? symmetric_factor_order(A, nothing, named) : symmetric_factor_order(A, perm, ordering)
     colptr, rowval, nzval = permuted_upper_triangle(A, order, Tv)
@@ -524,6 +563,12 @@ function cholesky_refactorize!(F::SparseCholesky{Tv,Ti}, A::HermOrSym{<:Any,<:Ab
     setfield!(F, :ordering, named)
     return F
 end
+# a factorization that became one of a matrix of another size is more likely a mistake than
+# a wish, and CHOLMOD's refuses it too
+@noinline function throw_refactorize_size(is_ldlt::Bool, matrix_size, factor_size)
+    f = is_ldlt ? "ldlt" : "cholesky"
+    throw(DimensionMismatch(lazy"`$(f)!` factorizes a matrix of the size of the factorization, $factor_size, but the matrix has size $matrix_size. Compute a new factorization with `$f`."))
+end
 
 
 # ---- The solvers of `ldlt` and `cholesky` ----
@@ -539,8 +584,10 @@ SuiteSparse.jl is not loaded, or a complex `Symmetric` one.
 [`SparseArrays.SparseCholesky`](@ref), the factorization `A[p, p] = L * D * L'` without
 pivoting, in the element type of `oneunit(eltype(A)) / oneunit(eltype(A))`: that of a matrix
 of rationals is exact. A complex matrix wrapped in `Symmetric` is factorized as
-`L * D * transpose(L)`. Only the triangle that a `Symmetric` or `Hermitian` wrapper reads is
-used.
+`L * D * transpose(L)`, which requires a multiplication that commutes: a `Symmetric` matrix
+of an element type that is neither real nor complex throws an `ArgumentError`, and
+`Hermitian` is the wrapper for it, as for dense `bunchkaufman`. Only the triangle that a
+`Symmetric` or `Hermitian` wrapper reads is used.
 
 The keywords are `check`, `shift`, a real number for which `A + shift*I` is factorized
 instead of `A`, as CHOLMOD's `ldlt` takes it, `perm`, a permutation vector to use as the

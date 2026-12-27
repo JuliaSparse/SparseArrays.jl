@@ -49,14 +49,17 @@ end
     b = BigFloat.(1:16)
     @test @inferred(F \ b) ≈ D \ b
     @test det(F) ≈ det(D)
+    # what CHOLMOD's factorization gives too: the entries of L, the pivots and the matrix again
+    @test nnz(F) == nnz(L) && diag(F) == F.D.diag && mismatch(sparse(F), D; approx=true) === nothing
     # a zero pivot throws, or with `check = false` gives a factorization that failed
     Z = sparse(BigFloat[0 1; 1 0])
     @test_throws ZeroPivotException(1) ldlt(Z)
     G = ldlt(Z; check=false)
     @test !issuccess(G)
     @test_throws ZeroPivotException(1) G \ b[1:2]
-    # `ldlt!` factorizes another matrix in the same object
-    @test ldlt!(G, A) === G && G \ b ≈ D \ b
+    # `ldlt!` factorizes another matrix of that size in the same object
+    T = sparse(BigFloat[2 1; 1 -3])
+    @test ldlt!(G, T) === G && G \ b[1:2] ≈ Matrix(T) \ b[1:2]
     # `shift` factorizes `A + shift*I`
     @test ldlt(A; shift=2) \ b ≈ (D + 2I) \ b
     @test_throws "takes the keywords `check`, `shift`, `perm` and `ordering` of `ldlt`, not `tol`" ldlt(A; tol=1)
@@ -95,6 +98,10 @@ end
     F = @inferred ldlt(A; alg)
     @test F isa SparseCholesky{Rational{BigInt},Int} && F.L * F.D * F.L' == A[F.p, F.p]
     @test det(F) == det(Matrix(A)) && F \ (A * (1:16)) == 1:16
+    # `sparse(F)` is in the order of the matrix, with its index type, and `diag(F)` is a copy
+    A32 = SparseMatrixCSC{Rational{BigInt},Int32}(A)
+    F = ldlt(A32; alg, perm=mod1.(7 .* (1:16), 16))
+    @test mismatch(sparse(F), Matrix(A); Ti=Int32) === nothing && diag(F) !== F.D.diag
     @test ldlt(indefinite(Int); alg) isa SparseCholesky{Float64,Int}
     X = indefinite(DualNumber)
     @test ldlt(X) \ DualNumber.(1:16) ≈ Matrix(X) \ DualNumber.(1:16)
@@ -115,7 +122,7 @@ end
     Sd = Matrix(S)
     F = @inferred ldlt(S)
     @test F isa SparseCholesky{ComplexF64,Int} && F.L * F.D * transpose(F.L) ≈ Sd[F.p, F.p]
-    @test F.U == transpose(F.L) && !isreal(F.D) && det(F) ≈ det(Sd)
+    @test F.U == transpose(F.L) && !isreal(F.D) && det(F) ≈ det(Sd) && sparse(F) ≈ Sd
     @test F \ b ≈ Sd \ b && F' \ b ≈ Sd' \ b && transpose(F) \ b ≈ Sd \ b
     @test occursin("L * D * transpose(L)", show_plain(F))
     # a solve with a workspace does not allocate
@@ -143,10 +150,20 @@ end
     F = ldlt(Z; alg, shift=1 // 2)
     @test F.L * F.D * F.L' == (Z + I // 2)[F.p, F.p]
     @test ldlt!(F, Z; shift=2) === F && F.L * F.D * F.L' == (Z + 2I)[F.p, F.p]
-    # the conjugate of a matrix is solved with through its factors only for real and complex
-    # numbers, whose product commutes
-    N = ldlt(Symmetric(opcount_sparse(sparse([4.0 1; 1 3]))))
-    @test_throws "only for real and complex numbers" N' \ OpCount.([1.0, 2.0])
+    # The symmetric form requires a multiplication that commutes, which is known of real and
+    # complex numbers alone: a `Symmetric` matrix of another eltype is refused, by `ldlt!`
+    # before it writes, and the Hermitian form is exact for it. The conjugate of a matrix is
+    # solved with through its factors for those numbers only too.
+    Quaternion = quaternion_type()
+    Q = sparse(reshape(Quaternion.(eachcol(fixturedense(Float64, 9, 4))...), 3, 3))
+    H = Hermitian(Q + Q' + 40I)
+    N = ldlt(H)
+    L = N.L
+    @test maximum(abs, L * N.D * L' - H[N.p, N.p]) < 1e-12
+    @test_throws "requires real or complex numbers" ldlt(Symmetric(Q))
+    @test_throws "Wrap a Hermitian matrix in `Hermitian`" ldlt!(N, Symmetric(Q))
+    @test N.L === L && issuccess(N)
+    @test_throws "only for real and complex numbers" transpose(N) \ Quaternion.(1.0:3, 0, 0, 0)
     # the default solver is inferred for either wrapper
     @test @inferred(SparseArrays._defaultsolver(ldlt, typeof(Symmetric(C)))) === alg
     @test propertynames(F) == (:L, :U, :D, :p, :info)
@@ -179,6 +196,9 @@ end
     @test (L * F.D * L')[1:2, 1:2] == A[1:2, 1:2]
     @test_throws ZeroPivotException(3) det(F)
     @test_throws ZeroPivotException(3) logabsdet(F)
+    # it has its pivots and its pattern, and no matrix
+    @test diag(F) == [2, 1 // 2, 0, 0] && nnz(F) == nnz(L)
+    @test_throws ZeroPivotException(3) sparse(F)
     @test_throws ZeroPivotException(3) F \ sparse([1, 2, 3, 4])
     @test startswith(show_plain(F), "Failed factorization")
     # the exception names the row and column of the matrix, and `F.info` the position in `F.p`
@@ -228,8 +248,14 @@ end
     @test_throws "`reuse_symbolic` of `ldlt!`, not `tol`" ldlt!(F, A; tol=1)
     # `F` keeps its element type: a matrix of a wider one is converted to it
     @test ldlt!(ldlt(indefinite(Float32); alg=GenericSparseLDLt()), indefinite(Float64)) isa SparseCholesky{Float32,Int}
+    # a matrix of another size is refused whatever the keywords, as CHOLMOD refuses it, and
+    # leaves the factorization as it was
+    @test_throws DimensionMismatch ldlt!(F, sparse(BigFloat[2 1; 1 3]))
+    @test_throws "of the size of the factorization, (16, 16)" ldlt!(F, T[1:15, 1:15]; reuse_symbolic=false)
+    @test F.L === L && F \ b ≈ D \ b
     # a zero pivot leaves it failed
-    Z = sparse(BigFloat[0 1; 1 0])
+    Z = copy(A)
+    Z[1, 1] = 0
     @test_throws ZeroPivotException(1) ldlt!(F, Z)
     @test !issuccess(F) && !issuccess(ldlt!(F, Z; check=false))
     # the arrays that `F.L` and `F.D` hand out are checked before they are written or read
