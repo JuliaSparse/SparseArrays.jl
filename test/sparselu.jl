@@ -335,8 +335,9 @@ end
         # what is refused is refused before `F` changes: an entry that does not convert, a
         # keyword, and a structurally singular matrix
         @test_throws InexactError lu!(F, im * C)
-        @test_throws "`reuse_symbolic` of `lu!`, not `q`" lu!(F, C; q = 1:n)
+        @test_throws "`reuse_symbolic` of `lu!`, not `control`" lu!(F, C; control = zeros(20))
         @test_throws ArgumentError lu!(F, C; tol = 2)
+        @test_throws ArgumentError lu!(F, C; q = n:-1:1, ordering = :natural)
         @test_throws SingularException lu!(F, spzeros(n, n))
         @test F \ b ≈ Matrix(C) \ b
         # `F` keeps its types: a matrix of other ones is converted
@@ -347,6 +348,10 @@ end
         @test lu!(P, sparse([4.0 1; 3.9 4])).p == [1, 2] && lu!(P, sparse([4.0 1; 4.1 4])).p == [2, 1]
         @test lu!(P, sparse([0.5 1; 4 4]); tol = 0.1, reuse_symbolic = false).p == [1, 2]
         @test lu!(P, sparse([0.5 1; 4 4]); ordering = :natural).p == [1, 2]
+        # an order of the columns is that of the factorization, and of the later ones of a
+        # matrix with that pattern
+        @test lu!(F, C; q = n:-1:1).q == n:-1:1 && F \ b ≈ Matrix(C) \ b
+        @test lu!(F, sparse(B')).q == n:-1:1 && lu!(F, C; reuse_symbolic = false).q != n:-1:1
         # a factorization of a structurally singular matrix fails whatever its pivots round to
         unmatched = sparse([1.0 2 0; 3 4 0; 0 0 0])
         Z = lu(unmatched; alg, check = false)
@@ -559,6 +564,44 @@ end
 end
 end
 
+@testset "lu with the columns in the order `q`" begin
+    alg = SparseArrays.GenericSparseLU()
+    # a block triangular matrix is factorized as one block, its columns in the order `q`
+    A = sparse([4.0 1 0 0 2; 1 4 1 0 0; 0 1 4 0 1; 0 0 0 3 1; 0 0 0 0 5])
+    q = [5, 2, 1, 4, 3]
+    F = @inferred lu(A; alg, q)
+    @test F isa SparseLU{Float64,Int} && F.q == q && getfield(F, :blockptr) == [1, 6]
+    @test F.L * F.U ≈ A[F.p, F.q] && F \ (A * (1:5)) ≈ 1:5
+    # the diagonal entry of `A` is the pivot of each column where it passes `tol`
+    @test F.p == q
+    P = sparse([0.01 1; 1 1])
+    @test lu(P; alg, q = [1, 2]).p == [2, 1] && lu(P; alg, q = [1, 2], tol = 0.001).p == [1, 2]
+    # `q` is given in place of an ordering, and is checked before anything is factorized
+    @test_throws "pass one of them" lu(A; alg, q, ordering = :natural)
+    @test_throws "`q` must be a permutation of 1:5" lu(A; alg, q = [1, 2, 3, 4])
+    @test_throws "`q` must be a permutation of 1:5" lu(A; alg, q = [0, 1, 2, 3, 4])
+    @static if COMPREHENSIVE
+        # it is the default `lu` of an eltype that no other solver takes, in the index type
+        A32 = SparseMatrixCSC{BigFloat,Int32}(A)
+        F32 = lu(A32; q = Int32.(q))
+        @test F32 isa SparseLU{BigFloat,Int32} && F32.q == q && F32 \ (A * (1:5)) ≈ 1:5
+        @test_throws "as a vector of integers" lu(A; alg, q = (5, 2, 1, 4, 3))
+        # a structurally singular matrix fails as without `q`, though nothing matched its
+        # columns to rows, and a numerically singular one at its zero pivot
+        S = sparse([0.6 0.7 0.1; 0.2 0 0; 0.7 0 0])
+        @test_throws SingularException(3) lu(S; alg, q = [3, 1, 2])
+        G = lu(S; alg, q = [3, 1, 2], check = false)
+        @test !issuccess(G) && G.q == [3, 1, 2]
+        S = sparse([1.0 2 0; 2 4 0; 0 0 1])
+        @test_throws SingularException(2) lu(S; alg, q = [3, 1, 2])
+        # a column that stores a row twice throws, and an empty matrix has an empty order
+        S = SparseMatrixCSC(2, 2, [1, 3, 4], [1, 1, 2], [1.0, 2, 3])
+        @test_throws "stores row 1 twice" lu(S; alg, q = [2, 1])
+        S = spzeros(0, 0)
+        @test lu(S; alg, q = Int[]).q == Int[]
+    end
+end
+
 @testset "lu of an eltype that no solver takes, $T" for T in (DualNumber, (@static COMPREHENSIVE ? (BigFloat, Complex{BigFloat}) : ())...)
     # A[p, q] = LU in exact arithmetic, with the first pivot below the diagonal and fill-in
     # that cancels; the derivative of a `DualNumber` entry is its row
@@ -602,8 +645,10 @@ end
         @test_throws SingularException(2) lu(S)
         @test !issuccess(lu(S; check = false))
         @test S == sparse(T[1 1; 1 1])
-        # the keywords of UMFPACK are not taken
-        @test_throws "`GenericSparseLU` takes the keywords" lu(A; q = [1, 2, 3, 4])
+        # `q` is taken as UMFPACK takes it, and its other keywords are not
+        Fq = lu(A; q = [3, 1, 4, 2])
+        @test Fq.q == [3, 1, 4, 2] && mismatch(Fq.L * Fq.U, Matrix(A)[Fq.p, Fq.q]; approx=true) === nothing
+        @test_throws "`GenericSparseLU` takes the keywords" lu(A; control = zeros(20))
         # an abstract eltype takes the eltype of its values
         N = SparseMatrixCSC{Number}(A)
         @test lu(N) isa SparseLU{T}

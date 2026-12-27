@@ -10,7 +10,8 @@
 #
 # Names: `_sptrisolve` is the triangular solve with a sparse right-hand side; `_gplu!` factors
 # the diagonal blocks a column at a time into a `GPState`, `_sparselu` orders and factors a
-# matrix into a `SparseLU`;
+# matrix into a `SparseLU`, and `orderedsparselu` factors it with its columns in the order
+# that the caller gives;
 # `lu_refactorize!` factors another matrix in a `SparseLU`: `lu_values!` computes the values
 # of its factors with the pivots it has, and `lu_repivot!` chooses pivots again from a block on;
 # `_lusolve!` solves with a `SparseLU` in place for a dense right-hand side and `_lusolve`
@@ -225,9 +226,11 @@ end
 # matrix with `lu!`: the pattern `colptr`, `rowval` of the matrix `A` that was analyzed, as
 # `A` stored it, which tells whether another matrix has it; the pivot tolerance `blocktol`
 # of each diagonal block, none for a matrix whose blocks all have one column; the column
-# `structural` of `A` that the matching left unmatched, or 0; and the `tol` and the
+# `structural` of `A` that the matching left unmatched, or 0; the `tol` and the
 # `ordering` that the caller named, `nothing` and `:auto` for none, by which a matrix of
-# another pattern is ordered and factorized. Nothing writes it, and a new one replaces it.
+# another pattern is ordered and factorized; and whether the caller gave the order of the
+# columns itself, as `q`, which belongs to that pattern. Nothing writes it, and a new one
+# replaces it.
 struct LUSymbolic{Ti<:Integer}
     colptr::Vector{Ti}
     rowval::Vector{Ti}
@@ -235,13 +238,14 @@ struct LUSymbolic{Ti<:Integer}
     structural::Int
     tol::Union{Float64,Nothing}
     ordering::Symbol
+    given::Bool
 end
 function LUSymbolic{Ti}(A::AbstractSparseMatrixCSC, blocktol::Vector{Float64}, structural::Int,
-                        tol::Union{Float64,Nothing}, ordering) where {Ti}
+                        tol::Union{Float64,Nothing}, ordering, given::Bool = false) where {Ti}
     colptr = getcolptr(A)
     stored = Int(colptr[size(A, 2) + 1]) - 1
     return LUSymbolic{Ti}(Vector{Ti}(colptr), Vector{Ti}(view(rowvals(A), 1:stored)), blocktol,
-                          structural, tol, ordering isa Symbol ? ordering : :auto)
+                          structural, tol, ordering isa Symbol ? ordering : :auto, given)
 end
 
 """
@@ -270,10 +274,11 @@ pivot is kept while it passes the pivot test of [`SparseArrays.sparselu`](@ref) 
 the other candidates of its column; where one fails, the pivots of its block and of the
 later ones are chosen again, by that test, with the pivot that `F` had in the place of the
 diagonal entry. A matrix of another pattern is ordered and factorized anew, as is any
-matrix with `reuse_symbolic = false` or a named `ordering`, and one whose new pivots fill
-the factors well beyond those that `F` has, unless the order of the columns was named. The
-`tol` and the `ordering` that a call of `lu` or `lu!` names are those of the later calls of
-`lu!` that name none. A matrix of another size throws a `DimensionMismatch`.
+matrix with `reuse_symbolic = false`, a named `ordering` or an order of the columns `q`,
+and one whose new pivots fill the factors well beyond those that `F` has, unless the
+caller named the order of the columns. The `tol` and the `ordering` that a call of `lu` or
+`lu!` names are those of the later calls of `lu!` that name none; a `q` belongs to one
+pattern. A matrix of another size throws a `DimensionMismatch`.
 
 If `lu!` throws, `F` is as it was where the error is found before the arithmetic: for
 another size, a keyword, an entry that does not convert, a structurally singular matrix,
@@ -1344,13 +1349,21 @@ type with division, and the default solver of `lu` for a matrix that no other so
 such as one of `BigFloat`, of dual numbers or with `Int16` indices, also wrapped in
 `Symmetric` or `Hermitian`. `lu(A; alg = SparseArrays.GenericSparseLU())` returns the
 [`SparseArrays.SparseLU`](@ref) that [`SparseArrays.sparselu`](@ref)`(A)` does, and takes its
-keywords and `check` and `allowsingular`. With `check = false` or `allowsingular = true`, a
-singular matrix gives a factorization with a zero on the diagonal of `U` rather than an
+keywords and `check`, `allowsingular` and `q`. With `check = false` or `allowsingular = true`,
+a singular matrix gives a factorization with a zero on the diagonal of `U` rather than an
 error; a structurally singular one is then factored as one block, ordered to reduce fill as a
 block is, and fails even where rounding leaves its pivots nonzero. A rectangular matrix
 throws a `DimensionMismatch`; `qr` factorizes one. `lu!(F, A)` factorizes another matrix in
 `F`, with these keywords and `reuse_symbolic`, and for a matrix with the pattern of the one
 that `F` was computed from computes the values of the factors alone.
+
+`q` is the order of the columns, a permutation of `1:size(A, 2)`: column `q[k]` is the `k`-th
+to be factorized, and `F.q == q`. The matrix is then factorized as one block, without the
+block triangular form and without a fill-reducing ordering, which `q` stands for, so it is
+given with the default `ordering` only. In each column the diagonal entry of `A` is the pivot
+when it is at least `tol` times the largest candidate, 0.1 by default. UMFPACK, the solver
+of `lu` for a `Float64` or `ComplexF64` matrix once SuiteSparse.jl is loaded, starts from
+`q` and may return another order.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
@@ -1370,13 +1383,69 @@ sparse_matrixtype(::typeof(lu), ::GenericSparseLU, ::Type{MT}) where {MT<:Sparse
     isconcretetype(eltype(MT)) ? MT : nothing
 function sparse_factorize(f::typeof(lu), alg::GenericSparseLU, A::SparseMatrixCSC; check::Bool = true,
                           allowsingular::Bool = false, tol::Union{Real,Nothing} = nothing,
-                          ordering::Union{Symbol,Function,SparseOrdering} = :auto, prune::Bool = true, kws...)
-    isempty(kws) || throw_solver_keywords(f, alg, kws, (:check, :allowsingular, :tol, :ordering, :prune))
+                          ordering::Union{Symbol,Function,SparseOrdering} = :auto, prune::Bool = true,
+                          q = nothing, kws...)
+    isempty(kws) || throw_solver_keywords(f, alg, kws, (:check, :allowsingular, :tol, :ordering, :prune, :q))
     m, n = size(A)
     m == n || throw(DimensionMismatch(lazy"`GenericSparseLU` factorizes a square matrix, not a $m×$n one; `qr` factorizes a rectangular one"))
-    check && !allowsingular && return sparselu(A; tol, ordering, prune)
     # `allowsingular` makes a singular matrix a success, so `check` throws for none
+    q === nothing || return orderedsparselu(A, q, tol, ordering, prune, check && !allowsingular)
+    check && !allowsingular && return sparselu(A; tol, ordering, prune)
     return _checkedsparselu(A, tol, ordering, prune, false)
+end
+
+# The factorization of `A` with its columns in the order `q` that the caller gives `lu`: one
+# block, with no block triangular form and no fill-reducing ordering, so that `F.q == q`.
+# The rows start in the order of the columns, so that the entry that the pivot test prefers
+# in a column is the diagonal entry of `A`, at the tolerance of a block that no symmetric
+# ordering orders. Without a block triangular form nothing has matched the columns to rows,
+# so a maximum matching tells a structurally singular matrix, which fails as in `_sparselu`.
+function orderedsparselu(A::AbstractSparseMatrixCSC{TvA,Ti}, q, tol::Union{Real,Nothing}, ordering,
+                         prune::Bool, check::Bool) where {TvA,Ti}
+    require_one_based_indexing(A)
+    n = checksquare(A)
+    order = givencolumnorder(q, ordering, n)
+    checksparselukeywords(tol, ordering)
+    checkdistinctrows(A)
+    Tv = typeof(oneunit(TvA) / oneunit(TvA))
+    structural = something(findfirst(iszero, _maxmatching(A)[2]), 0)
+    check && structural != 0 && throw(LinearAlgebra.SingularException(structural))
+    rowpos = invperm(order)
+    bp = n == 0 ? [1] : [1, n + 1]
+    S = GPState{Tv,Ti}(n, n, nnz(A))
+    crow, cval = _columnbuffers(A)
+    named = tol === nothing ? nothing : Float64(tol)
+    btol = fill(named === nothing ? _TOL_OTHER : named, length(bp) - 1)
+    _gplu!(S, A, rowpos, bp, 1, [0], btol, prune, order, crow, cval, check)
+    lower, upper, pinv = _gpfinish!(S)
+    p = Vector{Ti}(undef, n)
+    @inbounds for i in 1:n
+        p[pinv[i]] = order[i]
+    end
+    return _sparselu(lower, upper, p, convert(Vector{Ti}, order), bp,
+                     LUSymbolic{Ti}(A, btol, structural, named, :auto, true))
+end
+# The order `q` of the `n` columns that a caller gives `lu`, as a `Vector{Int}` checked to
+# be a permutation of `1:n`. It is the order itself, and `ordering` a way to find one, so a
+# caller gives one of the two.
+function givencolumnorder(q, ordering, n::Int)
+    ordering === :auto ||
+        throw(ArgumentError("`q` is the order of the columns itself, and `ordering` a way to find one: pass one of them"))
+    q isa AbstractVector{<:Integer} ||
+        throw(ArgumentError(lazy"`q` must be a permutation of 1:$n as a vector of integers, not a $(typeof(q))"))
+    require_one_based_indexing(q)
+    order = Vector{Int}(undef, n)
+    valid = length(q) == n
+    if valid
+        for k in 1:n
+            valid = 1 <= q[k] <= n
+            valid || break
+            order[k] = Int(q[k])
+        end
+    end
+    valid && _isperm!(Int[], order, n) ||
+        throw(ArgumentError(lazy"`q` must be a permutation of 1:$n, the order of the $n columns of the matrix"))
+    return order
 end
 
 # A structurally singular matrix, which has no block triangular form, throws before any
@@ -1541,11 +1610,11 @@ end
 # still pass are taken again, and gives `F` new arrays for its factors. Every pivot therefore
 # passes the test of `sparselu`, with the pivot that `F` had in the place of the diagonal.
 #
-# A matrix of another pattern, or any matrix with `reuse_symbolic = false` or a named
-# `ordering`, is factorized as `sparselu` does, by `lu_analyze!`, with the `tol` and the
-# `ordering` of the call, or else those that `F` was computed with, and `F` takes the arrays
-# of that factorization. So is a matrix whose new pivots fill the factors well beyond those
-# that `F` has.
+# A matrix of another pattern, or any matrix with `reuse_symbolic = false`, a named
+# `ordering` or a `q`, is factorized as `sparselu` does, or as `lu` does with `q`, by
+# `lu_analyze!`, with the `tol` and the `ordering` of the call, or else those that `F` was
+# computed with, and `F` takes the arrays of that factorization. So is a matrix whose new
+# pivots fill the factors well beyond those that `F` has.
 #
 # Everything that can be refused is checked before `F` is written: the size, the keywords,
 # that the entries convert to the element type of `F`, and that the matrix is structurally
@@ -1554,22 +1623,22 @@ end
 # task is interrupted. A zero pivot does not stop the arithmetic: `F` becomes the failed
 # factorization that `check = false` returns, and then, with `check`, the call throws.
 function lu_refactorize!(F::SparseLU{Tv,Ti}, A::SparseMatrixCSC, tol::Union{Float64,Nothing},
-                         ordering, prune::Bool, reuse_symbolic::Bool, check::Bool) where {Tv,Ti}
+                         ordering, prune::Bool, reuse_symbolic::Bool, check::Bool, q) where {Tv,Ti}
     n = size(F, 1)
     size(A) == (n, n) ||
         throw(DimensionMismatch(lazy"`lu!` factorizes a matrix of the size of the factorization, $n×$n, not a $(size(A, 1))×$(size(A, 2)) one; `lu` computes a new factorization"))
     # in the types of `F`: an entry that does not convert throws here
     B = A isa SparseMatrixCSC{Tv,Ti} ? A : convert(SparseMatrixCSC{Tv,Ti}, A)
     symbolic = getfield(F, :symbolic)
-    reuse_symbolic && ordering === :auto && samepattern(B, symbolic) ||
-        return lu_analyze!(F, B, tol, ordering, prune, check)
+    reuse_symbolic && ordering === :auto && q === nothing && samepattern(B, symbolic) ||
+        return lu_analyze!(F, B, tol, ordering, prune, check, q)
     structural = symbolic.structural
     check && structural != 0 && throw(LinearAlgebra.SingularException(structural))
     blocktol = symbolic.blocktol
     if tol !== nothing && tol !== symbolic.tol
         blocktol = fill(tol, length(blocktol))
         symbolic = LUSymbolic{Ti}(symbolic.colptr, symbolic.rowval, blocktol, structural, tol,
-                                  symbolic.ordering)
+                                  symbolic.ordering, symbolic.given)
     end
     # the values of the matrix are read while those of the factors are written
     if Base.mightalias(nonzeros(B), nonzeros(getfield(F, :lower))) ||
@@ -1583,7 +1652,7 @@ function lu_refactorize!(F::SparseLU{Tv,Ti}, A::SparseMatrixCSC, tol::Union{Floa
         setfield!(F, :info, failedcolumn(getfield(F, :upper), getfield(F, :q), structural))
     elseif !lu_repivot!(F, B, failed, blocktol, prune)
         # the factors outgrew those that the order of the columns was chosen for
-        lu_analyze!(F, B, tol, ordering, prune, false)
+        lu_analyze!(F, B, tol, ordering, prune, false, nothing)
     end
     info = getfield(F, :info)
     check && info != 0 && throw(LinearAlgebra.SingularException(Int(getfield(F, :q)[info])))
@@ -1591,13 +1660,15 @@ function lu_refactorize!(F::SparseLU{Tv,Ti}, A::SparseMatrixCSC, tol::Union{Floa
 end
 
 # `F` with the factorization of `A` that `sparselu` computes, with the `tol` and the
-# `ordering` of the call, or else those that `F` was computed with. It throws before `F`
-# changes.
+# `ordering` of the call, or else those that `F` was computed with, or the one that `lu`
+# computes with its columns in the order `q`. It throws before `F` changes.
 function lu_analyze!(F::SparseLU{Tv,Ti}, A::SparseMatrixCSC{Tv,Ti}, tol::Union{Float64,Nothing},
-                     ordering, prune::Bool, check::Bool) where {Tv,Ti}
+                     ordering, prune::Bool, check::Bool, q) where {Tv,Ti}
     symbolic = getfield(F, :symbolic)
-    G = _sparselu(A, tol === nothing ? symbolic.tol : tol,
-                  ordering === :auto ? symbolic.ordering : ordering, prune, check)
+    named = tol === nothing ? symbolic.tol : tol
+    G = q === nothing ?
+        _sparselu(A, named, ordering === :auto ? symbolic.ordering : ordering, prune, check) :
+        orderedsparselu(A, q, named, ordering, prune, check)
     return replacefields!(F, Factorization{Tv}(G)::SparseLU{Tv,Ti})
 end
 
@@ -1711,7 +1782,8 @@ end
 # complete.
 #
 # The columns keep an order that was chosen for the pivots that `F` had, and other pivots
-# can fill the factors far beyond it. So where `:auto` chose that order, a block whose
+# can fill the factors far beyond it. So where `:auto` chose that order, and not the caller
+# with an `ordering` or a `q`, a block whose
 # factors outgrow `_AMD_FILL_LIMIT` times those that `F` has stops the factorization, as a
 # block that outgrows the prediction of AMD stops `sparselu`: `false` is returned, with the
 # factors of `F` as `lu_values!` left them, for the caller to order the matrix anew.
@@ -1728,7 +1800,8 @@ function lu_repivot!(F::SparseLU{Tv,Ti}, A::SparseMatrixCSC{Tv,Ti}, first::Int,
     rowpos = convert(Vector{Int}, getfield(F, :pinv))
     lo = bp[first]
     limit = zeros(Int, length(bp) - 1)
-    if getfield(F, :symbolic).ordering === :auto
+    symbolic = getfield(F, :symbolic)
+    if symbolic.ordering === :auto && !symbolic.given
         @inbounds for b in first:(length(bp) - 1)
             blo = bp[b]
             bhi = bp[b + 1] - 1
@@ -1767,12 +1840,12 @@ end
 function sparse_refactorize!(f::typeof(lu), F::SparseLU, A::SparseMatrixCSC; check::Bool = true,
                              allowsingular::Bool = false, tol::Union{Real,Nothing} = nothing,
                              ordering::Union{Symbol,Function,SparseOrdering} = :auto, prune::Bool = true,
-                             reuse_symbolic::Bool = true, kws...)
+                             q = nothing, reuse_symbolic::Bool = true, kws...)
     isempty(kws) || throw_solver_keywords(lu!, GenericSparseLU(), kws,
-                                          (:check, :allowsingular, :tol, :ordering, :prune, :reuse_symbolic))
+                                          (:check, :allowsingular, :tol, :ordering, :prune, :q, :reuse_symbolic))
     checksparselukeywords(tol, ordering)
     return lu_refactorize!(F, A, tol === nothing ? nothing : Float64(tol), ordering, prune,
-                           reuse_symbolic, check && !allowsingular)
+                           reuse_symbolic, check && !allowsingular, q)
 end
 
 ## Solves with the factorization
