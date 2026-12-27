@@ -80,6 +80,13 @@ a dense or a sparse `B`, and `ldiv!(x, F, b; workspace)` with the workspace that
 `logdet(F)` and `logabsdet(F)` are those of `A`; `det(F)` is the product of the pivots,
 which is exact for a matrix of rationals.
 
+`nnz(F)`, `diag(F)` and `sparse(F)` are what CHOLMOD's factorization gives for them.
+`nnz(F)` is the number of entries of `F.L`, with its diagonal. `diag(F)` is a copy of the
+diagonal of `F.D`, the pivots in the order of the factorization. `sparse(F)` is the matrix
+`A` again, in its own order and with both triangles, as the product of the factors: it has
+their rounding, stores the entries that filled in, and costs the arithmetic of that product,
+which is more than a solve.
+
 A factorization that met a zero pivot, which `ldlt(A; check = false)` returns rather than
 throwing, has `issuccess(F) == false`: its factors are those of the leading rows and columns
 before the pivot only, and a solve or a determinant throws a `ZeroPivotException`. The field
@@ -156,6 +163,21 @@ function Base.getproperty(F::SparseCholesky, name::Symbol)
 end
 Base.propertynames(F::SparseCholesky, private::Bool = false) =
     private ? (:L, :U, :D, fieldnames(SparseCholesky)...) : (:L, :U, :D, :p, :info)
+
+# What CHOLMOD's factorization gives under these names, so that code written for one runs
+# with the other: the number of entries of L, with its diagonal; a copy of the pivots, in
+# the order of the factorization; and the matrix factorized, in its own order, as the
+# product of its factors, which a factorization that failed does not have.
+nnz(F::SparseCholesky) = nnz(getfield(F, :lower))
+LinearAlgebra.diag(F::SparseCholesky) = copy(getfield(F, :diagonal))
+function sparse(F::SparseCholesky)
+    check_success(F)
+    lower = getfield(F, :lower)
+    left = getfield(F, :is_ldlt) ? lower * Diagonal(getfield(F, :diagonal)) : lower
+    product = getfield(F, :is_hermitian) ? left * adjoint(lower) : left * transpose(lower)
+    position = invperm(getfield(F, :p))
+    return permute(product, position, position)
+end
 
 function Base.show(io::IO, mime::MIME"text/plain", F::SparseCholesky)
     if !issuccess(F)

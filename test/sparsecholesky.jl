@@ -41,6 +41,8 @@ end
     b = BigFloat.(1:16)
     @test @inferred(F \ b) ≈ D \ b
     @test det(F) ≈ det(D)
+    # what CHOLMOD's factorization gives too: the entries of L, the pivots and the matrix again
+    @test nnz(F) == nnz(L) && diag(F) == F.D.diag && mismatch(sparse(F), D; approx=true) === nothing
     # a zero pivot throws, or with `check = false` gives a factorization that failed
     Z = sparse(BigFloat[0 1; 1 0])
     @test_throws ZeroPivotException(1) ldlt(Z)
@@ -63,6 +65,9 @@ end
     F = @inferred ldlt(A; alg)
     @test F isa SparseCholesky{Rational{BigInt},Int} && F.L * F.D * F.L' == A[F.p, F.p]
     @test det(F) == det(Matrix(A)) && F \ (A * (1:16)) == 1:16
+    # `sparse(F)` is in the order of the matrix, with its index type, and `diag(F)` is a copy
+    F = ldlt(SparseMatrixCSC{Rational{BigInt},Int32}(A); alg, perm=mod1.(7 .* (1:16), 16))
+    @test mismatch(sparse(F), Matrix(A); Ti=Int32) === nothing && diag(F) !== F.D.diag
     @test ldlt(indefinite(Int); alg) isa SparseCholesky{Float64,Int}
     X = indefinite(DualNumber)
     @test ldlt(X) \ DualNumber.(1:16) ≈ Matrix(X) \ DualNumber.(1:16)
@@ -83,7 +88,7 @@ end
     Sd = Matrix(S)
     F = @inferred ldlt(S)
     @test F isa SparseCholesky{ComplexF64,Int} && F.L * F.D * transpose(F.L) ≈ Sd[F.p, F.p]
-    @test F.U == transpose(F.L) && !isreal(F.D) && det(F) ≈ det(Sd)
+    @test F.U == transpose(F.L) && !isreal(F.D) && det(F) ≈ det(Sd) && sparse(F) ≈ Sd
     @test F \ b ≈ Sd \ b && F' \ b ≈ Sd' \ b && transpose(F) \ b ≈ Sd \ b
     @test occursin("L * D * transpose(L)", show_plain(F))
     # a solve with a workspace does not allocate
@@ -147,6 +152,9 @@ end
     @test (L * F.D * L')[1:2, 1:2] == A[1:2, 1:2]
     @test_throws ZeroPivotException(3) det(F)
     @test_throws ZeroPivotException(3) logabsdet(F)
+    # it has its pivots and its pattern, and no matrix
+    @test diag(F) == [2, 1 // 2, 0, 0] && nnz(F) == nnz(L)
+    @test_throws ZeroPivotException(3) sparse(F)
     @test_throws ZeroPivotException(3) F \ sparse([1, 2, 3, 4])
     @test startswith(show_plain(F), "Failed factorization")
     # the exception names the row and column of the matrix, and `F.info` the position in `F.p`
