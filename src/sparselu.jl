@@ -978,10 +978,12 @@ end
 # Throws unless `ordering`, the keyword of a factorization, names an ordering that it takes:
 # one of the symbols of the kind `Kind`, an ordering of that kind or, where `functions`, a
 # function. `Kind` is `SparseOrdering` for a factorization that takes both kinds, as
-# `sparselu` does. The error names the type of any other value and not the value, which
-# may be as long as the permutation that a caller means for `perm` or `q`.
+# `sparselu` does: an ordering is of one of the two, and a `SparseOrdering` of neither has
+# no pattern that it could be handed. The error names the type of any other value and not
+# the value, which may be as long as the permutation that a caller means for `perm` or `q`.
 function _check_ordering_keyword(ordering, ::Type{Kind}, functions::Bool) where {Kind<:SparseOrdering}
-    (ordering isa Kind || (ordering isa Symbol && ordering in _ordering_symbols(Kind)) ||
+    ((ordering isa Kind && ordering isa Union{SymmetricOrdering,ColumnOrdering}) ||
+        (ordering isa Symbol && ordering in _ordering_symbols(Kind)) ||
         (functions && ordering isa Function)) && return nothing
     _throw_ordering_keyword(ordering, Kind, functions)
 end
@@ -990,8 +992,9 @@ _ordering_symbols(::Type{SymmetricOrdering}) = (:auto, :amd, :natural)
 _ordering_symbols(::Type{ColumnOrdering}) = (:auto, :colamd, :natural)
 @noinline function _throw_ordering_keyword(ordering, ::Type{Kind}, functions::Bool) where {Kind<:SparseOrdering}
     symbols = join(map(s -> string(':', s), collect(_ordering_symbols(Kind))), ", ")
+    kinds = Kind === SparseOrdering ? "SymmetricOrdering`, a `SparseArrays.ColumnOrdering" : string(nameof(Kind))
     throw(ArgumentError(LazyString("the ordering must be one of ", symbols, functions ? ", a `SparseArrays." : " or a `SparseArrays.",
-        nameof(Kind), functions ? "` or a function, got " : "`, got ", _ordering_keyword_given(ordering))))
+        kinds, functions ? "` or a function, got " : "`, got ", _ordering_keyword_given(ordering))))
 end
 _ordering_keyword_given(ordering::Symbol) = LazyString(":", ordering)
 _ordering_keyword_given(ordering::AbstractVector) =
@@ -1233,11 +1236,11 @@ Keywords:
   COLAMD when its factors hold well over the entries that AMD predicted. AMD and COLAMD are
   SuiteSparse's, the `SparseArrays.default_ordering` of each kind once SuiteSparse.jl
   is loaded; without it every block keeps its natural order. It may also be a
-  `SparseArrays.SparseOrdering`, applied as AMD or COLAMD is to the pattern of each
-  block of at least 16 columns, or a function, which is called on each diagonal block with
-  more than one column, as a sparse matrix `B`, and returns a permutation of `1:size(B, 2)`,
-  the order of its columns. Either way the rows follow the columns, keeping the diagonal
-  that `btfperm` matched.
+  `SparseArrays.SymmetricOrdering` or a `SparseArrays.ColumnOrdering`, applied as AMD or
+  COLAMD is to the pattern of each block of at least 16 columns, or a function, which is
+  called on each diagonal block with more than one column, as a sparse matrix `B`, and
+  returns a permutation of `1:size(B, 2)`, the order of its columns. Either way the rows
+  follow the columns, keeping the diagonal that `btfperm` matched.
 * `prune`: `false` turns pruning off, which changes the work and the rounding, not the
   factorization.
 

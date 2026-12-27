@@ -105,6 +105,9 @@ end
     @static if COMPREHENSIVE
         # an ordering without a method of `ordering_permute!` throws, rather than keep the natural order
         @test_throws MethodError sparselu(A; ordering = MockMethodlessOrdering())
+        # an ordering of neither kind is refused, as the other factorizations refuse it,
+        # rather than taken for the natural order
+        @test_throws "a `SparseArrays.ColumnOrdering` or a function, got a" sparselu(A; ordering = MockKindlessOrdering())
     end
 end
 
