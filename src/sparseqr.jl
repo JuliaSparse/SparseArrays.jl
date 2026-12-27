@@ -76,8 +76,8 @@ keywords are:
   the default column ordering for a matrix of 16 columns or more and the natural order for
   a smaller one, `:colamd`, that ordering at any size, `:natural`, the order of the matrix,
   or a `SparseArrays.ColumnOrdering`, which is taken at any size too. SuiteSparse.jl
-  provides the default column ordering; without it, `:auto` and `:colamd` keep the natural
-  order.
+  provides the default column ordering; without it, `:auto` keeps the natural order, and
+  `:colamd`, which names an ordering that is not there, throws an `ArgumentError`.
 
 `qr!(F, A)` factorizes another matrix in the `SparseQR` `F`, with these keywords and
 `reuse_symbolic`, see [`SparseArrays.SparseQR`](@ref).
@@ -131,8 +131,9 @@ end
 # the data that the contract of `SparseFactorization` lets a factorization complete itself
 # with on first use. Tasks that solve with one factorization at once may each compute it;
 # they compute the same, and whichever stores it last is kept. It is the one thing that a
-# solve writes in a `SparseQR`, and no property, `copy`, `show` or `aliasparts` returns it,
-# so a solve changes nothing of the factorization that a caller can read.
+# solve writes in a `SparseQR`, and no property, `copy` or `show` returns it, so a solve
+# changes nothing of the factorization that a caller can read. `aliasparts` names its
+# arrays from the moment it is stored.
 mutable struct LazyFactorization{F}
     @atomic factorization::Union{Nothing,F}
     LazyFactorization{F}() where {F} = new{F}(nothing)
@@ -232,16 +233,30 @@ end
 
 Base.size(F::SparseQR) = (size(getfield(F, :V), 1), size(getfield(F, :R), 2))
 LinearAlgebra.rank(F::SparseQR) = getfield(F, :rank)
+# Every array that `F` holds, the index arrays too, and those of the factorization of the
+# rows of `R` once a solve has stored it: a solve handed one of them as its output throws
+# rather than overwrite what it reads. Before it is stored its arrays do not exist, so no
+# output can be one of them, and a task that stores it after another has checked its output
+# stores arrays that it has just allocated, which that output cannot share memory with.
+# Until then `F` names its own arrays in their place, a second time, so that the tuple has
+# one type and a check of an output allocates nothing.
 function LinearAlgebra.aliasparts(F::SparseQR)
+    G = @atomic :acquire getfield(F, :rows).factorization
+    return (factor_arrays(F)..., factor_arrays(G === nothing ? F : G)...)
+end
+# The arrays of the factors of `F` alone, and of the analysis that `qr!` keeps. The
+# factorization of the rows of `R` is only solved with as it is, never with its adjoint, so
+# it keeps none of its own to name.
+function factor_arrays(F::SparseQR)
     symbolic = getfield(F, :symbolic)
     return (LinearAlgebra.aliasparts(getfield(F, :V))..., getfield(F, :τ),
             LinearAlgebra.aliasparts(getfield(F, :R))..., getfield(F, :prow), getfield(F, :pcol),
             symbolic.colptr, symbolic.rowval, symbolic.q, symbolic.parent, symbolic.leftmost_column)
 end
 # A copy, and a factorization in another eltype, start without the factorization of the
-# rows of `R`, which no property returns: `aliasparts` lists the arrays a caller can reach.
-# They share the analysis, which nothing writes: `qr!` replaces it, and every other array
-# of the factorization that it is given.
+# rows of `R`, which their first solve that needs it computes again. They share the
+# analysis, which nothing writes: `qr!` replaces it, and every other array of the
+# factorization that it is given.
 Base.copy(F::SparseQR{Tv,Ti}) where {Tv,Ti} =
     SparseQR{Tv,Ti}(copy(getfield(F, :V)), copy(getfield(F, :τ)), copy(getfield(F, :R)),
                     copy(getfield(F, :prow)), copy(getfield(F, :pcol)), getfield(F, :rank),
@@ -441,8 +456,9 @@ function householder_qr(A::SparseMatrixCSC{<:Any,Ti}, ::Type{Tv}, symbolic::QRSy
         positions = nzrange(A, q[k])
         top = reflector_reach!(reach, column_mark, parent, leftmost_column, rows,
                                positions, k)
-        # A row enters the pattern once, also where a column stores it twice, so the
-        # pattern never holds more than the m rows. This loop checks its bounds.
+        # A row enters the pattern once, so the pattern never holds more than the m rows,
+        # whatever the column stores: `column_factor_order` has refused a column that
+        # stores a row twice, and this loop does not rely on it. It checks its bounds.
         pattern_length = 0
         for position in positions
             i = rows[position]

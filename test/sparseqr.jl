@@ -12,6 +12,7 @@ include("testhelpers.jl")
 isdefined(Main, :SolverInterfaceTests) ||
     Base.include(Main, joinpath(@__DIR__, "SolverInterfaceTests.jl"))
 using Main.SolverInterfaceTests
+using Main.SolverInterfaceTests: heldarrays
 
 # A 6×4 matrix of full column rank with an empty row, whose complex entries differ from
 # their conjugates. `BigFloat` is an eltype that no solver of SuiteSparse.jl takes, so its
@@ -47,6 +48,50 @@ banded(::Type{T}) where {T} = sparse([1:18; 2:18; 19; 20], [1:18; 1:17; 1; 18],
     @test qr(A, ColumnNorm()) isa QRPivoted{BigFloat,Matrix{BigFloat}}
 end
 
+@testset "qr! of a SparseQR" begin
+    A = banded(BigFloat)
+    D = Matrix(A)
+    b = BigFloat.(1:20)
+    F = qr(A)
+    G = copy(F)
+    analysis = getfield(F, :symbolic)
+    # a matrix with the pattern of `A` takes the order of the columns and the analysis of `F`
+    B = copy(A)
+    nonzeros(B) .*= 1 .+ (1:nnz(B)) ./ 100
+    @test @inferred(qr!(F, B)) === F && getfield(F, :symbolic) === analysis
+    @test F.Q * F.R ≈ B[F.prow, F.pcol] && F \ b ≈ Matrix(B) \ b
+    # and leaves a copy as it was
+    @test G \ b ≈ D \ b
+    # a matrix of another pattern is ordered and analyzed anew, one of another size is refused
+    C = B[20:-1:1, :]
+    @test qr!(F, C) === F && getfield(F, :symbolic) !== analysis && F \ b ≈ Matrix(C) \ b
+    @test_throws DimensionMismatch qr!(F, C[:, 1:17])
+    # the factorization of the rows of `R`, which a solve with the adjoint of a
+    # rank-deficient matrix computes and keeps, is that of the matrix factorized last
+    R = sparse(BigFloat[1 2 0 0; 2 4 0 1; 0 0 0 1; 1 2 0 0; 3 6 0 2])
+    c = BigFloat.(1:4)
+    H = qr(R)
+    @test Float64.(H' \ c) ≈ pinv(Float64.(Matrix(R'))) * (1:4)
+    S = copy(R)
+    nonzeros(S)[nzrange(S, 4)] .= [5, -1, 3]
+    @test rank(qr!(H, S)) == 2 && Float64.(H' \ c) ≈ pinv(Float64.(Matrix(S'))) * (1:4)
+    @static if COMPREHENSIVE
+        # whatever throws, `F` is as it was
+        @test_throws InexactError qr!(F, im * C)
+        @test_throws "`reuse_symbolic` of `qr!`, not `check`" qr!(F, C; check = false)
+        @test_throws ArgumentError qr!(F, C; tol = -1)
+        @test F.Q * F.R ≈ C[F.prow, F.pcol]
+        # `F` keeps its types, and a named ordering, like `reuse_symbolic = false`, orders anew
+        analysis = getfield(F, :symbolic)
+        @test qr!(F, SparseMatrixCSC{Float64,Int32}(C)) isa SparseQR{BigFloat,Int} &&
+            getfield(F, :symbolic) === analysis && F \ b ≈ Matrix(C) \ b
+        @test qr!(F, C; ordering = MockColumnOrdering()).pcol == 18:-1:1
+        @test getfield(qr!(F, C; reuse_symbolic = false), :symbolic) !== analysis
+        # the tolerance is that of the call
+        @test rank(qr!(F, C; tol = 10)) < 18 && rank(qr!(F, C)) == 18
+    end
+end
+
 @static if COMPREHENSIVE
 @testset "GenericSparseQR as a solver, complex" begin
     D = tall(ComplexF64)
@@ -70,11 +115,9 @@ end
     N = sparse(Int8[1:30; 2:6], Int8[fill(1, 30); 2:6], 1.0, 30, 6)
     @test_throws "QR factors have more stored entries" qr(
         N; alg=GenericSparseQR(), ordering=:natural)
-    # a column that stores a row twice, and more entries than the matrix has rows, which the
-    # constructor accepts: the entry stored last counts, as in `Matrix`
+    # a column that stores a row twice, which the constructor accepts, throws as in `sparselu`
     M = SparseMatrixCSC(3, 2, [1, 5, 6], [1, 2, 2, 3, 3], [1.0, 2.0, 3.0, 1.0, 1.0])
-    G = qr(M; alg=GenericSparseQR())
-    @test G.Q * G.R ≈ [1.0 0; 3 0; 1 1][G.prow, G.pcol]
+    @test_throws "whose column 1 stores row 2 twice" qr(M; alg=GenericSparseQR())
     # A right-hand side of several columns is solved a block at a time, with the arithmetic
     # of one column, to the bit. The reflectors of a full matrix are long enough for the
     # order of a sum to show.
@@ -177,51 +220,14 @@ end
     # the adjoint gives the least-squares solution of minimum norm whatever the rank
     c = BigFloat.(1:4)
     @test Float64.(F' \ c) ≈ pinv(Float64.(D')) * (1:4)
+    # That solve stored the factorization of the rows of `R`. `F` names its arrays from then
+    # on, as it names its own permutations, and a solve handed one as its output throws
+    @test isempty(filter(a -> !LinearAlgebra.deepmightalias(a, F), heldarrays(F)))
+    @test length(heldarrays(F)) > length(heldarrays(copy(F)))
+    kept = getfield(F, :rows).factorization
+    @test_throws "must not share memory" ldiv!(getfield(kept, :prow), F, b)
+    @test_throws "must not share memory" ldiv!(F.pcol, F, b)
     @test_throws "no solver computes" rank(sparse(Real[1 2; 2 4]))
-end
-
-@testset "qr! of a SparseQR" begin
-    A = banded(BigFloat)
-    D = Matrix(A)
-    b = BigFloat.(1:20)
-    F = qr(A)
-    G = copy(F)
-    analysis = getfield(F, :symbolic)
-    # a matrix with the pattern of `A` takes the order of the columns and the analysis of `F`
-    B = copy(A)
-    nonzeros(B) .*= 1 .+ (1:nnz(B)) ./ 100
-    @test @inferred(qr!(F, B)) === F && getfield(F, :symbolic) === analysis
-    @test F.Q * F.R ≈ B[F.prow, F.pcol] && F \ b ≈ Matrix(B) \ b
-    # and leaves a copy as it was
-    @test G \ b ≈ D \ b
-    # a matrix of another pattern is ordered and analyzed anew, one of another size is refused
-    C = B[20:-1:1, :]
-    @test qr!(F, C) === F && getfield(F, :symbolic) !== analysis && F \ b ≈ Matrix(C) \ b
-    @test_throws DimensionMismatch qr!(F, C[:, 1:17])
-    # the factorization of the rows of `R`, which a solve with the adjoint of a
-    # rank-deficient matrix computes and keeps, is that of the matrix factorized last
-    R = sparse(BigFloat[1 2 0 0; 2 4 0 1; 0 0 0 1; 1 2 0 0; 3 6 0 2])
-    c = BigFloat.(1:4)
-    H = qr(R)
-    @test Float64.(H' \ c) ≈ pinv(Float64.(Matrix(R'))) * (1:4)
-    S = copy(R)
-    nonzeros(S)[nzrange(S, 4)] .= [5, -1, 3]
-    @test rank(qr!(H, S)) == 2 && Float64.(H' \ c) ≈ pinv(Float64.(Matrix(S'))) * (1:4)
-    @static if COMPREHENSIVE
-        # whatever throws, `F` is as it was
-        @test_throws InexactError qr!(F, im * C)
-        @test_throws "`reuse_symbolic` of `qr!`, not `check`" qr!(F, C; check = false)
-        @test_throws ArgumentError qr!(F, C; tol = -1)
-        @test F.Q * F.R ≈ C[F.prow, F.pcol]
-        # `F` keeps its types, and a named ordering, like `reuse_symbolic = false`, orders anew
-        analysis = getfield(F, :symbolic)
-        @test qr!(F, SparseMatrixCSC{Float64,Int32}(C)) isa SparseQR{BigFloat,Int} &&
-            getfield(F, :symbolic) === analysis && F \ b ≈ Matrix(C) \ b
-        @test qr!(F, C; ordering = MockColumnOrdering()).pcol == 18:-1:1
-        @test getfield(qr!(F, C; reuse_symbolic = false), :symbolic) !== analysis
-        # the tolerance is that of the call
-        @test rank(qr!(F, C; tol = 10)) < 18 && rank(qr!(F, C)) == 18
-    end
 end
 
 # They test what the testsets above do in part, with every route of the shared layer.
