@@ -497,7 +497,8 @@ end
     @test_throws "`q` must be a permutation of 1:5" lu(A; alg, q = [0, 1, 2, 3, 4])
     @static if COMPREHENSIVE
         # it is the default `lu` of an eltype that no other solver takes, in the index type
-        F32 = lu(SparseMatrixCSC{BigFloat,Int32}(A); q = Int32.(q))
+        A32 = SparseMatrixCSC{BigFloat,Int32}(A)
+        F32 = lu(A32; q = Int32.(q))
         @test F32 isa SparseLU{BigFloat,Int32} && F32.q == q && F32 \ (A * (1:5)) ≈ 1:5
         @test_throws "as a vector of integers" lu(A; alg, q = (5, 2, 1, 4, 3))
         # a structurally singular matrix fails as without `q`, though nothing matched its
@@ -506,9 +507,13 @@ end
         @test_throws SingularException(3) lu(S; alg, q = [3, 1, 2])
         G = lu(S; alg, q = [3, 1, 2], check = false)
         @test !issuccess(G) && G.q == [3, 1, 2]
-        @test_throws SingularException(2) lu(sparse([1.0 2 0; 2 4 0; 0 0 1]); alg, q = [3, 1, 2])
-        @test_throws "stores row 1 twice" lu(SparseMatrixCSC(2, 2, [1, 3, 4], [1, 1, 2], [1.0, 2, 3]); alg, q = [2, 1])
-        @test lu(spzeros(0, 0); alg, q = Int[]).q == Int[]
+        S = sparse([1.0 2 0; 2 4 0; 0 0 1])
+        @test_throws SingularException(2) lu(S; alg, q = [3, 1, 2])
+        # a column that stores a row twice throws, and an empty matrix has an empty order
+        S = SparseMatrixCSC(2, 2, [1, 3, 4], [1, 1, 2], [1.0, 2, 3])
+        @test_throws "stores row 1 twice" lu(S; alg, q = [2, 1])
+        S = spzeros(0, 0)
+        @test lu(S; alg, q = Int[]).q == Int[]
     end
 end
 
