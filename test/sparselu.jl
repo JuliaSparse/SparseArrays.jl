@@ -262,6 +262,13 @@ end
     @test sparselu(sparse([1.0 0.5; 3 4]); tol=1).p == [2, 1]
     @test_throws ArgumentError sparselu(A; tol=2)
     @test_throws DimensionMismatch sparselu(spzeros(3, 4))
+    # a column that stores a row twice, which only the `SparseMatrixCSC` constructor makes, has
+    # no one value for that entry, and throws before an ordering sees it; rows that are out of
+    # order are fine
+    twice = SparseMatrixCSC(3, 3, [1, 3, 5, 6], [2, 2, 1, 2, 3], [1.0, 2, 3, 4, 5])
+    @test_throws ArgumentError sparselu(twice)
+    unsorted = SparseMatrixCSC(3, 3, [1, 3, 5, 6], [2, 1, 1, 2, 3], [1.0, 2, 3, 4, 5])
+    @test sparselu(unsorted) \ [1.0, 2, 3] ≈ [2.0 3 0; 1 4 0; 0 0 5] \ [1.0, 2, 3]
     # numerically singular with a full structural rank, and a stored zero pivot
     @test_throws SingularException sparselu(sparse([1.0 2; 2 4]))
     @test_throws SingularException sparselu(sparse([1, 2], [1, 2], [1.0, 0.0]))

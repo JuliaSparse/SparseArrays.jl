@@ -1083,6 +1083,23 @@ function _userorder!(perm::Vector{Int}, ordering::F, A::AbstractSparseMatrixCSC,
     return nothing
 end
 
+# Throw if a column of `A` stores a row twice, as a matrix from the `SparseMatrixCSC`
+# constructor can. Such an entry has no one value: a product adds the two, and the column loop
+# of the factorization would keep the last. An ordering, moreover, is promised a pattern
+# without repeated rows. Rows in any other order are fine. O(nnz + m), through marks.
+function _checkdistinctrows(A::AbstractSparseMatrixCSC)
+    rv = rowvals(A)
+    mark = zeros(Int, size(A, 1))
+    for j in axes(A, 2), k in nzrange(A, j)
+        i = rv[k]
+        mark[i] == j && _throw_repeatedrow(A, i, j)
+        mark[i] = j
+    end
+    return nothing
+end
+@noinline _throw_repeatedrow(A, i, j) =
+    throw(ArgumentError(lazy"cannot factorize a $(typeof(A)) whose column $j stores row $i twice; `sparse(I, J, V)` builds a matrix that adds repeated entries"))
+
 # Peel the rows of the square `A` from the end. A row with a single entry left is the last
 # row of what remains, with the column of that entry the last column; removing that column
 # may leave other rows with a single entry. Returns `p`, `q` and `k`: A[p, q] is block upper
@@ -1090,16 +1107,27 @@ end
 # order, and blocks of one after it. `k == 0` exactly when `A` is a permuted upper
 # triangular matrix with a zero-free diagonal. The column of the entry left in row i is the
 # xor of the columns left in it, so only the column pattern is read: O(nnz + n).
+#
+# This is the first pass over the pattern of a matrix to factorize, so it is also where a
+# column that stores a row twice throws: see `_checkdistinctrows`. The rows of a column are
+# distinct when they increase, as those of a valid matrix do, which the pass tells for free.
 function _peelrows(A::AbstractSparseMatrixCSC)
     n = size(A, 2)
     rv = rowvals(A)
     count = zeros(Int, n)
     acc = zeros(Int, n)
-    @inbounds for j in 1:n, t in nzrange(A, j)
-        i = rv[t]
-        count[i] += 1
-        acc[i] ⊻= j
+    increasing = true
+    @inbounds for j in 1:n
+        prev = zero(eltype(rv))
+        for t in nzrange(A, j)
+            i = rv[t]
+            increasing &= prev < i
+            prev = i
+            count[i] += 1
+            acc[i] ⊻= j
+        end
     end
+    increasing || _checkdistinctrows(A)
     queue = Int[]
     @inbounds for i in 1:n
         count[i] == 1 && push!(queue, i)
