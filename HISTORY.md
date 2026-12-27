@@ -68,8 +68,11 @@ Changes on `main` that no release branch has yet.
   takes, instead of a `MethodError` ([#1289], [JuliaSparse/SuiteSparse.jl#101]).
 * **Changed:** `\` and `/` with a sparse matrix, or a factorization of one from `lu`,
   `cholesky` or `qr`, and a sparse right-hand side return a sparse solution instead of a
-  dense one, and a `Symmetric` or `Hermitian` sparse matrix no longer throws there ([#999],
-  [#1263], [#1283]).
+  dense one, and a `Symmetric` or `Hermitian` sparse matrix no longer throws there. `\` and
+  `factorize` of a view of a sparse matrix give what they give for the matrix it equals: a
+  rectangular view no longer throws, a `Float32` view is solved in `Float32`, and
+  `factorize` returns a sparse factorization for a banded view too ([#999], [#1263],
+  [#1283], [#1342]).
 * **Changed:** `det`, `logdet` and `logabsdet` of a sparse matrix of `Float16`, `Float32` or
   their complex types return the eltype of the matrix, as for a dense one. They returned
   double precision unless the matrix was triangular ([#1271]).
@@ -1106,6 +1109,7 @@ Released with Julia v1.0.0 on 2018-08-08. SuiteSparse 4.4.5.
 [#1316]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1316
 [#1318]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1318
 [#1322]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1322
+[#1342]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1342
 [JuliaLang/julia#24980]: https://github.com/JuliaLang/julia/pull/24980
 [JuliaLang/julia#28242]: https://github.com/JuliaLang/julia/pull/28242
 [JuliaLang/julia#28469]: https://github.com/JuliaLang/julia/pull/28469
