@@ -104,7 +104,9 @@ The keywords are those of the call, without `alg`. A solver may take any, and gi
 it shares with others the same name and meaning:
 
 * `check::Bool = true`, for `lu`, `cholesky`, `ldlt` and `bunchkaufman`: whether to throw
-  when the factorization fails. With `check = false`, `issuccess(F)` tells.
+  when the factorization fails. With `check = false`, `issuccess(F)` tells. The exception
+  names, as its field `info`, the row or column of `A` at which the factorization failed,
+  not a position in the solver's own order of them, or zero where the solver does not tell.
 * `allowsingular::Bool = false`, for `lu`, as for dense `lu`: whether a singular matrix
   whose factors are finite, with zeros on the diagonal of `U`, is a success. Then
   `check = true` does not throw for it, and `issuccess(F; allowsingular = true)` is `true`.
