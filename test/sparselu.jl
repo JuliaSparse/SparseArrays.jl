@@ -188,10 +188,17 @@ end
     L = sparse([1:5; 2:5], [1:5; 1:4], [fill(2.0, 5); fill(-1.0, 4)])
     @test SparseArrays._diagonalatedge(L, true) && !SparseArrays._diagonalatedge(copy(L'), true)
     @test SparseArrays._diagonalatedge(copy(L'), false)
-    # a column of 60 entries is sorted with `sortperm!` rather than by insertion
+    # a column of 60 entries, here in runs of at most 9, is sorted by merging runs rather than
+    # by insertion, through the second halves of its buffers
     A = sparse(ones(60, 60) + 60I)
-    F = sparselu(A)
-    @test F.L * F.U ≈ A[F.p, F.q]
+    scrambled = mod1.(7 .* (1:60), 60)
+    F = sparselu(A; ordering = B -> scrambled)
+    @test F.q == scrambled && F.L * F.U ≈ A[F.p, F.q]
+    rows = [scrambled; zeros(Int, 60)]
+    vals = Float64.(rows)
+    SparseArrays._sortcolumn!(rows, vals, 60)
+    @test rows[1:60] == 1:60 == vals[1:60]
+    @test_throws BoundsError SparseArrays._sortcolumn!(scrambled, vals, 60)
     # a solve that reaches 2 of 200 rows sorts them without a dense work vector
     S = blockdiag(fill(sparse([4.0 1; 2 3]), 100)...)
     b = sparsevec([5, 6], [1.0, 2.0], 200)
