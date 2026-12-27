@@ -1030,10 +1030,8 @@ function _solverrdiv(B::AbstractMatrix, F::SparseFactorizationOrWrapped)
     require_one_based_indexing(B)
     S = promote_op(/, eltype(B), eltype(F))
     G = _ldivfactor(F, S)
-    m, n = size(G)
-    size(B, 2) == n ||
-        throw(DimensionMismatch(lazy"the right-hand side has $(size(B, 2)) columns, but the factorization is $m×$n"))
-    X = similar(B, S, (size(B, 1), m))
+    checkrdivcolumns(B, G)
+    X = similar(B, S, (size(B, 1), size(G, 1)))
     # a sparse `B` that is no `SparseRDivLHS`, as in `_solverdiv`
     X isa SparseMatrixCSC && _sparse_rhs_eltypes(F, B) &&
         return convert(typeof(X), _factorization_rdiv(sparse(B), F))
@@ -1045,6 +1043,8 @@ function _solverrdiv(B::AbstractMatrix, F::SparseFactorizationOrWrapped)
     end
     return X
 end
+checkrdivcolumns(B, F) = size(B, 2) == size(F, 2) ||
+    throw(DimensionMismatch(lazy"the right-hand side has $(size(B, 2)) columns, but the factorization is $(size(F, 1))×$(size(F, 2))"))
 # the adjoint or transpose of a row vector unwraps to a vector, which is one column here
 _columns(B::AbstractVector) = reshape(B, :, 1)
 _columns(B::AbstractMatrix) = B
@@ -1102,8 +1102,8 @@ end
 for W in (:(AdjointFactorization{T,<:TransposeFactorization{T,<:SparseFactorization}}),
           :(TransposeFactorization{T,<:AdjointFactorization{T,<:SparseFactorization}}))
     @eval begin
-        \(F::$W, B::AbstractVecOrMat) where {T<:Complex} = conjsolution!(parent(parent(F)) \ conj(B))
-        /(B::AbstractMatrix, F::$W) where {T<:Complex} = conjsolution!(conj(B) / parent(parent(F)))
+        \(F::$W, B::AbstractVecOrMat) where {T<:Complex} = conjldiv(parent(parent(F)), B)
+        /(B::AbstractMatrix, F::$W) where {T<:Complex} = conjrdiv(B, parent(parent(F)))
         ldiv!(F::$W, B::AbstractVecOrMat; kws...) where {T} =
             copyto!(B, conjsolution!(ldiv!(parent(parent(F)), conj(B); kws...)))
         # for a vector and for a matrix, as for `F` itself
@@ -1114,6 +1114,27 @@ for W in (:(AdjointFactorization{T,<:TransposeFactorization{T,<:SparseFactorizat
         ldiv!(X::AbstractVecOrMat, F::$W, B::AbstractVecOrMat; kws...) where {T} =
             conjsolution!(ldiv!(X, parent(parent(F)), conj(B); kws...))
     end
+end
+# `conj(F) \ B` and `B / conj(F)`. A sparse `B` that `\` and `/` with `F` solve as its sparse
+# copy, such as a `Symmetric` one or a view of rows, is solved as that copy here too, and the
+# solution has the type they return: `conj` of such a `B` may be a dense matrix.
+function conjldiv(F, B::AbstractVecOrMat)
+    if !(B isa SparseSolveRHS) && _sparse_rhs_eltypes(F, B)
+        X = similar(B, promote_op(\, eltype(F), eltype(B)), map(zero, size(B)))
+        X isa Union{SparseMatrixCSC,SparseVector} &&
+            return convert(typeof(X), conjsolution!(F \ conj(sparse(B))))
+    end
+    return conjsolution!(F \ conj(B))
+end
+function conjrdiv(B::AbstractMatrix, F)
+    if !(B isa SparseRDivLHS) && _sparse_rhs_eltypes(F, B)
+        X = similar(B, promote_op(/, eltype(B), eltype(F)), (0, 0))
+        if X isa SparseMatrixCSC
+            checkrdivcolumns(B, F)
+            return convert(typeof(X), conjsolution!(conj(sparse(B)) / F))
+        end
+    end
+    return conjsolution!(conj(B) / F)
 end
 # the conjugate of a solution in place, which for a sparse one is that of its stored entries
 conjsolution!(X::Union{SparseMatrixCSC,SparseVector}) = (map!(conj, nonzeros(X), nonzeros(X)); X)
