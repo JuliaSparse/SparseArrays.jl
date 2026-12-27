@@ -339,16 +339,14 @@ _checknonsingular(F::SparseLU) = (info = checkcomplete(F)) == 0 ||
 checkcomplete(F::SparseLU) = (info = getfield(F, :info)) == LU_INCOMPLETE ? throw_incomplete(F) : info
 @noinline throw_incomplete(F::SparseLU) =
     throw(ArgumentError(lazy"this $(typeof(F)) holds no factorization: a call of `lu!` on it threw, or was interrupted, while it computed the factors. Call `lu!` on it again, or compute a new factorization with `lu`."))
-# every array that the factorization holds
+# every array that `F` holds, the index arrays and those that `lu!` keeps too: a solve handed
+# one of them as its output throws rather than overwrite, say, the permutation that it reads
 function LinearAlgebra.aliasparts(F::SparseLU)
-    lower = getfield(F, :lower)
-    upper = getfield(F, :upper)
     symbolic = getfield(F, :symbolic)
-    return (nonzeros(lower), rowvals(lower), getcolptr(lower), nonzeros(upper), rowvals(upper),
-            getcolptr(upper), getfield(F, :p), getfield(F, :q), getfield(F, :pinv),
-            getfield(F, :blockptr), getfield(F, :blockof), getfield(F, :solveptr),
-            getfield(F, :graphptr), getfield(F, :graphadj), symbolic.colptr, symbolic.rowval,
-            symbolic.blocktol)
+    return (LinearAlgebra.aliasparts(getfield(F, :lower))..., LinearAlgebra.aliasparts(getfield(F, :upper))...,
+            getfield(F, :p), getfield(F, :q), getfield(F, :pinv), getfield(F, :blockptr),
+            getfield(F, :blockof), getfield(F, :solveptr), getfield(F, :graphptr), getfield(F, :graphadj),
+            symbolic.colptr, symbolic.rowval, symbolic.blocktol)
 end
 # the factorization in a wider eltype, with which `F \ B` solves for a `B` of that eltype
 LinearAlgebra.Factorization{T}(F::SparseLU{T}) where {T} = F

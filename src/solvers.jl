@@ -726,9 +726,10 @@ those of the user's call of `ldiv!` or `rdiv!`, such as `workspace`, the one tha
 [`SparseArrays.sparse_workspace`](@ref) gives for `F`, which is passed only when it is not
 `nothing`. The output of that call shares no memory with `F` or with them, as
 `LinearAlgebra.deepmightalias` tells, so `F` and a workspace define
-`LinearAlgebra.aliasparts` for the arrays they hold. SparseArrays also checks that a
-workspace shares no memory with `F`; a method that reads `B` while it writes its workspace
-checks those two against each other itself.
+`LinearAlgebra.aliasparts` for the arrays they hold: every one of them, an array of indices
+such as a permutation as well as the values, since `ldiv!` can be handed any of them as its
+output. SparseArrays also checks that a workspace shares no memory with `F`; a method that
+reads `B` while it writes its workspace checks those two against each other itself.
 
 A right-hand side of another element type is converted to `T` first, and `F` to a wider
 floating-point eltype than its own, as [`SparseArrays.SparseFactorization`](@ref) describes,
