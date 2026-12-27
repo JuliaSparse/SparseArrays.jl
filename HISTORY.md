@@ -94,7 +94,10 @@ Changes on `main` that no release branch has yet.
   `rank` works for the transpose of a sparse factorization,
   `SparseArrays.rcond` gives a solver's own estimate of the reciprocal condition number, and
   `SparseArrays.sparse_workspace(F)` gives the workspace with which `ldiv!` and `rdiv!` solve
-  without allocating, for a factorization of any solver ([#1278], [#1279], [#1290], [#1303],
+  without allocating, for a factorization of any solver. `qr!(F, A)` factorizes another
+  matrix in the factorization of a solver that can, as `lu!` does, and in a
+  `SparseArrays.SparseQR` keeps the order of the columns for a matrix with the same
+  pattern ([#1278], [#1279], [#1290], [#1303],
   [#1304], [#1306], [#1307], [#1311], [#1318], [#1322], [#1331]).
 * **New:** `rank` of a sparse matrix takes `atol` and `rtol`, as dense `rank` does, with a
   tolerance measured on the norms of columns rather than on singular values ([#1309]).

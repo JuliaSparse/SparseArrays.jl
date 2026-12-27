@@ -403,6 +403,8 @@ function SparseArrays.sparse_ldiv!(X::StridedVecOrMat{T}, F::MockQR{T}, B::Strid
         (m == n && X === B || !Base.mightalias(X, B)) || error("not the arrays promised")
     return copyto!(X, op(F.A) \ B)
 end
+SparseArrays.sparse_refactorize!(::typeof(LinearAlgebra.qr), F::MockQR, A::SparseMatrixCSC) =
+    (copyto!(F.A, A); F)
 # its `Q` is that of the dense QR factorization of `A`
 Base.getproperty(F::MockQR, d::Symbol) = d === :Q ? SparseArrays.SparseQ(F) : getfield(F, d)
 function SparseArrays.sparse_qmul!(B::StridedVecOrMat{T}, F::MockQR{T}, op) where {T}

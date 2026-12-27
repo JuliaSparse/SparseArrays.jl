@@ -102,7 +102,7 @@ function bypassed(F::SparseFactorization{T}) where {T}
     TF, V, M, S = typeof(F), Vector{T}, Matrix{T}, SparseMatrixCSC{T,Int}
     calls = ((\, 1, (TF, V)), (\, 1, (TF, M)), (\, 1, (TF, S)), (/, 2, (M, TF)),
              (ldiv!, 1, (TF, M)), (ldiv!, 2, (V, TF, V)), (ldiv!, 2, (M, TF, M)), (rdiv!, 2, (M, TF)),
-             (lu!, 1, (TF, S)), (cholesky!, 1, (TF, S)), (ldlt!, 1, (TF, S)),
+             (lu!, 1, (TF, S)), (cholesky!, 1, (TF, S)), (ldlt!, 1, (TF, S)), (qr!, 1, (TF, S)),
              (lowrankupdate!, 1, (TF, V)), (lowrankdowndate!, 1, (TF, V)),
              (lowrankupdate, 1, (TF, V)), (lowrankdowndate, 1, (TF, V)))
     return unique!(Symbol[nameof(g) for (g, pos, types) in calls if _hashook(g, Tuple{types...}, pos)])
@@ -161,9 +161,9 @@ function test_solver(alg::SparseSolver, f; eltype::Type = Float64, indtype::Type
             @test f(S; alg) \ c ≈ Matrix(S) \ c
         end
         # refactorizing a matrix with the pattern of `A`, where the solver can
-        if F isa SparseFactorization && f !== qr && f !== bunchkaufman &&
+        if F isa SparseFactorization && f !== bunchkaufman &&
            _hashook(SparseArrays.sparse_refactorize!, Tuple{typeof(f),typeof(F),typeof(W)}, 2)
-            f! = f === lu ? lu! : f === cholesky ? cholesky! : ldlt!
+            f! = f === lu ? lu! : f === cholesky ? cholesky! : f === qr ? qr! : ldlt!
             # which leaves that matrix, and a copy of `F`, as they were
             G = hasmethod(copy, Tuple{typeof(F)}) ? copy(F) : nothing
             W2 = _operand(f, doubled(A))
@@ -175,7 +175,7 @@ function test_solver(alg::SparseSolver, f; eltype::Type = Float64, indtype::Type
             # a matrix with another pattern, of as many entries, is analyzed anew or
             # refused: it is not factorized with the analysis of the pattern of `A`
             p = size(A, 1):-1:1
-            W3 = _operand(f, A[p, p], :L)
+            W3 = _operand(f, f === qr ? A[p, :] : A[p, p], :L)
             result_or_nothing(() -> f!(F, W3)) === nothing || @test F \ b ≈ Matrix(W3) \ b
         end
         shared_keyword_tests(alg, f, T, Ti, default)

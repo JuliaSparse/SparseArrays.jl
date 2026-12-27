@@ -703,7 +703,7 @@ Each further method that a subtype defines gives it more:
 | [`SparseArrays.sparse_ldiv`](@ref) | the solve of a sparse right-hand side without making it dense |
 | `LinearAlgebra.Factorization{S}(F)`, or [`SparseArrays.sparse_ldiv_widens`](@ref) | solves in a wider eltype than that of `F`, below |
 | [`SparseArrays.sparse_workspace`](@ref) | `ldiv!` and `rdiv!` that solve without allocating |
-| [`SparseArrays.sparse_refactorize!`](@ref) | `lu!`, `cholesky!` and `ldlt!` |
+| [`SparseArrays.sparse_refactorize!`](@ref) | `lu!`, `cholesky!`, `ldlt!` and `qr!` |
 | `LinearAlgebra.logabsdet`, and where it helps `LinearAlgebra.det` | `det`, `logdet` and `logabsdet` of `F'` and `transpose(F)` |
 | `LinearAlgebra.rank` | `rank` of `F'` and `transpose(F)` |
 | `SparseArrays.rcond` | that of `F'` and `transpose(F)` |
@@ -752,7 +752,7 @@ without a method throws an `ArgumentError`.
 * [`SparseArrays.rcond`](@ref)`(F)` returns the solver's own estimate of the reciprocal
   condition number of `A`.
 
-A subtype defines no method of `\\`, `/`, `ldiv!`, `rdiv!`, `lu!`, `cholesky!`, `ldlt!`, the
+A subtype defines no method of `\\`, `/`, `ldiv!`, `rdiv!`, `lu!`, `cholesky!`, `ldlt!`, `qr!`, the
 low-rank updates or a product with its `Q`. Those of SparseArrays serve `F`, `F'` and
 `transpose(F)`, with arrays of any kind and eltype, and call the methods of the table that
 have a link: a method of one of them that a subtype defined for itself would serve `F` with
@@ -1187,7 +1187,7 @@ The scratch space with which `ldiv!(X, F, B; workspace)`, `ldiv!(F, B; workspace
 `rdiv!(B, F; workspace)` solve without allocating, for a
 `SparseArrays.SparseFactorization` `F`, its adjoint or its transpose, or `nothing`
 for a factorization that needs none. One workspace serves `F`, `F'` and `transpose(F)`, `F`
-after it is refactorized with `lu!`, `cholesky!` or `ldlt!`, and any other factorization of
+after it is refactorized with `lu!`, `cholesky!`, `ldlt!` or `qr!`, and any other factorization of
 the same type, element type and index type, growing on its first solve with a larger one.
 
 A solve with a dense `X` and `B` of the element type of `F`, whose columns have unit stride,
@@ -1672,16 +1672,18 @@ end
 """
     SparseArrays.sparse_refactorize!(f, F::SparseArrays.SparseFactorization, A; kws...) -> F
 
-Compute the factorization `f`, one of `lu`, `cholesky` and `ldlt`, of `A` in `F`, reusing its
-memory and, where the solver can, its analysis of the pattern of the matrix that `F`
-factorized. `lu!(F, A)`, `cholesky!(F, A)` and `ldlt!(F, A)` call this for any form of sparse
-matrix `A`, converted with the element and index types of `A` to a `SparseMatrixCSC`, or for
-`cholesky` and `ldlt` a `Hermitian` or complex `Symmetric` of one. `lu!` hands over the full
-matrix also for a `Symmetric` or `Hermitian` `A`, even where `lu` handed the solver the
-wrapper. `A` may be the caller's own matrix, so the method must not change it.
+Compute the factorization `f`, one of `lu`, `cholesky`, `ldlt` and `qr`, of `A` in `F`,
+reusing its memory and, where the solver can, its analysis of the pattern of the matrix that
+`F` factorized. `lu!(F, A)`, `cholesky!(F, A)`, `ldlt!(F, A)` and `qr!(F, A)` call this for
+any form of sparse matrix `A`, converted with the element and index types of `A` to a
+`SparseMatrixCSC`, or for `cholesky` and `ldlt` a `Hermitian` or complex `Symmetric` of one.
+`lu!` and `qr!` hand over the full matrix also for a `Symmetric` or `Hermitian` `A`, even
+where `lu` or `qr` handed the solver the wrapper. `A` may be the caller's own matrix, so
+the method must not change it.
 
 The keywords are those of the call: `check`, and for `lu` `allowsingular`, `q` and for
-`cholesky` and `ldlt` `perm`, as for [`SparseArrays.sparse_factorize`](@ref), and
+`cholesky` and `ldlt` `perm`, as for [`SparseArrays.sparse_factorize`](@ref), for `qr` those
+that the solver takes, and
 `reuse_symbolic::Bool = true`, whether to reuse the analysis of the pattern of the matrix
 that `F` factorized; with `false`, or a given `q` or `perm`, the pattern of `A` is analyzed
 anew. An `A` with another pattern than the one analyzed is analyzed anew too, or refused
@@ -1705,6 +1707,9 @@ lu!(F::SparseFactorization, A::SparseMaybeWrappedOrView; kws...) = _solverrefact
 cholesky!(F::SparseFactorization, A::SparseMaybeWrappedOrView; kws...) =
     _solverrefactorize!(cholesky, F, A; kws...)
 ldlt!(F::SparseFactorization, A::SparseMaybeWrappedOrView; kws...) = _solverrefactorize!(ldlt, F, A; kws...)
+# LinearAlgebra's `qr!` takes a matrix, which it overwrites with its factorization; this one
+# takes a factorization and the matrix to factorize in it, as `lu!` does
+qr!(F::SparseFactorization, A::SparseMaybeWrappedOrView; kws...) = _solverrefactorize!(qr, F, A; kws...)
 
 # A factorization that is not a `SparseFactorization` has its own methods of `cholesky!` and
 # `ldlt!`, for a `SparseMatrixCSC`. A fixed-pattern matrix reaches them as the plain matrix

@@ -15,8 +15,10 @@
 # column needs, before any arithmetic: see `reflector_reach!`.
 #
 # Names: `checkedsparseqr` orders the columns and factorizes a matrix into a `SparseQR`;
-# `householder_qr` is the factorization for a given order, and `reflector_reach!` the
-# reflectors that one of its columns needs; `reflect_entries!` applies one reflector to a
+# `qr_symbolic` is what the pattern of the matrix in a given order tells before any
+# arithmetic, `householder_qr` the factorization with it, and `reflector_reach!` the
+# reflectors that one of its columns needs; `qr_refactorize!` factorizes another matrix in a
+# `SparseQR`; `reflect_entries!` applies one reflector to a
 # column of a dense array, which the factorization does to its work column and
 # `reflect_column!` for `Q` or its adjoint; `reflect_rows!` applies `Q` or its adjoint to
 # the rows of a dense array, with the arithmetic of `reflect_column!`;
@@ -26,6 +28,7 @@
 # Sections, in order:
 # - The solver and its factorization
 # - The factorization, a column at a time
+# - Refactorization
 # - Products with `Q`
 # - Solves with the factorization
 
@@ -72,6 +75,9 @@ that it takes. The keywords are:
   provides the default column ordering; without it, `:auto` and `:colamd` keep the natural
   order.
 
+`qr!(F, A)` factorizes another matrix in the `SparseQR` `F`, with these keywords and
+`reuse_symbolic`, see [`SparseArrays.SparseQR`](@ref).
+
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
 
@@ -106,6 +112,23 @@ function sparse_factorize(f::typeof(qr), alg::GenericSparseQR, A::SparseMatrixCS
                           tol = nothing, ordering = :auto, kws...)
     isempty(kws) || throw_solver_keywords(f, alg, kws, (:tol, :ordering))
     return checkedsparseqr(A, tol, ordering)
+end
+
+# What a `SparseQR` keeps of the analysis of the matrix `A` that it factorized, with which
+# `qr!` factorizes another matrix of that pattern: the pattern `colptr`, `rowval` of `A`, as
+# `A` stored it, which tells whether another matrix has it; the order `q` of the columns;
+# the column elimination tree `parent` of `A[:, q]`; the first column `leftmost_column` of
+# `A[:, q]` with an entry in each row, or 0; the entries `predicted` of the reflectors; and
+# the `ordering` that the caller named, `:auto` for none, by which a matrix of another
+# pattern is ordered. Nothing writes it, and a new one replaces it.
+struct QRSymbolic{Ti<:Integer}
+    colptr::Vector{Ti}
+    rowval::Vector{Ti}
+    q::Vector{Int}
+    parent::Vector{Int}
+    leftmost_column::Vector{Int}
+    predicted::Int
+    ordering::Symbol
 end
 
 # A factorization that the first solve to need it computes, and that every later one reads.
@@ -158,6 +181,17 @@ vector and for a matrix, once the workspace has grown to a right-hand side of fo
 or more, which is solved a block of columns at a time; a solve with `F'` where
 `rank(F) < n` allocates.
 
+`qr!(F, A)` factorizes another matrix of the size of `F` in `F`, in the element and index
+types of `F`, to which the entries of `A` are converted, with the keywords of the solver
+and `reuse_symbolic`. Where `A` stores the pattern of the matrix that `F` was computed
+from, it takes the order of the columns and the analysis of that pattern that `F` keeps. A
+matrix of another pattern is ordered and analyzed anew, as is any matrix with
+`reuse_symbolic = false` or a named `ordering`, which is then that of the later calls that
+name none; the default `tol` is that of `qr` for `A`. The factors are computed anew either
+way, since their patterns follow the values, and `F` takes them when they are complete: if
+`qr!` throws, as for a matrix of another size, which is a `DimensionMismatch`, `F` is as it
+was. `copy(F)` shares no array with `F` but that analysis, which nothing writes.
+
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
 
@@ -176,7 +210,7 @@ julia> A' * x ≈ [1.0, 2.0]
 true
 ```
 """
-struct SparseQR{Tv,Ti<:Integer} <: SparseFactorization{Tv,Ti}
+mutable struct SparseQR{Tv,Ti<:Integer} <: SparseFactorization{Tv,Ti}
     # The Householder vectors, one a column, in the row order `prow`, in which they are unit
     # lower trapezoidal: the reflector r is `I - V[:, r] * τ[r] * V[:, r]'`, and
     # `Q = H_1 ⋯ H_rank`, as for a dense `QR`. A reflector with a zero `τ` is the identity.
@@ -191,20 +225,28 @@ struct SparseQR{Tv,Ti<:Integer} <: SparseFactorization{Tv,Ti}
     # the factorization of the rows of `R`, which a solve with the adjoint of a matrix with
     # `rank < n` needs: see `row_factorization`
     rows::LazyFactorization{SparseQR{Tv,Ti}}
-    SparseQR{Tv,Ti}(V, τ, R, prow, pcol, rank) where {Tv,Ti<:Integer} =
-        new{Tv,Ti}(V, τ, R, prow, pcol, rank, LazyFactorization{SparseQR{Tv,Ti}}())
+    # what `qr!` keeps of the matrix that was analyzed
+    symbolic::QRSymbolic{Ti}
+    SparseQR{Tv,Ti}(V, τ, R, prow, pcol, rank, symbolic) where {Tv,Ti<:Integer} =
+        new{Tv,Ti}(V, τ, R, prow, pcol, rank, LazyFactorization{SparseQR{Tv,Ti}}(), symbolic)
 end
 
 Base.size(F::SparseQR) = (size(getfield(F, :V), 1), size(getfield(F, :R), 2))
 LinearAlgebra.rank(F::SparseQR) = getfield(F, :rank)
-LinearAlgebra.aliasparts(F::SparseQR) =
-    (LinearAlgebra.aliasparts(getfield(F, :V))..., getfield(F, :τ),
-     LinearAlgebra.aliasparts(getfield(F, :R))..., getfield(F, :prow), getfield(F, :pcol))
+function LinearAlgebra.aliasparts(F::SparseQR)
+    symbolic = getfield(F, :symbolic)
+    return (LinearAlgebra.aliasparts(getfield(F, :V))..., getfield(F, :τ),
+            LinearAlgebra.aliasparts(getfield(F, :R))..., getfield(F, :prow), getfield(F, :pcol),
+            symbolic.colptr, symbolic.rowval, symbolic.q, symbolic.parent, symbolic.leftmost_column)
+end
 # A copy, and a factorization in another eltype, start without the factorization of the
 # rows of `R`, which no property returns: `aliasparts` lists the arrays a caller can reach.
+# They share the analysis, which nothing writes: `qr!` replaces it, and every other array
+# of the factorization that it is given.
 Base.copy(F::SparseQR{Tv,Ti}) where {Tv,Ti} =
     SparseQR{Tv,Ti}(copy(getfield(F, :V)), copy(getfield(F, :τ)), copy(getfield(F, :R)),
-                    copy(getfield(F, :prow)), copy(getfield(F, :pcol)), getfield(F, :rank))
+                    copy(getfield(F, :prow)), copy(getfield(F, :pcol)), getfield(F, :rank),
+                    getfield(F, :symbolic))
 # the factorization in another eltype, with which a product with `Q` is computed for an
 # operand of a wider one; the permutations are shared
 LinearAlgebra.Factorization{T}(F::SparseQR{T}) where {T} = F
@@ -212,7 +254,7 @@ LinearAlgebra.Factorization{T}(F::SparseQR{<:Any,Ti}) where {T,Ti} =
     SparseQR{T,Ti}(convert(SparseMatrixCSC{T,Ti}, getfield(F, :V)),
                    convert(Vector{T}, getfield(F, :τ)),
                    convert(SparseMatrixCSC{T,Ti}, getfield(F, :R)), getfield(F, :prow),
-                   getfield(F, :pcol), getfield(F, :rank))
+                   getfield(F, :pcol), getfield(F, :rank), getfield(F, :symbolic))
 
 Base.getproperty(F::SparseQR, name::Symbol) = name === :Q ? SparseQ(F) : getfield(F, name)
 Base.propertynames(F::SparseQR, private::Bool = false) =
@@ -261,12 +303,13 @@ sparse_qdet(F::SparseQR{Tv}) where {Tv} =
 # `qr(A)` with its keywords checked, in the element type of dense `qr`
 function checkedsparseqr(A::SparseMatrixCSC{TvA}, tol, ordering) where {TvA}
     require_one_based_indexing(A)
-    tol === nothing || (tol isa Real && tol >= 0) ||
-        throw(ArgumentError(lazy"`GenericSparseQR` takes as the `tol` of `qr` a nonnegative real number, the norm at or below which a column is treated as zero, not $(repr(tol))"))
+    check_qr_tolerance(tol)
     Tv = LinearAlgebra._qreltype(TvA)
     q = column_factor_order(A, nothing, ordering)
-    return householder_qr(A, Tv, q, qr_tolerance(A, Tv, tol))
+    return householder_qr(A, Tv, qr_symbolic(A, q, ordering), qr_tolerance(A, Tv, tol))
 end
+check_qr_tolerance(tol) = tol === nothing || (tol isa Real && tol >= 0) ||
+    throw(ArgumentError(lazy"`GenericSparseQR` takes as the `tol` of `qr` a nonnegative real number, the norm at or below which a column is treated as zero, not $(repr(tol))"))
 # The tolerance in the type of the norms that it is compared with, where that is a
 # floating-point type, so that the factorization is compiled once for an eltype. The default
 # is `qr_relative_tolerance` times the largest norm of a column; a matrix that stores an
@@ -357,22 +400,20 @@ end
 # the order of their columns, and the others after them: `V` is then unit lower trapezoidal.
 # The columns without a reflector are moved after the others, which makes the leading
 # `rank` columns of `R` upper triangular.
-function householder_qr(A::SparseMatrixCSC{<:Any,Ti}, ::Type{Tv}, q::Vector{Int},
+function householder_qr(A::SparseMatrixCSC{<:Any,Ti}, ::Type{Tv}, symbolic::QRSymbolic{Ti},
                         tol::Real) where {Tv,Ti}
     m, n = size(A)
     rows = rowvals(A)
     values = nonzeros(A)
-    # the tree is built with every column of `q` and every row of `A` checked to be in
-    # bounds, which the loops below rely on
-    parent = column_elimination_tree(A, q)
-    leftmost_column = zeros(Int, m)
-    @inbounds for k in 1:n, position in nzrange(A, q[k])
-        i = rows[position]
-        leftmost_column[i] == 0 && (leftmost_column[i] = k)
-    end
+    # the analysis is that of the pattern of `A`, which the caller has checked, and was built
+    # with every column of `q` and every row of `A` checked to be in bounds, which the loops
+    # below rely on
+    q = symbolic.q
+    parent = symbolic.parent
+    leftmost_column = symbolic.leftmost_column
     # V has room for the entries that the tree predicts, and R grows as `push!` grows a
     # vector
-    predicted = reflector_entries(parent, leftmost_column)
+    predicted = symbolic.predicted
     predicted < typemax(Ti) || _throw_factor_overflow(Ti, "QR factors")
     V_colptr = Ti[1]
     V_rowval = Ti[]
@@ -516,7 +557,26 @@ function householder_qr(A::SparseMatrixCSC{<:Any,Ti}, ::Type{Tv}, q::Vector{Int}
     V = _sortrows!(SparseMatrixCSC{Tv,Ti}(m, rank, V_colptr, V_rowval, V_nzval))
     R = SparseMatrixCSC{Tv,Ti}(min(m, n), n, R_colptr, R_rowval, R_nzval)
     moved && (R = getindex_cols(R, column_order))
-    return SparseQR{Tv,Ti}(V, τ, _sortrows!(R), prow, pcol, rank)
+    return SparseQR{Tv,Ti}(V, τ, _sortrows!(R), prow, pcol, rank, symbolic)
+end
+
+# What the pattern of `A[:, q]` gives before any arithmetic, for `householder_qr`, with the
+# `ordering` that found `q`. The tree is built with every column of `q` and every row of `A`
+# checked to be in bounds.
+function qr_symbolic(A::SparseMatrixCSC{<:Any,Ti}, q::Vector{Int}, ordering) where {Ti}
+    m, n = size(A)
+    rows = rowvals(A)
+    parent = column_elimination_tree(A, q)
+    leftmost_column = zeros(Int, m)
+    @inbounds for k in 1:n, position in nzrange(A, q[k])
+        i = rows[position]
+        leftmost_column[i] == 0 && (leftmost_column[i] = k)
+    end
+    colptr = getcolptr(A)
+    stored = Int(colptr[n + 1]) - 1
+    return QRSymbolic{Ti}(Vector{Ti}(colptr), Vector{Ti}(view(rows, 1:stored)), q, parent,
+                          leftmost_column, reflector_entries(parent, leftmost_column),
+                          ordering isa Symbol ? ordering : :auto)
 end
 
 # The entries that the reflectors hold where every column gets one, from the tree alone: a
@@ -535,6 +595,59 @@ function reflector_entries(parent::Vector{Int}, leftmost_column::Vector{Int})
         parent[k] == 0 || spanned[k] <= 1 || (spanned[parent[k]] += spanned[k] - 1)
     end
     return total
+end
+
+
+# ---- Refactorization ----
+
+# `qr!(F, A)`: the factorization of `A` in `F`, in the element and index types of `F`.
+#
+# Where `A` has the pattern of the matrix that `F` analyzed, and the call names no ordering,
+# the factorization takes the order of the columns and the analysis that `F` keeps. A matrix
+# of another pattern, or any matrix with `reuse_symbolic = false` or a named `ordering`, is
+# ordered and analyzed anew, by the ordering of the call or else the one that `F` was
+# computed with. The default `tol` is that of `qr` for `A`, whatever `F` was computed with:
+# it is a norm, which belongs to the matrix.
+#
+# The factors of a QR factorization store no entry that is exactly zero and no reflector
+# for a column that is treated as zero, so their patterns follow the values, and they are
+# built anew. `F` takes them once they are complete, and until then is as it was, whatever
+# throws. It then starts without the factorization of the rows of `R`, which belonged to
+# the matrix that it factorized.
+function qr_refactorize!(F::SparseQR{Tv,Ti}, A::SparseMatrixCSC, tol, ordering,
+                         reuse_symbolic::Bool) where {Tv,Ti}
+    size(A) == size(F) ||
+        throw(DimensionMismatch(lazy"`qr!` factorizes a matrix of the size of the factorization, $(size(F, 1))×$(size(F, 2)), not a $(size(A, 1))×$(size(A, 2)) one; `qr` computes a new factorization"))
+    check_qr_tolerance(tol)
+    B = A isa SparseMatrixCSC{<:Any,Ti} ? A : convert(SparseMatrixCSC{eltype(A),Ti}, A)
+    symbolic = getfield(F, :symbolic)
+    if !(reuse_symbolic && ordering === :auto && samepattern(B, symbolic))
+        named = ordering === :auto ? symbolic.ordering : ordering
+        symbolic = qr_symbolic(B, column_factor_order(B, nothing, named), named)
+    end
+    G = householder_qr(B, Tv, symbolic, qr_tolerance(B, Tv, tol))
+    setfield!(F, :V, getfield(G, :V))
+    setfield!(F, :τ, getfield(G, :τ))
+    setfield!(F, :R, getfield(G, :R))
+    setfield!(F, :prow, getfield(G, :prow))
+    setfield!(F, :pcol, getfield(G, :pcol))
+    setfield!(F, :rank, getfield(G, :rank))
+    setfield!(F, :rows, getfield(G, :rows))
+    setfield!(F, :symbolic, symbolic)
+    return F
+end
+
+# whether `A` stores the pattern that was analyzed, entry for entry
+function samepattern(A::SparseMatrixCSC, symbolic::QRSymbolic)
+    colptr = getcolptr(A)
+    colptr == symbolic.colptr || return false
+    return view(rowvals(A), 1:(Int(colptr[end]) - 1)) == symbolic.rowval
+end
+
+function sparse_refactorize!(::typeof(qr), F::SparseQR, A::SparseMatrixCSC; tol = nothing,
+                             ordering = :auto, reuse_symbolic::Bool = true, kws...)
+    isempty(kws) || throw_solver_keywords(qr!, GenericSparseQR(), kws, (:tol, :ordering, :reuse_symbolic))
+    return qr_refactorize!(F, A, tol, ordering, reuse_symbolic)
 end
 
 

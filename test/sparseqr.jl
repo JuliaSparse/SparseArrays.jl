@@ -177,6 +177,50 @@ end
     @test_throws "no solver computes" rank(sparse(Real[1 2; 2 4]))
 end
 
+@testset "qr! of a SparseQR" begin
+    A = banded(BigFloat)
+    D = Matrix(A)
+    b = BigFloat.(1:20)
+    F = qr(A)
+    G = copy(F)
+    analysis = getfield(F, :symbolic)
+    # a matrix with the pattern of `A` takes the order of the columns and the analysis of `F`
+    B = copy(A)
+    nonzeros(B) .*= 1 .+ (1:nnz(B)) ./ 100
+    @test @inferred(qr!(F, B)) === F && getfield(F, :symbolic) === analysis
+    @test F.Q * F.R ≈ B[F.prow, F.pcol] && F \ b ≈ Matrix(B) \ b
+    # and leaves a copy as it was
+    @test G \ b ≈ D \ b
+    # a matrix of another pattern is ordered and analyzed anew, one of another size is refused
+    C = B[20:-1:1, :]
+    @test qr!(F, C) === F && getfield(F, :symbolic) !== analysis && F \ b ≈ Matrix(C) \ b
+    @test_throws DimensionMismatch qr!(F, C[:, 1:17])
+    # the factorization of the rows of `R`, which a solve with the adjoint of a
+    # rank-deficient matrix computes and keeps, is that of the matrix factorized last
+    R = sparse(BigFloat[1 2 0 0; 2 4 0 1; 0 0 0 1; 1 2 0 0; 3 6 0 2])
+    c = BigFloat.(1:4)
+    H = qr(R)
+    @test Float64.(H' \ c) ≈ pinv(Float64.(Matrix(R'))) * (1:4)
+    S = copy(R)
+    nonzeros(S)[nzrange(S, 4)] .= [5, -1, 3]
+    @test rank(qr!(H, S)) == 2 && Float64.(H' \ c) ≈ pinv(Float64.(Matrix(S'))) * (1:4)
+    @static if COMPREHENSIVE
+        # whatever throws, `F` is as it was
+        @test_throws InexactError qr!(F, im * C)
+        @test_throws "`reuse_symbolic` of `qr!`, not `check`" qr!(F, C; check = false)
+        @test_throws ArgumentError qr!(F, C; tol = -1)
+        @test F.Q * F.R ≈ C[F.prow, F.pcol]
+        # `F` keeps its types, and a named ordering, like `reuse_symbolic = false`, orders anew
+        analysis = getfield(F, :symbolic)
+        @test qr!(F, SparseMatrixCSC{Float64,Int32}(C)) isa SparseQR{BigFloat,Int} &&
+            getfield(F, :symbolic) === analysis && F \ b ≈ Matrix(C) \ b
+        @test qr!(F, C; ordering = MockColumnOrdering()).pcol == 18:-1:1
+        @test getfield(qr!(F, C; reuse_symbolic = false), :symbolic) !== analysis
+        # the tolerance is that of the call
+        @test rank(qr!(F, C; tol = 10)) < 18 && rank(qr!(F, C)) == 18
+    end
+end
+
 # They test what the testsets above do in part, with every route of the shared layer.
 @testset "the tests of the interface that a solver's package runs" begin
     test_solver(GenericSparseQR(), qr; default=true)

@@ -404,6 +404,10 @@ end
     end
     @test_throws "cannot be refactorized by `cholesky!`" cholesky!(F, sparse(D + D'))
     @test_throws "cannot be refactorized by `ldlt!`" ldlt!(F, Hermitian(fixed(sparse(D + D'))))
+    # `qr!` of a factorization and a matrix is the solver's too, for any form of the matrix
+    @test_throws "cannot be refactorized by `qr!`" qr!(F, sparse(D))
+    Q = MockQR(sparse(D[:, 1:2]))
+    @test qr!(Q, sparse(2D[:, 1:2]')') === Q && Q \ b ≈ 2D[:, 1:2] \ b
 end
 
 @testset "Symmetric and Hermitian matrices without a default solver" begin
