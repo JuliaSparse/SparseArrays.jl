@@ -293,6 +293,13 @@ end
             @test ldiv!(G, copy(Bc)) ≈ conj(Dc) \ Bc && ldiv!(similar(Bc), G, Bc) ≈ conj(Dc) \ Bc
             X = G \ sparse(Bc)
             @test X isa SparseMatrixCSC{ComplexF64,Int} && X ≈ conj(Dc) \ Bc
+            # a sparse operand in a wrapper or a view of rows is solved sparse, as with `F`
+            H = Hermitian(SparseMatrixCSC{ComplexF64,Int32}(sparse(Dc)))
+            X = G \ H
+            @test X isa SparseMatrixCSC{ComplexF64,Int32} && X ≈ conj(Dc) \ Matrix(H)
+            X = view(sparse(Dc), 2:3, :) / G
+            @test X isa SparseMatrixCSC{ComplexF64,Int} && X ≈ Dc[2:3, :] / conj(Dc)
+            @test_throws "has 2 columns" view(sparse(Dc), 2:3, 1:2) / G
         end
         # and no factorization is wrapped a third time
         @test transpose(Fc')' === transpose(Fc) && transpose(transpose(Fc)') === Fc'
@@ -471,7 +478,7 @@ end
     @test_throws SingularException(3) lu(S; alg=GenericSparseLU())
     @test !issuccess(lu(S; alg=GenericSparseLU(), check=false))
     # a keyword of another solver
-    @test_throws "takes the keywords `check`" lu(A; alg=GenericSparseLU(), q=1:3)
+    @test_throws "takes the keywords `check`" lu(A; alg=GenericSparseLU(), control=zeros(20))
     # a solver as an argument
     @test_throws "as the keyword `alg`" lu(A, GenericSparseLU())
     # the error that every solver throws for a keyword that it does not take

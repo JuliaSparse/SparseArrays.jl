@@ -89,13 +89,14 @@ Changes on `main` that no release branch has yet.
   factorization with a preference of SparseArrays, which `\`, `factorize` and the
   determinants take too. `SparseArrays.GenericSparseLU`, which computes `sparselu`, and
   `SparseArrays.GenericSparseQR` are the solvers of `lu` and `qr` for a matrix that no
-  other solver takes, and `SparseArrays.DenseSolver`, which factorizes a dense copy, that
-  of `cholesky` and of `bunchkaufman`.
+  other solver takes, the first with the order of the columns as `q` if the caller gives
+  one, and `SparseArrays.DenseSolver`, which factorizes a dense copy, that of `cholesky`
+  and of `bunchkaufman`.
   `rank` works for the transpose of a sparse factorization,
   `SparseArrays.rcond` gives a solver's own estimate of the reciprocal condition number, and
   `SparseArrays.sparse_workspace(F)` gives the workspace with which `ldiv!` and `rdiv!` solve
   without allocating, for a factorization of any solver ([#1278], [#1279], [#1290], [#1303],
-  [#1304], [#1306], [#1307], [#1311], [#1318], [#1322], [#1331]).
+  [#1304], [#1306], [#1307], [#1311], [#1318], [#1322], [#1331], [#1361]).
 * **New:** `rank` of a sparse matrix takes `atol` and `rtol`, as dense `rank` does, with a
   tolerance measured on the norms of columns rather than on singular values ([#1309]).
 * **Changed:** `rank` and `cond` of a view, an adjoint or transpose, or a `Symmetric` or
