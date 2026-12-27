@@ -485,8 +485,9 @@ function _column_factor_order(A::AbstractSparseMatrixCSC, perm, ordering, name::
 end
 # The ordering of the kind `Kind` that `ordering` names for the `n` columns of a matrix, or
 # `nothing` for the natural order. `:auto` is the choice of the solver, which leaves a
-# matrix as small as a block that `sparselu` does not order in its natural order: it cannot
-# fill in much. An ordering that the caller names is taken whatever the size.
+# matrix as small as a block that `:auto` does not order for `sparselu` in its natural order:
+# it cannot fill in much. An ordering that the caller names is taken whatever the size, as
+# `sparselu` takes it for a block of any size.
 function _factor_ordering(::Type{Kind}, ordering, n::Int) where {Kind<:SparseOrdering}
     ord = _whole_matrix_ordering(Kind, ordering)
     return ordering === :auto && n < _ORDERING_MIN_BLOCK ? nothing : ord
