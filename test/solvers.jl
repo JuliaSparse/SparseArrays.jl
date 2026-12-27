@@ -199,8 +199,8 @@ end
         # time: the ones it held, and a `-0.0`
         P = sparse([1.0 0 0; 0 0 0; 0 0 2.0])
         Z = [0.0 -0.0 3.0; 0.0 4.0 0.0; 0.0 0.0 0.0]
-        @test exact_equal(SparseArrays._copysolution!(copy(P), Z), copyto!(copy(P), Z))
-        @test exact_equal(parent(SparseArrays._copysolution!(copy(P)', Z)), parent(copyto!(copy(P)', Z)))
+        @test exact_equal(SparseArrays.copysolution!(copy(P), Z), copyto!(copy(P), Z))
+        @test exact_equal(parent(SparseArrays.copysolution!(copy(P)', Z)), parent(copyto!(copy(P)', Z)))
         @test rdiv!(sparse(Sy), Fd)::SparseMatrixCSC{Float64,Int} == Xr
     end
     @test transpose(F)' === F && size(F', 1) == 3 && size(F, 3) == 1
@@ -520,8 +520,8 @@ end
     s = SparseArrays._NamedSolver("SparseArrays.GenericSparseLU", [:SparseArrays, :GenericSparseLU], nothing)
     @test SparseArrays._resolve(lu, s) === GenericSparseLU()
     # a key that SparseArrays does not have, such as a misspelt one, is a warning at load
-    @test_logs (:warn, r"ignores the preference `luu`") SparseArrays._checkpreferences(prefs("luu" => "A.B", "qr" => "A.B"))
-    @test_logs SparseArrays._checkpreferences(prefs("qr" => "A.B"))
+    @test_logs (:warn, r"ignores the preference `luu`") SparseArrays.checkpreferences(prefs("luu" => "A.B", "qr" => "A.B"))
+    @test_logs SparseArrays.checkpreferences(prefs("qr" => "A.B"))
     # it is the default only for the matrices it takes
     @test SparseArrays._takes(lu, GenericSparseLU(), SparseMatrixCSC{Float64,Int}) === GenericSparseLU()
     @test SparseArrays._takes(lu, GenericSparseLU(), SparseMatrixCSC{Any,Int}) === nothing
@@ -532,7 +532,7 @@ end
         SparseArrays._defaultsolver(lu, SparseMatrixCSC{ComplexF64,Int}, nothing)
     # every solver that SparseArrays falls back on after those says that it is one of its own
     BT = SparseMatrixCSC{BigFloat,Int}
-    @test all(SparseArrays._is_builtin_solver(SparseArrays._builtinsolver(f, T))
+    @test all(SparseArrays.is_builtin_solver(SparseArrays._builtinsolver(f, T))
               for f in (lu, cholesky, ldlt, qr, bunchkaufman),
                   T in (MT, BT, SparseMatrixCSC{Float64,Int16}, Hermitian{BigFloat,BT},
                         Symmetric{Complex{BigFloat},SparseMatrixCSC{Complex{BigFloat},Int}}))

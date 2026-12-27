@@ -824,7 +824,7 @@ julia> rank(A), rank(A; tol = 1e-8), rank(A; rtol = 1e-8)
 function rank(S::AbstractSparseMatrixCSC; tol = nothing, atol::Union{Real,Nothing} = nothing,
               rtol::Union{Real,Nothing} = nothing)
     solver = _defaultsolver(qr, _solvertype(qr, S))
-    tol = _ranktol(S, tol, atol, rtol, _rank_rtol(solver, S))
+    tol = _ranktol(S, tol, atol, rtol, rank_rtol(solver, S))
     _densedefault(solver) && _throwrankunsolved(S)
     return Int(rank(qr(S; tol)))
 end
@@ -838,12 +838,12 @@ end
 # The default relative tolerance of `rank` where `solver` factorizes `A`: the rule of SPQR,
 # which factorizes every eltype that it takes in double precision. `sparseqr.jl` has the
 # method for `GenericSparseQR`, which factorizes in the eltype of the matrix.
-_rank_rtol(solver, A::AbstractMatrix) = 20 * sum(size(A)) * eps()
+rank_rtol(solver, A::AbstractMatrix) = 20 * sum(size(A)) * eps()
 
 # the tolerance `tol` of `qr` from the keywords of `rank`; `nothing` for a keyword not
 # given. `default_rtol` is the `rtol` of a call that gives neither `atol` nor `rtol`.
 function _ranktol(A::AbstractSparseMatrixCSC, tol, atol, rtol,
-                  default_rtol::Real = _rank_rtol(nothing, A))
+                  default_rtol::Real = rank_rtol(nothing, A))
     if tol !== nothing
         atol === rtol === nothing ||
             throw(ArgumentError(lazy"`rank` of a $(typeof(A)) takes either `tol` or `atol` and `rtol`, not both: pass `tol` alone, or `atol` and `rtol` alone"))

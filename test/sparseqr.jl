@@ -151,7 +151,7 @@ end
     P = copy(R)
     P[5, 2] += big"1e-40"
     @test rank(qr(P)) == rank(P) == 3 && rank(qr(P; tol=big"1e-30")) == 2
-    default_tol = SparseArrays._qr_tolerance(R, BigFloat, nothing)
+    default_tol = SparseArrays.qr_tolerance(R, BigFloat, nothing)
     @test default_tol ≈ 20 * 9 * eps(BigFloat) * norm(D[:, 2])
     @test rank(qr(P; tol=0)) == 3
     # The rule of SPQR is at most `sqrt(eps)` of the largest norm of a column: for this

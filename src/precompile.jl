@@ -39,6 +39,6 @@ if Base.generating_output()
     # it or what it calls, and each session would otherwise compile them as SparseArrays loads.
     precompile(_load_suitesparse, (Base.PkgId,))
     precompile(_require_suitesparse, ())
-    precompile(_checkpreferences, ())
+    precompile(checkpreferences, ())
     precompile(_precompile_suitesparse, ())
 end

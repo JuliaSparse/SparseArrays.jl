@@ -54,25 +54,25 @@ function _matrix(::Type{T}, ::Type{Ti}, re, im = zero(re), stored = ()) where {T
     return A
 end
 const _SKEW = [0 1 0 -1 0; -1 0 0 0 0; 0 0 0 1 0; 1 0 -1 0 0; 0 0 0 0 0]
-const _STORED = ((1, 3), (3, 1))
+const STORED = ((1, 3), (3, 1))
 # nonsingular and not symmetric
 _general(T, Ti) = _matrix(T, Ti, [4 1 0 0 0; 2 5 1 0 0; 0 1 6 2 0; 1 0 0 3 0; 0 0 0 0 2],
-                          [0 1 0 0 0; 0 0 1 0 0; 0 0 0 1 0; 1 0 0 0 0; 0 0 0 0 1], _STORED)
+                          [0 1 0 0 0; 0 0 1 0 0; 0 0 0 1 0; 1 0 0 0 0; 0 0 0 0 1], STORED)
 # singular, with a matching of full size, so that only the arithmetic finds it
 _singular(T, Ti) = _matrix(T, Ti, [1 2 0 0; 2 4 0 0; 0 0 3 1; 0 0 1 2])
-_posdef(T, Ti) = _matrix(T, Ti, [6 1 0 2 0; 1 5 1 0 0; 0 1 7 1 0; 2 0 1 8 0; 0 0 0 0 3], _SKEW, _STORED)
+_posdef(T, Ti) = _matrix(T, Ti, [6 1 0 2 0; 1 5 1 0 0; 0 1 7 1 0; 2 0 1 8 0; 0 0 0 0 3], _SKEW, STORED)
 # Hermitian with eigenvalues of both signs
 _indefinite(T, Ti) = _matrix(T, Ti, [1 2 0 0; 2 1 0 0; 0 0 3 1; 0 0 1 2])
 # complex symmetric, not Hermitian, and nonsingular
-_complexsymmetric(T, Ti) = _matrix(T, Ti, [6 1 0 2; 1 5 1 0; 0 1 7 1; 2 0 1 8], [1 2 0 0; 2 1 0 0; 0 0 3 1; 0 0 1 2])
+complexsymmetric(T, Ti) = _matrix(T, Ti, [6 1 0 2; 1 5 1 0; 0 1 7 1; 2 0 1 8], [1 2 0 0; 2 1 0 0; 0 0 3 1; 0 0 1 2])
 # tall, of full rank, and of rank 2
 _tall(T, Ti) = _matrix(T, Ti, [1 2 0; 0 3 0; 4 1 0; 2 0 0; 0 0 5], [0 1 0; 0 0 0; 1 0 0; 0 0 0; 0 0 1], ((2, 1),))
 _deficient(T, Ti) = _matrix(T, Ti, [1 2 0; 2 4 0; 0 0 1; 1 2 0; 0 0 2])
 
 # `A` as the solver of `f` is given it: for a Hermitian factorization in a wrapper that names
 # the triangle `uplo`, with other values in the other triangle, which a solver does not read
-_operand(f, A, uplo::Symbol = :U) = f isa HermitianKinds ? Hermitian(_onetriangle(A, uplo), uplo) : A
-function _onetriangle(A, uplo::Symbol)
+_operand(f, A, uplo::Symbol = :U) = f isa HermitianKinds ? Hermitian(onetriangle(A, uplo), uplo) : A
+function onetriangle(A, uplo::Symbol)
     P = copy(A)
     rv, nz = rowvals(P), nonzeros(P)
     for j in axes(P, 2), k in nzrange(P, j)
@@ -82,9 +82,9 @@ function _onetriangle(A, uplo::Symbol)
 end
 _testmatrix(f, T, Ti) = f isa HermitianKinds ? _posdef(T, Ti) : f === qr ? _tall(T, Ti) : _general(T, Ti)
 # the arrays that store a sparse matrix
-_storage(A) = (S = A isa SparseMatrixCSC ? A : parent(A); (getcolptr(S), rowvals(S), nonzeros(S)))
+storage_arrays(A) = (S = A isa SparseMatrixCSC ? A : parent(A); (getcolptr(S), rowvals(S), nonzeros(S)))
 # with the pattern of `A`, and other values
-_scaled(A) = (S = copy(A); rmul!(nonzeros(S), 2); S)
+doubled(A) = (S = copy(A); rmul!(nonzeros(S), 2); S)
 
 # whether `F`, the argument `pos`, has a method of `h` of its own: one that does not take any
 # `SparseFactorization` in its place, as those of SparseArrays and LinearAlgebra do
@@ -130,9 +130,9 @@ function test_solver(alg::SparseSolver, f; eltype::Type = Float64, indtype::Type
         @test MT isa Type
         @test (@inferred sparse_matrixtype(f, alg, typeof(W))) === MT
         # it does not change the caller's matrix, which stores a zero
-        stored = map(copy, _storage(W))
+        stored = map(copy, storage_arrays(W))
         F = f(W; alg)
-        @test _storage(W) == stored
+        @test storage_arrays(W) == stored
         # its factorization is of one type for the types of the solver and the matrix
         @test (@inferred f(W; alg)) isa Factorization
         @test size(F) == size(A)
@@ -149,14 +149,14 @@ function test_solver(alg::SparseSolver, f; eltype::Type = Float64, indtype::Type
             # rank give a solution of the underdetermined system, where they solve
             c = convert(Vector{T}, 1:size(A, 2))
             for op in (adjoint, transpose)
-                x = _attempt(() -> op(F) \ c)
+                x = result_or_nothing(() -> op(F) \ c)
                 x === nothing || @test op(D) * x ≈ c
             end
         end
         # a complex symmetric matrix, for a solver that takes one, is not a Hermitian one
         if (f === ldlt || f === bunchkaufman) && T <: Complex &&
            sparse_matrixtype(f, alg, Symmetric{T,SparseMatrixCSC{T,Ti}}) !== nothing
-            S = Symmetric(_onetriangle(_complexsymmetric(T, Ti), :U))
+            S = Symmetric(onetriangle(complexsymmetric(T, Ti), :U))
             c = convert(Vector{T}, 1:size(S, 1))
             @test f(S; alg) \ c ≈ Matrix(S) \ c
         end
@@ -166,26 +166,26 @@ function test_solver(alg::SparseSolver, f; eltype::Type = Float64, indtype::Type
             f! = f === lu ? lu! : f === cholesky ? cholesky! : ldlt!
             # which leaves that matrix, and a copy of `F`, as they were
             G = hasmethod(copy, Tuple{typeof(F)}) ? copy(F) : nothing
-            W2 = _operand(f, _scaled(A))
-            stored = map(copy, _storage(W2))
+            W2 = _operand(f, doubled(A))
+            stored = map(copy, storage_arrays(W2))
             @test f!(F, W2) === F
-            @test _storage(W2) == stored
+            @test storage_arrays(W2) == stored
             @test F \ b ≈ Matrix(W2) \ b
             G === nothing || @test G \ b ≈ D \ b
             # a matrix with another pattern, of as many entries, is analyzed anew or
             # refused: it is not factorized with the analysis of the pattern of `A`
             p = size(A, 1):-1:1
             W3 = _operand(f, A[p, p], :L)
-            _attempt(() -> f!(F, W3)) === nothing || @test F \ b ≈ Matrix(W3) \ b
+            result_or_nothing(() -> f!(F, W3)) === nothing || @test F \ b ≈ Matrix(W3) \ b
         end
-        _test_keywords(alg, f, T, Ti, default)
+        shared_keyword_tests(alg, f, T, Ti, default)
         default && _test_default(alg, f, T, Ti)
     end
     return nothing
 end
 
 # what `g()` returns, or `nothing` where it throws
-function _attempt(g)
+function result_or_nothing(g)
     try
         return g()
     catch e
@@ -257,7 +257,7 @@ function _test_factorization(F::SparseFactorization{T}, A::AbstractMatrix, exact
     # `F` names every array of its element type that it holds among its
     # `LinearAlgebra.aliasparts`: a solve can be handed one as its output, and then throws
     # rather than overwrite what it reads
-    @test isempty(filter(a -> !LinearAlgebra.deepmightalias(a, F), _heldarrays(Array{T}, F)))
+    @test isempty(filter(a -> !LinearAlgebra.deepmightalias(a, F), heldarrays(Array{T}, F)))
     # a factorization in single precision solves a right-hand side in double precision in
     # double precision, by its `LinearAlgebra.Factorization{S}(F)`
     if T === Float32 || T === ComplexF32
@@ -283,7 +283,7 @@ function _test_factorization(F::SparseFactorization{T}, A::AbstractMatrix, exact
     # the rank is an `Int`, and the solver's estimate is of `F`, `F'` and `transpose(F)`;
     # `sparse_rank` is the name that SparseArrays keeps for the SuiteSparse.jl that Julia ships
     (_hashook(rank, Tuple{typeof(F)}) || _hashook(SparseArrays.sparse_rank, Tuple{typeof(F)})) &&
-        @test rank(F) === rank(F') === _denserank(D)
+        @test rank(F) === rank(F') === denserank(D)
     _hashook(SparseArrays.rcond, Tuple{typeof(F)}) &&
         @test 0 <= SparseArrays.rcond(F) == SparseArrays.rcond(F') <= 1
     # low-rank updates leave `F` as it was, and a downdate undoes an update; a solver throws
@@ -312,9 +312,9 @@ function _test_factorization(F::SparseFactorization{T}, A::AbstractMatrix, exact
 end
 
 # the rank of a dense matrix, in double precision for an eltype that has no dense `svd`
-_denserank(D::Matrix{<:LinearAlgebra.BlasFloat}) = rank(D)
-_denserank(D::Matrix{<:Real}) = rank(convert(Matrix{Float64}, D))
-_denserank(D::Matrix) = rank(convert(Matrix{ComplexF64}, D))
+denserank(D::Matrix{<:LinearAlgebra.BlasFloat}) = rank(D)
+denserank(D::Matrix{<:Real}) = rank(convert(Matrix{Float64}, D))
+denserank(D::Matrix) = rank(convert(Matrix{ComplexF64}, D))
 
 function _updated(F, b)
     try
@@ -326,15 +326,15 @@ function _updated(F, b)
 end
 
 # the arrays of type `AT` that `x` holds in its fields, and in theirs, and that are not empty
-_heldarrays(::Type{AT}, x) where {AT} = _heldarrays!(AT[], Base.IdSet{Any}(), x, 8)
-function _heldarrays!(found::Vector{AT}, seen, @nospecialize(x), depth::Int) where {AT}
+heldarrays(::Type{AT}, x) where {AT} = heldarrays!(AT[], Base.IdSet{Any}(), x, 8)
+function heldarrays!(found::Vector{AT}, seen, @nospecialize(x), depth::Int) where {AT}
     if x isa Array
         x isa AT && !isempty(x) && !any(a -> a === x, found) && push!(found, x)
     elseif depth > 0 && isstructtype(typeof(x)) &&
            !(x isa Union{Type,Module,Function,Task,Symbol,AbstractString,Number,IO}) && !(x in seen)
         ismutable(x) && push!(seen, x)
         for i in 1:nfields(x)
-            isdefined(x, i) && _heldarrays!(found, seen, getfield(x, i), depth - 1)
+            isdefined(x, i) && heldarrays!(found, seen, getfield(x, i), depth - 1)
         end
     end
     return found
@@ -344,23 +344,23 @@ end
 # `lu` `allowsingular = true`, as `SparseArrays.sparse_factorize` describes them, or throws
 # an `ArgumentError` for it; a default solver takes `check = false`, which `_test_default`
 # tests for `lu` and `cholesky`.
-function _test_keywords(alg, f, ::Type{T}, ::Type{Ti}, default::Bool) where {T,Ti}
+function shared_keyword_tests(alg, f, ::Type{T}, ::Type{Ti}, default::Bool) where {T,Ti}
     f === qr && return nothing
     # a matrix whose factorization fails, where every solver finds that it does
     fails = f === lu || f === cholesky
     S = f === lu ? _singular(T, Ti) : Hermitian(f === cholesky ? _indefinite(T, Ti) : _posdef(T, Ti))
     if !(fails && default)
-        G = _unlessrefused(() -> f(S; alg, check = false))
+        G = unlessrefused(() -> f(S; alg, check = false))
         G === nothing || @test issuccess(G) === !fails
     end
     if f === lu
-        G = _unlessrefused(() -> f(S; alg, allowsingular = true))
+        G = unlessrefused(() -> f(S; alg, allowsingular = true))
         G === nothing || @test issuccess(G; allowsingular = true) && !issuccess(G)
     end
     return nothing
 end
 # what `g()` returns, or `nothing` where it throws an `ArgumentError`
-function _unlessrefused(g)
+function unlessrefused(g)
     try
         return g()
     catch e
