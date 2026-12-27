@@ -239,6 +239,16 @@ end
         X = fill(7.0, 3)
         @test_throws "workspace must not share memory" ldiv!(X, F', c; workspace = MockWorkspace(F.lu.factors))
         @test X == fill(7.0, 3)
+        # an output that cannot hold any solution, such as a structured matrix or a sparse
+        # one with a fixed pattern, is refused before it is written
+        Dg = Diagonal(fill(7.0, 3))
+        @test_throws ArgumentError ldiv!(F, Dg)
+        @test_throws ArgumentError rdiv!(Dg, F)
+        Xf = SparseArrays.FixedSparseCSC(sparse([7.0 0; 0 0; 0 7.0]))
+        @test_throws ArgumentError ldiv!(Xf, F, B)
+        @test Dg == Diagonal(fill(7.0, 3)) && nonzeros(Xf) == [7.0, 7.0]
+        # a view of a matrix through a vector of indices holds any
+        @test ldiv!(view(zeros(3, 3), :, [3, 1]), F, B) ≈ D \ B
     end
     # columns that overlap or run backwards are solved in a copy
     X = zeros(3, 2)
