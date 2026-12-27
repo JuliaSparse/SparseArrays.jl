@@ -66,7 +66,8 @@ end
     @test F isa SparseCholesky{Rational{BigInt},Int} && F.L * F.D * F.L' == A[F.p, F.p]
     @test det(F) == det(Matrix(A)) && F \ (A * (1:16)) == 1:16
     # `sparse(F)` is in the order of the matrix, with its index type, and `diag(F)` is a copy
-    F = ldlt(SparseMatrixCSC{Rational{BigInt},Int32}(A); alg, perm=mod1.(7 .* (1:16), 16))
+    A32 = SparseMatrixCSC{Rational{BigInt},Int32}(A)
+    F = ldlt(A32; alg, perm=mod1.(7 .* (1:16), 16))
     @test mismatch(sparse(F), Matrix(A); Ti=Int32) === nothing && diag(F) !== F.D.diag
     @test ldlt(indefinite(Int); alg) isa SparseCholesky{Float64,Int}
     X = indefinite(DualNumber)
