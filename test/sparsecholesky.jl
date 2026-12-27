@@ -193,6 +193,7 @@ end
     rows[3] = 2
     twice = SparseMatrixCSC(4, 4, SparseArrays.getcolptr(T), rows, nonzeros(T))
     @test_throws "whose column 2 stores row 2 twice" ldlt(Symmetric(twice, :L); alg=GenericSparseLDLt())
+    @test_throws "whose column 2 stores row 2 twice" cholesky(Symmetric(twice, :L); alg=GenericSparseCholesky())
 end
 
 @testset "a zero pivot" begin
