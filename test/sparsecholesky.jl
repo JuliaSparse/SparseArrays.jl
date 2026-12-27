@@ -291,6 +291,12 @@ end
     @test F.p == 16:-1:1 && propertynames(F) == (:L, :U, :p, :info)
     @test_throws "has no `D`" F.D
     @test occursin("A[p, p] = L * L'", show_plain(F))
+    # as CHOLMOD's gives them, `diag(F)` is the diagonal of L and `sparse(F)` the matrix in
+    # its own order; `cholesky!` refuses a matrix of another size too
+    @test diag(F) == diag(F.L) && nnz(F) == nnz(F.L) && mismatch(sparse(F), Cd; approx=true) === nothing
+    C15 = C[1:15, 1:15]
+    @test_throws "`cholesky!` factorizes a matrix of the size of the factorization" cholesky!(F, C15)
+    @test size(F) == (16, 16) && F \ b ≈ Cd \ b
     # `shift` factorizes `A + shift*I`, in `cholesky!` too
     @test cholesky(C; alg, shift=2) \ b ≈ (Cd + 2I) \ b && cholesky!(F, C; shift=2) \ b ≈ (Cd + 2I) \ b
     @test_throws "`check`, `shift`, `perm` and `ordering` of `cholesky`, not `tol`" cholesky(C; alg, tol=1)
