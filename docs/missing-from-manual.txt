@@ -1,4 +1,6 @@
+SparseArrays.ColumnMinimumDegreeOrdering
 SparseArrays.ColumnOrdering
+SparseArrays.MinimumDegreeOrdering
 SparseArrays.SparseFactorization
 SparseArrays.SparseOrdering
 SparseArrays.SparseQ

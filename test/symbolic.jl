@@ -5,6 +5,7 @@ module SymbolicTests
 using Test
 using SparseArrays
 using LinearAlgebra
+using Random
 include("testhelpers.jl")
 
 # an unsymmetric 8×8 pattern whose symmetrized Cholesky factor fills in, and whose graph has
@@ -166,6 +167,97 @@ end
         unsorted = SparseMatrixCSC(20, 20, SparseArrays.getcolptr(path), rows, nonzeros(path))
         @test column_order(unsorted, nothing, MockColumnOrdering()) == 20:-1:1
         @test symmetric_order(Symmetric(unsorted, :U), nothing, MockSymmetricOrdering(missing, true)) == 20:-1:1
+    end
+end
+
+# the order that `ord` gives the pattern of `S`, of `m` rows where it orders the columns of a
+# rectangular one, and what it returns
+function ordered(ord, @nospecialize(S), m = nothing)
+    perm = Vector{Int}(undef, size(S, 2))
+    result = m === nothing ? SparseArrays.ordering_permute!(perm, ord, pattern_of(S)...) :
+        SparseArrays.ordering_permute!(perm, ord, pattern_of(S)..., m)
+    return perm, result
+end
+# the entries below the diagonal of the Cholesky factor of a matrix with the symmetric
+# pattern `S`, in the order `perm`
+function fill_of(@nospecialize(S), perm)
+    n = size(S, 1)
+    colptr, rowval = SparseArrays.permuted_symmetric_pattern(symmetrized_pattern(S)..., perm, n)
+    return sum(SparseArrays.cholesky_column_counts(colptr, rowval, SparseArrays.elimination_tree(colptr, rowval, n), n))
+end
+
+@testset "minimum degree orderings" begin
+    minimum_degree = SparseArrays.MinimumDegreeOrdering()
+    column_degree = SparseArrays.ColumnMinimumDegreeOrdering()
+    # an arrow whose hub comes first fills in completely in its natural order, and not at
+    # all once the hub is among the last
+    n = 40
+    arrow = sparse([1:n; fill(1, n - 1); 2:n], [1:n; 2:n; fill(1, n - 1)], true)
+    perm, below = ordered(minimum_degree, arrow)
+    @test isperm(perm) && below == fill_of(arrow, perm) == n - 1
+    # a grid: the fill that the ordering predicts is that of its order, and well under that
+    # of the natural one
+    path = spdiagm(-1 => trues(11), 1 => trues(11))
+    grid = kron(sparse(I, 12, 12), path) .| kron(path, sparse(I, 12, 12))
+    perm, below = ordered(minimum_degree, grid)
+    @test isperm(perm) && below == fill_of(grid, perm) < 0.6 * fill_of(grid, collect(1:144))
+    # a pattern is ordered as that of B + Bᵀ, whatever it stores of it
+    A = unsymmetric_pattern()
+    @test ordered(minimum_degree, A) == ordered(minimum_degree, offdiagonal(A .| A')) == ordered(minimum_degree, copy(A'))
+    # the columns of a pattern, square or tall, by the rows that join them: the first column
+    # meets every other one, and is an arrow's hub in the pattern of the product
+    C = sparse([1:n; 2:n], [1:n; fill(1, n - 1)], true)
+    for T in (C, C[:, 1:25])
+        q, result = ordered(column_degree, T, n)
+        product = sparse((Int.(Matrix(T))' * Int.(Matrix(T))) .> 0)
+        @test isperm(q) && result === missing && fill_of(product, q) == size(T, 2) - 1
+    end
+    @test isequal(ordered(column_degree, C), ordered(column_degree, C, n))
+    @static if COMPREHENSIVE
+        # always a permutation, the same on every run and whatever the order of the rows of a
+        # column, with the fill that it predicts: patterns with empty columns, with nothing
+        # off the diagonal and with every entry, of order 0 and 1 too
+        rng = Random.MersenneTwister(20261227)
+        sound = true
+        for order in (0, 1, 7, 30), density in (0.0, 0.2, 1.0)
+            S = sprand(rng, Bool, order, order, density) .| sparse(I, order, order)
+            order > 1 && (S[:, 2] .= false; dropzeros!(S))
+            order_of_S, predicted = ordered(minimum_degree, S)
+            colptr, rowval = pattern_of(S)
+            foreach(j -> reverse!(rowval, colptr[j], colptr[j + 1] - 1), 1:order)
+            reversed = Vector{Int}(undef, order)
+            SparseArrays.ordering_permute!(reversed, minimum_degree, colptr, rowval)
+            sound &= isperm(order_of_S) && predicted == fill_of(S, order_of_S) && reversed == order_of_S
+            columns, returned = ordered(column_degree, S[:, 1:(order ÷ 2)], order)
+            sound &= isperm(columns) && returned === missing
+        end
+        @test sound
+        # an order of a factorization: stored zeros are entries, and the indices are any integers
+        G = SparseMatrixCSC{Float64,Int32}(grid)
+        fill!(nonzeros(G), 0.0)
+        @test SparseArrays.symmetric_factor_order(Symmetric(G), nothing, minimum_degree) == perm
+        @test SparseArrays.column_factor_order(G, nothing, column_degree) == ordered(column_degree, grid)[1]
+        # a variable with too many neighbours is set aside and comes last, and no fill is
+        # predicted; a row with too many entries is not read, and such a column comes last
+        @test isequal(ordered(SparseArrays.MinimumDegreeOrdering(dense = 0), arrow), ([2:n; 1], missing))
+        @test ordered(SparseArrays.MinimumDegreeOrdering(dense = Inf), arrow)[2] == n - 1
+        @test isequal(ordered(SparseArrays.ColumnMinimumDegreeOrdering(dense = 0), arrow, n), ([2:n; 1], missing))
+        @test_throws ArgumentError SparseArrays.MinimumDegreeOrdering(dense = -1)
+        @test_throws ArgumentError SparseArrays.ColumnMinimumDegreeOrdering(dense = NaN)
+        # a pattern that is none
+        @test_throws "the row 4, which is not one of its 3 rows" SparseArrays.ordering_permute!(zeros(Int, 3), minimum_degree, [1, 2, 2, 2], [4])
+        @test_throws "the row 0, which is not one of its 2 rows" SparseArrays.ordering_permute!(zeros(Int, 3), column_degree, [1, 2, 2, 2], [0], 2)
+        @test_throws DimensionMismatch SparseArrays.ordering_permute!(zeros(Int, 3), minimum_degree, [1, 1], Int[])
+        @test_throws "must start at 1" SparseArrays.ordering_permute!(zeros(Int, 1), column_degree, [1, 3], [1], 1)
+        @test_throws "cannot have -1 rows" SparseArrays.ordering_permute!(zeros(Int, 1), column_degree, [1, 1], Int[], -1)
+        # the order does not depend on the room for the lists of the graph, which are
+        # squeezed and grow when it is used up, nor on how often the stamps start again
+        graph = SparseArrays.symmetric_quotient_graph(pattern_of(grid)..., 144, 10.0)
+        resize!(graph.lists, graph.free - 1)
+        graph.taglimit = 3
+        again = zeros(Int, 144)
+        @test SparseArrays.minimum_degree!(again, graph, true) == below && again == perm
+        @test (@inferred Union{Missing,Int} SparseArrays.ordering_permute!(again, minimum_degree, pattern_of(grid)...)) == below
     end
 end
 

@@ -500,6 +500,7 @@ include("solve.jl")
 # JuliaSparse/SuiteSparse.jl.
 include("btfperm.jl")
 include("sparselu.jl")
+include("minimumdegree.jl")
 include("symbolic.jl")
 
 # the default solvers that the project's preferences choose, see `solvers.jl`

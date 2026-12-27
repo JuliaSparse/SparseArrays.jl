@@ -215,12 +215,22 @@ julia> nnz(lu(A; alg = SparseArrays.GenericSparseLU(), ordering = FewestFirst())
 39
 ```
 
+SparseArrays has one ordering of each kind itself, minimum degree orderings written in
+Julia, which a caller names as the keyword `ordering`:
+
+```jldoctest solver
+julia> nnz(lu(A; alg = SparseArrays.GenericSparseLU(), ordering = SparseArrays.MinimumDegreeOrdering()).L)
+39
+```
+
 ```@docs
 SparseArrays.SparseOrdering
 SparseArrays.SymmetricOrdering
 SparseArrays.ColumnOrdering
 SparseArrays.ordering_permute!
 SparseArrays.default_ordering
+SparseArrays.MinimumDegreeOrdering
+SparseArrays.ColumnMinimumDegreeOrdering
 ```
 
 ```@meta
