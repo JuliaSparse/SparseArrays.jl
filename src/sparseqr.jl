@@ -196,7 +196,7 @@ struct SparseQR{Tv,Ti<:Integer} <: SparseFactorization{Tv,Ti}
 end
 
 Base.size(F::SparseQR) = (size(getfield(F, :V), 1), size(getfield(F, :R), 2))
-sparse_rank(F::SparseQR) = getfield(F, :rank)
+LinearAlgebra.rank(F::SparseQR) = getfield(F, :rank)
 LinearAlgebra.aliasparts(F::SparseQR) =
     (LinearAlgebra.aliasparts(getfield(F, :V))..., getfield(F, :τ),
      LinearAlgebra.aliasparts(getfield(F, :R))..., getfield(F, :prow), getfield(F, :pcol))
