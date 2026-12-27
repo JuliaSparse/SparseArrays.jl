@@ -344,8 +344,9 @@ end
 # Both are where a factorization first meets its matrix, so both throw for one in which a
 # column stores a row twice, as `sparselu` does, once the keywords are checked and whatever
 # they say: see `refuse_repeated_rows`. For a wrapper it is the parent that is scanned, the
-# triangle that is not read too, so that a matrix is refused by every factorization or by
-# none.
+# triangle that is not read too: a matrix that the caller did not wrap arrives as
+# `Hermitian(S, :L)`, and is refused for the column and the row for which `sparselu(S)`
+# refuses it.
 function symmetric_factor_order(A::HermOrSym{<:Any,<:AbstractSparseMatrixCSC}, perm, ordering,
                                 name::Symbol = :perm)
     n = checksquare(A)
