@@ -863,15 +863,56 @@ function _solverldiv!(X::AbstractVecOrMat, F::SparseFactorizationOrWrapped, B::A
         sparse_ldiv!(Z, G, Y, op; kws...)
         W = complex.(view(Z, :, 1:k), view(Z, :, k+1:2k))
         _checkconvertible(eltype(X), W)
-        copyto!(X, W)
+        _copysolution!(X, W)
     else
         # B is converted, and the solution checked to convert, before X is written
         Y = copyto!(Array{T}(undef, size(B)), B)
         Z = m == n ? Y : Array{T}(undef, sizeX)
         sparse_ldiv!(Z, G, Y, op; kws...)
         _checkconvertible(eltype(X), Z)
-        copyto!(X, Z)
+        _copysolution!(X, Z)
     end
+    return X
+end
+# The dense solution `Z` into the output `X`, as `copyto!(X, Z)` writes it. For a sparse
+# matrix, or the adjoint or transpose of one, as `rdiv!` solves into, `copyto!` stores one
+# entry at a time, each moving the entries stored after it: these store the same entries
+# at once.
+_copysolution!(X, Z) = copyto!(X, Z)
+_copysolution!(X::SparseMatrixCSC, Z::AbstractMatrix) = _storedense!(X, Z)
+_copysolution!(X::AdjOrTrans{<:Any,<:SparseMatrixCSC}, Z::AbstractMatrix) =
+    (_storedense!(parent(X), wrapperop(X)(Z)); X)
+# `X[i, j] = Z[i, j]` for every entry of a `Z` whose entries convert, in one pass: an entry
+# that `X` stores keeps its place, and another is stored unless it is the implicit zero, as
+# `setindex!` decides. `X` is written once the entries are counted.
+function _storedense!(X::SparseMatrixCSC{Tv,Ti}, Z::AbstractMatrix) where {Tv,Ti}
+    m, n = size(X)
+    size(Z) == (m, n) ||
+        throw(DimensionMismatch(lazy"the output has size $(size(X)), but the solution has size $(size(Z))"))
+    colptr = getcolptr(X); rowval = rowvals(X); nzval = nonzeros(X)
+    newptr = Vector{Int}(undef, n + 1)
+    newrowval = Ti[]
+    newnzval = Tv[]
+    sizehint!(newrowval, length(rowval))
+    sizehint!(newnzval, length(rowval))
+    for j in 1:n
+        newptr[j] = length(newrowval) + 1
+        k, kend = Int(colptr[j]), Int(colptr[j + 1]) - 1
+        for i in 1:m
+            v = convert(Tv, Z[i, j])
+            stored = k <= kend && rowval[k] == i
+            stored && (k += 1)
+            if stored || !_isimplicitzero(v, Tv)
+                push!(newrowval, i)
+                push!(newnzval, v)
+            end
+        end
+    end
+    newptr[n + 1] = length(newrowval) + 1
+    _checknnzfits(Ti, length(newrowval))
+    copyto!(colptr, newptr)
+    copyto!(resize!(rowval, length(newrowval)), newrowval)
+    copyto!(resize!(nzval, length(newnzval)), newnzval)
     return X
 end
 
@@ -925,6 +966,10 @@ function _solverdiv(F::SparseFactorizationOrWrapped, B::AbstractVecOrMat)
     S = promote_op(\, eltype(F), eltype(B))
     G = _ldivfactor(F, S)
     X = similar(B, S, B isa AbstractVector ? (size(G, 2),) : (size(G, 2), size(B, 2)))
+    # a sparse `B` that is no `SparseSolveRHS`, such as a `Symmetric` one or a view of rows,
+    # is solved as its sparse copy is, a block of columns at a time
+    X isa Union{SparseMatrixCSC,SparseVector} && _sparse_rhs_eltypes(F, B) &&
+        return convert(typeof(X), _solversparsediv(F, sparse(B)))
     return ldiv!(X, G, B)
 end
 function _solverrdiv(B::AbstractMatrix, F::SparseFactorizationOrWrapped)
@@ -935,6 +980,9 @@ function _solverrdiv(B::AbstractMatrix, F::SparseFactorizationOrWrapped)
     size(B, 2) == n ||
         throw(DimensionMismatch(lazy"the right-hand side has $(size(B, 2)) columns, but the factorization is $m×$n"))
     X = similar(B, S, (size(B, 1), m))
+    # a sparse `B` that is no `SparseRDivLHS`, as in `_solverdiv`
+    X isa SparseMatrixCSC && _sparse_rhs_eltypes(F, B) &&
+        return convert(typeof(X), _factorization_rdiv(sparse(B), F))
     # X * G == B is G' * X' == B', or with transposes where that unwraps `G`, as `rdiv!` solves it
     if G isa AdjointFactorization
         ldiv!(adjoint(X), parent(G), _columns(adjoint(B)))
