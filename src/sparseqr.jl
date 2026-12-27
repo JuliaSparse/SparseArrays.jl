@@ -104,11 +104,12 @@ function sparse_factorize(f::typeof(qr), alg::GenericSparseQR, A::SparseMatrixCS
     return checkedsparseqr(A, tol, ordering)
 end
 
-# A factorization that the first solve to need it computes, and that every later one reads.
-# Tasks that solve with one factorization at once may each compute it; they compute the
-# same, and whichever stores it last is kept. It is the one thing that a solve writes in a
-# `SparseQR`, and no property, `copy`, `show` or `aliasparts` returns it, so a solve still
-# only reads everything of the factorization that a caller can observe.
+# A factorization that the first solve to need it computes, and that every later one reads:
+# the data that the contract of `SparseFactorization` lets a factorization complete itself
+# with on first use. Tasks that solve with one factorization at once may each compute it;
+# they compute the same, and whichever stores it last is kept. It is the one thing that a
+# solve writes in a `SparseQR`, and no property, `copy`, `show` or `aliasparts` returns it,
+# so a solve changes nothing of the factorization that a caller can read.
 mutable struct LazyFactorization{F}
     @atomic factorization::Union{Nothing,F}
     LazyFactorization{F}() where {F} = new{F}(nothing)
@@ -142,10 +143,12 @@ be far worse conditioned than `A`, and the solution then far less accurate than 
 as with SPQR. For a wide or rank-deficient `A`, prefer `A \\ B`, or `qr(copy(A'))' \\ B`,
 which compute the solution of minimum norm and do not have that weakness.
 `F' \\ B` is the least-squares solution of minimum norm of `A' * X = B`,
-whatever the rank; when `rank(F) < n` the first such solve factorizes the rows of `F.R`, and
-`F` keeps that factorization for the later ones. It is not among the properties of `F`, none
-of which a solve changes, so several tasks can solve with one `F` at the same time, as with
-any factorization. `F'` is
+whatever the rank. When `rank(F) < n` the first such solve computes a second `SparseQR`, of
+the rows of `F.R`, and `F` keeps it for the later ones: it is the one thing that a solve
+writes in `F`, stored atomically, and no property of `F` returns it, so several tasks can
+solve with one `F` at the same time, as with any factorization. `copy(F)`, and
+`Factorization{S}(F)` in another element type, drop it, and the first such solve with what
+they return computes it again. `F'` is
 the LQ factorization of `A'` that `lq` returns, with the properties `L`, `Q`, `prow` and
 `pcol`, such that `F'.L * F'.Q ≈ A'[F'.prow, F'.pcol]`. A sparse `B` gives a sparse
 solution. `ldiv!(X, F, B; workspace)` with the workspace that

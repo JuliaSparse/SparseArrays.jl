@@ -722,17 +722,23 @@ conversion, unless its `sparse_ldiv!` takes arrays of any eltype, which it decla
 [`SparseArrays.sparse_ldiv_widens`](@ref).
 
 SparseArrays takes no lock around a solve, so several tasks can solve with one factorization
-at once, and then call `sparse_ldiv!`, `size` and `Factorization{S}(F)` on it at the same
-time. These only read `F`: a solve keeps its scratch space in the call, or in a workspace
+at the same time, and then call `sparse_ldiv!`, `size` and `Factorization{S}(F)` on it at
+the same time. Every method that a solve calls is written for that: it changes nothing of
+`F` that a caller can read, and keeps its scratch space in the call, or in a workspace
 passed as a keyword, which each task makes its own with
-[`SparseArrays.sparse_workspace`](@ref). `sparse_refactorize!` writes `F`, and SparseArrays
-never calls it while another task uses `F`; a user must not either.
+[`SparseArrays.sparse_workspace`](@ref). A factorization may complete itself on first use:
+the first solve that needs something derived from the factors, such as a second
+factorization, may compute it and keep it in `F` for the later ones. It is then stored
+atomically, so that another task finds none or all of it, and tasks that compute it at the
+same time store the same. `copy(F)` and `Factorization{S}(F)` need not carry it over: what
+they return computes it again on first use. `sparse_refactorize!` writes `F`, and
+SparseArrays never calls it while another task uses `F`; a user must not either.
 
 A subtype defines the functions that the table names without a link, and `size`,
 `getproperty` for its factors, `LinearAlgebra.isposdef` and `LinearAlgebra.aliasparts`, as
 any factorization does: for its own type, and not for `F'` or `transpose(F)`. Three of
-them have more to say. Each only reads `F`, so that several tasks can call it at once, and
-without a method throws an `ArgumentError`.
+them have more to say. Several tasks can call each with one `F` at the same time, as above,
+and without a method each throws an `ArgumentError`.
 
 * `LinearAlgebra.logabsdet(F)` returns `(d, s)` as `logabsdet(A)` gives them for the square
   matrix `A` that `F` factorizes: `d` is real, and `s` has the eltype `T`, or its real type
@@ -796,7 +802,7 @@ is solved as its real and imaginary parts, side by side in one matrix. A factori
 takes `X` and `B` of any element type declares it with
 [`SparseArrays.sparse_ldiv_widens`](@ref), and is handed them in a wider one instead.
 
-Several tasks can call it with one `F` at the same time, so it only reads `F`, as
+Several tasks can call it with one `F` at the same time, as
 [`SparseArrays.SparseFactorization`](@ref) describes.
 
 !!! warning "Experimental"
@@ -1221,7 +1227,8 @@ their own: one workspace shared by two of them gives wrong results, without an e
 end
 ```
 
-A solver defines a method for its factorization, which only reads `F`, and its
+A solver defines a method for its factorization, which several tasks can call with one `F`
+at the same time, and its
 `SparseArrays.sparse_ldiv!` takes the workspace as the keyword `workspace`. Without
 a method it is `nothing`, and `sparse_ldiv!` is passed no `workspace` then.
 SparseArrays throws an `ArgumentError` for a workspace that shares memory with the output of
@@ -1308,8 +1315,9 @@ factorization, not to measure conditioning.
 `A`, which names no norm: the reciprocal condition numbers of `A` and its transpose are the
 same in the 2-norm, but in the 1-norm that of the transpose is that of `A` in the ∞-norm.
 
-A solver that computes such an estimate defines a method for its factorization, which only
-reads `F`, and says in its documentation how it estimates and in which norm. A
+A solver that computes such an estimate defines a method for its factorization, which
+several tasks can call with one `F` at the same time, and says in its documentation how it
+estimates and in which norm. A
 factorization without one throws an `ArgumentError`. `cond` of a sparse matrix does not
 call it.
 
@@ -1468,7 +1476,8 @@ imaginary parts, side by side in one matrix; `F` is converted with
 `LinearAlgebra.Factorization{S}(F)` for an operand of a wider floating-point eltype `S`; and an
 operand of any other eltype is converted to `T`.
 
-Several tasks can call it with one `F` at the same time, so it only reads `F`.
+Several tasks can call it with one `F` at the same time, as
+[`SparseArrays.SparseFactorization`](@ref) describes.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
@@ -1489,7 +1498,8 @@ any factorization multiplies a transposed copy of `C` with `sparse_qmul!`, which
 copies of `C`. A solver that can apply `Q` to the rows of `C` in place defines it, so that a
 product from the right costs no more than the work of `Q`.
 
-Several tasks can call it with one `F` at the same time, so it only reads `F`.
+Several tasks can call it with one `F` at the same time, as
+[`SparseArrays.SparseFactorization`](@ref) describes.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
@@ -1653,7 +1663,8 @@ the LQ factorization `F'` call it, and `logdet` and `logabsdet` call `det`. A so
 defines it for a QR factorization, from the reflectors that it stores `Q` as; without a
 method, `det` throws an `ArgumentError`.
 
-Several tasks can call it with one `F` at the same time, so it only reads `F`.
+Several tasks can call it with one `F` at the same time, as
+[`SparseArrays.SparseFactorization`](@ref) describes.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.

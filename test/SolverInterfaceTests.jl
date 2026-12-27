@@ -251,7 +251,8 @@ function _test_factorization(F::SparseFactorization{T}, A::AbstractMatrix, exact
             @test rdiv!(copy(B'), G) ≈ B' / R
         end
     end
-    # a solve only reads the factorization, so solving again gives the same solution
+    # a solve changes nothing of the factorization that a later one reads, so solving
+    # again gives the same solution
     x = F \ b
     @test exact ? F \ b == x : F \ b ≈ x
     # `F` names every array of its element type that it holds among its
