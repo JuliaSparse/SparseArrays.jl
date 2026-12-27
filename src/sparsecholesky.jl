@@ -733,14 +733,14 @@ sparse_ldiv_widens(::SparseCholesky) = true
 # from `info` on, and throws. The pivots of a Hermitian matrix are real, and are multiplied
 # as real numbers: the complex product of a real infinity is a NaN, so that a determinant
 # that overflows would be one. The result has the eltype of the factorization all the same.
-function sparse_det(F::SparseCholesky{Tv}) where {Tv}
+function LinearAlgebra.det(F::SparseCholesky{Tv}) where {Tv}
     _check_success(F)
     diagonal = getfield(F, :diagonal)
     is_ldlt = getfield(F, :is_ldlt)
     getfield(F, :is_hermitian) && return convert(Tv, _pivot_product(real, diagonal, is_ldlt))
     return _pivot_product(identity, diagonal, is_ldlt)
 end
-function sparse_logabsdet(F::SparseCholesky{Tv}) where {Tv}
+function LinearAlgebra.logabsdet(F::SparseCholesky{Tv}) where {Tv}
     _check_success(F)
     diagonal = getfield(F, :diagonal)
     if getfield(F, :is_hermitian)
