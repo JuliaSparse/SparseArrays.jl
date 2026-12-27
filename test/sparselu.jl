@@ -100,6 +100,10 @@ end
     end
     # a failed ordering keeps the natural order
     @test sparselu(A; ordering = MockSymmetricOrdering(nothing, true)).q == 1:n
+    # `:auto` leaves a block of fewer than 16 columns as it is, and an ordering that the
+    # caller names is taken whatever the size, as by the factorizations of a whole matrix
+    S = A[1:8, 1:8]
+    @test sparselu(S).q == 1:8 && sparselu(S; ordering = MockColumnOrdering()).q == 8:-1:1
     @test_throws "must write a permutation" sparselu(A; ordering = MockSymmetricOrdering(3n, false))
     @test_throws "must return an integer" sparselu(A; ordering = MockSymmetricOrdering(1.5, true))
     @static if COMPREHENSIVE

@@ -724,7 +724,9 @@ end
 ## Fill-reducing ordering of the diagonal blocks
 
 
-# a block smaller than this is factored in its natural order: it cannot fill in much
+# `:auto` factors a block smaller than this in its natural order: it cannot fill in much.
+# An ordering that the caller names is taken for a block of any size, as it is for a matrix
+# of any size by the factorizations that order a whole matrix.
 const _ORDERING_MIN_BLOCK = 16
 # `:auto` orders a block with AMD when at least this fraction of its columns have a
 # diagonal entry that the pivot test accepts, or at least this fraction of the entries off
@@ -920,7 +922,7 @@ function _orderblocks!(limit::Vector{Int}, p::Vector{Int}, q::Vector{Int}, rowpo
             _permuteblock!(p, q, rowpos, perm, ptr, lo, hi)
             continue
         end
-        nblk >= _ORDERING_MIN_BLOCK || continue
+        nblk >= (ordering === :auto ? _ORDERING_MIN_BLOCK : 2) || continue
         # the pattern of the block, and its columns with a strong diagonal
         resize!(ptr, nblk + 1)
         empty!(ind)
@@ -1237,10 +1239,12 @@ Keywords:
   SuiteSparse's, the `SparseArrays.default_ordering` of each kind once SuiteSparse.jl
   is loaded; without it every block keeps its natural order. It may also be a
   `SparseArrays.SymmetricOrdering` or a `SparseArrays.ColumnOrdering`, applied as AMD or
-  COLAMD is to the pattern of each block of at least 16 columns, or a function, which is
-  called on each diagonal block with more than one column, as a sparse matrix `B`, and
-  returns a permutation of `1:size(B, 2)`, the order of its columns. Either way the rows
-  follow the columns, keeping the diagonal that `btfperm` matched.
+  COLAMD is to the pattern of a block, or a function, which is called on a block as a
+  sparse matrix `B`, and returns a permutation of `1:size(B, 2)`, the order of its columns.
+  `:auto` leaves a block of fewer than 16 columns in its natural order; an ordering that
+  is named, by a symbol, an object or a function, is taken for every block of more than
+  one column. Either way the rows follow the columns, keeping the diagonal that `btfperm`
+  matched.
 * `prune`: `false` turns pruning off, which changes the work and the rounding, not the
   factorization.
 
