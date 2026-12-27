@@ -180,8 +180,8 @@ end
         # time: the ones it held, and a `-0.0`
         P = sparse([1.0 0 0; 0 0 0; 0 0 2.0])
         Z = [0.0 -0.0 3.0; 0.0 4.0 0.0; 0.0 0.0 0.0]
-        @test exact_equal(SparseArrays._copysolution!(copy(P), Z), copyto!(copy(P), Z))
-        @test exact_equal(parent(SparseArrays._copysolution!(copy(P)', Z)), parent(copyto!(copy(P)', Z)))
+        @test exact_equal(SparseArrays.copysolution!(copy(P), Z), copyto!(copy(P), Z))
+        @test exact_equal(parent(SparseArrays.copysolution!(copy(P)', Z)), parent(copyto!(copy(P)', Z)))
         @test rdiv!(sparse(Sy), Fd)::SparseMatrixCSC{Float64,Int} == Xr
     end
     @test transpose(F)' === F && size(F', 1) == 3 && size(F, 3) == 1

@@ -210,9 +210,9 @@ end
     @test F.q == scrambled && F.L * F.U ≈ A[F.p, F.q]
     rows = [scrambled; zeros(Int, 60)]
     vals = Float64.(rows)
-    SparseArrays._sortcolumn!(rows, vals, 60)
+    SparseArrays.sortcolumn!(rows, vals, 60)
     @test rows[1:60] == 1:60 == vals[1:60]
-    @test_throws BoundsError SparseArrays._sortcolumn!(scrambled, vals, 60)
+    @test_throws BoundsError SparseArrays.sortcolumn!(scrambled, vals, 60)
     # a solve that reaches 2 of 200 rows sorts them without a dense work vector
     S = blockdiag(fill(sparse([4.0 1; 2 3]), 100)...)
     b = sparsevec([5, 6], [1.0, 2.0], 200)

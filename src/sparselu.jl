@@ -597,15 +597,15 @@ end
         crow[cnt] = rowpos[Ai[idx]]
         cval[cnt] = Ax[idx]
     end
-    cnt <= _SORT_RUN ? _sortrun!(crow, cval, 1, cnt) : _sortcolumn!(crow, cval, cnt)
+    cnt <= SORT_RUN ? sortrun!(crow, cval, 1, cnt) : sortcolumn!(crow, cval, cnt)
     return cnt
 end
 
-# the length of the runs that `_sortcolumn!` sorts by insertion before it merges them
-const _SORT_RUN = 16
+# the length of the runs that `sortcolumn!` sorts by insertion before it merges them
+const SORT_RUN = 16
 
 # sort crow[lo:hi] and cval[lo:hi] by row, by insertion; the caller checks the bounds
-@inline function _sortrun!(crow::Vector{Int}, cval::Vector, lo::Int, hi::Int)
+@inline function sortrun!(crow::Vector{Int}, cval::Vector, lo::Int, hi::Int)
     @inbounds for t in (lo + 1):hi
         r = crow[t]
         v = cval[t]
@@ -621,20 +621,20 @@ const _SORT_RUN = 16
     return nothing
 end
 
-# Sort crow[1:cnt] and cval[1:cnt] by row, the rows being distinct: runs of `_SORT_RUN` by
+# Sort crow[1:cnt] and cval[1:cnt] by row, the rows being distinct: runs of `SORT_RUN` by
 # insertion, then merged in pairs. `crow` and `cval` hold twice the longest column, and the
 # left run of a pair is merged from their second halves. Two runs that are already in order
 # are left as they are, so a column costs O(cnt log cnt) at most, and O(cnt) when it is
 # sorted but for a few entries, as is a dense column whose rows an ordering moved little.
-function _sortcolumn!(crow::Vector{Int}, cval::Vector, cnt::Int)
+function sortcolumn!(crow::Vector{Int}, cval::Vector, cnt::Int)
     2cnt <= min(length(crow), length(cval)) || throw(BoundsError(crow, 2cnt))
     lo = 1
     while lo <= cnt
-        hi = min(lo + _SORT_RUN - 1, cnt)
-        _sortrun!(crow, cval, lo, hi)
+        hi = min(lo + SORT_RUN - 1, cnt)
+        sortrun!(crow, cval, lo, hi)
         lo = hi + 1
     end
-    width = _SORT_RUN
+    width = SORT_RUN
     @inbounds while width < cnt
         lo = 1
         while lo + width <= cnt
@@ -1087,17 +1087,17 @@ end
 # constructor can. Such an entry has no one value: a product adds the two, and the column loop
 # of the factorization would keep the last. An ordering, moreover, is promised a pattern
 # without repeated rows. Rows in any other order are fine. O(nnz + m), through marks.
-function _checkdistinctrows(A::AbstractSparseMatrixCSC)
+function checkdistinctrows(A::AbstractSparseMatrixCSC)
     rv = rowvals(A)
     mark = zeros(Int, size(A, 1))
     for j in axes(A, 2), k in nzrange(A, j)
         i = rv[k]
-        mark[i] == j && _throw_repeatedrow(A, i, j)
+        mark[i] == j && throw_repeatedrow(A, i, j)
         mark[i] = j
     end
     return nothing
 end
-@noinline _throw_repeatedrow(A, i, j) =
+@noinline throw_repeatedrow(A, i, j) =
     throw(ArgumentError(lazy"cannot factorize a $(typeof(A)) whose column $j stores row $i twice; `sparse(I, J, V)` builds a matrix that adds repeated entries"))
 
 # Peel the rows of the square `A` from the end. A row with a single entry left is the last
@@ -1109,7 +1109,7 @@ end
 # xor of the columns left in it, so only the column pattern is read: O(nnz + n).
 #
 # This is the first pass over the pattern of a matrix to factorize, so it is also where a
-# column that stores a row twice throws: see `_checkdistinctrows`. The rows of a column are
+# column that stores a row twice throws: see `checkdistinctrows`. The rows of a column are
 # distinct when they increase, as those of a valid matrix do, which the pass tells for free.
 function _peelrows(A::AbstractSparseMatrixCSC)
     n = size(A, 2)
@@ -1127,7 +1127,7 @@ function _peelrows(A::AbstractSparseMatrixCSC)
             acc[i] ⊻= j
         end
     end
-    increasing || _checkdistinctrows(A)
+    increasing || checkdistinctrows(A)
     queue = Int[]
     @inbounds for i in 1:n
         count[i] == 1 && push!(queue, i)
