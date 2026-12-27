@@ -59,14 +59,14 @@ Changes on `main` that no release branch has yet.
   `\` and `factorize` use it for a square matrix that UMFPACK and CHOLMOD do not take, such
   as one of `BigFloat` or of dual numbers, which overflowed the stack or threw, and on
   builds without them for every square matrix, and so does `lu` of such a matrix, which
-  returns its `SparseArrays.SparseLU`. `qr` of such a matrix is a sparse factorization
-  written in Julia too, and returns a `SparseArrays.SparseQR`; `lq`, `rank`, and `\` and
-  `factorize` of a rectangular matrix use that `qr`, which treats a numerically dependent
-  column as zero, so `\` of a rank-deficient tall matrix returns a basic least-squares
-  solution, as with SPQR. `cholesky` of such a matrix, and `qr`
-  of one of an element type that LAPACK takes, such as `Float64` with `Int16` indices,
-  factorize a dense copy of it by LinearAlgebra's dense methods and return their
-  factorization, as for a `Matrix`; they threw
+  returns its `SparseArrays.SparseLU`. `qr` of a matrix that SPQR does not take, such as
+  one of `BigFloat` or with `Int16` indices, and on builds without the GPL libraries of
+  every matrix, is a sparse factorization written in Julia too, and returns a
+  `SparseArrays.SparseQR`; `lq`, `rank`, and `\` and `factorize` of a rectangular matrix
+  use that `qr`, which treats a numerically dependent column as zero, so `\` of a
+  rank-deficient tall matrix returns a basic least-squares solution, as with SPQR.
+  `cholesky` of a matrix that CHOLMOD does not take factorizes a dense copy of it by
+  LinearAlgebra's dense method and returns its factorization, as for a `Matrix`; it threw
   ([#999], [#1299], [#1315], [#1331], [#1361], [JuliaSparse/SuiteSparse.jl#104]).
 * **New:** Sparse `lu` takes `allowsingular`, as dense `lu` does, for every element type:
   with `allowsingular = true` a singular matrix is not an error, and
@@ -90,7 +90,7 @@ Changes on `main` that no release branch has yet.
   determinants take too. `SparseArrays.GenericSparseLU`, which computes `sparselu`, and
   `SparseArrays.GenericSparseQR` are the solvers of `lu` and `qr` for a matrix that no
   other solver takes, and `SparseArrays.DenseSolver`, which factorizes a dense copy, that
-  of `cholesky`, of `bunchkaufman`, and of `qr` for an element type that LAPACK takes.
+  of `cholesky` and of `bunchkaufman`.
   `rank` works for the transpose of a sparse factorization,
   `SparseArrays.rcond` gives a solver's own estimate of the reciprocal condition number, and
   `SparseArrays.sparse_workspace(F)` gives the workspace with which `ldiv!` and `rdiv!` solve
@@ -150,6 +150,12 @@ A \ Array(B)  # Matrix{Float64}, as in v1.14
   `qr` and `lq` of the sparse matrix they equal return. v1.14 returned a `LinearAlgebra.QR`
   or `LQ` of a `SparseMatrixCSC`, from LinearAlgebra's dense algorithm on the sparse storage;
   `qr(Matrix(A))` and `lq(Matrix(A))` give the dense factorization ([#1331]).
+* On builds without the GPL libraries, `qr` of a sparse matrix returns a
+  `SparseArrays.SparseQR`, and `lq` its adjoint. v1.14 returned a `LinearAlgebra.QR` or `LQ`
+  of a `SparseMatrixCSC` there, from LinearAlgebra's dense algorithm on the sparse storage.
+  A `SparseQR` also permutes the rows and columns, `F.Q * F.R ≈ A[F.prow, F.pcol]`, and has
+  no `F.factors` or `F.τ`, no `Matrix(F)` and no `Q, R = F`;
+  `qr(A; alg = SparseArrays.DenseSolver())` gives the dense factorization ([#1331]).
 * `det` of a `Float32` sparse matrix is a `Float32`, and is `Inf` beyond its range. Use
   `logabsdet(A)` or `det(Float64.(A))` there ([#1271]).
 * `rank` of a sparse matrix and of its `qr` factorization returns an `Int`, as dense `rank`

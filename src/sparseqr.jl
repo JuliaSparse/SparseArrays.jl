@@ -40,11 +40,8 @@
 
 SparseArrays' solver of `qr`, written in Julia for a matrix of any shape and any concrete
 element type whose numbers divide and have a square root. It is the default solver of `qr`
-for a matrix that no other solver takes and whose dense `qr` is not LAPACK's, such as one
-of `BigFloat` or of dual numbers. A matrix of `Float32`, `Float64` or their complex types,
-or of the integers and rationals that `qr` factorizes in `Float64`, that no other solver
-takes, such as one with `Int16` indices, keeps [`SparseArrays.DenseSolver`](@ref), and
-takes this solver as `alg`.
+for every such matrix that no other solver takes: where SuiteSparse.jl is loaded, one of
+`BigFloat` or of dual numbers, or with `Int16` indices, and where it is not, every one.
 `qr(A; alg = SparseArrays.GenericSparseQR())` returns a [`SparseArrays.SparseQR`](@ref), in
 the element type of dense `qr`: floating point for a matrix of integers or rationals. `lq`,
 `\\` and `factorize` of a rectangular matrix, and `rank`, take the default solver of `qr`.
@@ -55,7 +52,14 @@ reflector up to the root of the column elimination tree, so the reflectors of an
 matrix hold about `m - n` times the depth of that tree more entries than `R`: many times
 the entries of `R` for a tall matrix, and of the order of `n^2` for a banded one. The solver
 of SuiteSparse.jl, which eliminates such rows early, is faster and smaller for the matrices
-that it takes. The keywords are:
+that it takes.
+
+Where the factors fill in, as for a matrix whose entries lie at random, the factorization
+of a dense copy by LAPACK is faster and smaller, and `alg = SparseArrays.DenseSolver()`
+computes it: `qr` of an 8000×4000 `Float64` matrix with five entries a row at random takes
+59 s and 1.2 GiB with this solver, and 4.4 s and 0.25 GiB with that keyword. Where they stay
+sparse it is the other way round: 0.12 s against 4.4 s for a banded matrix of that size. The
+keywords are:
 
 - `tol`: a column whose norm falls to `tol` or below during the factorization is treated as
   zero, which is how a rank-deficient matrix is detected, and what `rank(A; tol)` counts.
@@ -95,14 +99,6 @@ true
 ```
 """
 struct GenericSparseQR <: SparseSolver end
-# The eltypes whose dense `qr` LAPACK computes: those of BLAS, and the integers and
-# rationals that `qr` factorizes in `Float64`. Where the factors fill in, that factorization
-# of a dense copy is several times faster than this solver, which keeps its reflectors
-# sparse and calls no BLAS (measured), so `DenseSolver` stays the built-in default of `qr`
-# for them, and this solver is the default for every other eltype, whose dense `qr` is the
-# generic one.
-const LapackQRRealEltype = Union{Bool,Base.BitInteger,Rational{<:Base.BitInteger}}
-const LapackQREltype = Union{BlasFloat,LapackQRRealEltype,Complex{<:LapackQRRealEltype}}
 is_builtin_solver(::GenericSparseQR) = true
 # A `Symmetric` or `Hermitian` wrapper, which `qr` offers first, is not taken, so that the
 # solver is handed the full matrix.
@@ -131,11 +127,12 @@ struct QRSymbolic{Ti<:Integer}
     ordering::Symbol
 end
 
-# A factorization that the first solve to need it computes, and that every later one reads.
-# Tasks that solve with one factorization at once may each compute it; they compute the
-# same, and whichever stores it last is kept. It is the one thing that a solve writes in a
-# `SparseQR`, and no property, `copy`, `show` or `aliasparts` returns it, so a solve still
-# only reads everything of the factorization that a caller can observe.
+# A factorization that the first solve to need it computes, and that every later one reads:
+# the data that the contract of `SparseFactorization` lets a factorization complete itself
+# with on first use. Tasks that solve with one factorization at once may each compute it;
+# they compute the same, and whichever stores it last is kept. It is the one thing that a
+# solve writes in a `SparseQR`, and no property, `copy`, `show` or `aliasparts` returns it,
+# so a solve changes nothing of the factorization that a caller can read.
 mutable struct LazyFactorization{F}
     @atomic factorization::Union{Nothing,F}
     LazyFactorization{F}() where {F} = new{F}(nothing)
@@ -169,10 +166,12 @@ be far worse conditioned than `A`, and the solution then far less accurate than 
 as with SPQR. For a wide or rank-deficient `A`, prefer `A \\ B`, or `qr(copy(A'))' \\ B`,
 which compute the solution of minimum norm and do not have that weakness.
 `F' \\ B` is the least-squares solution of minimum norm of `A' * X = B`,
-whatever the rank; when `rank(F) < n` the first such solve factorizes the rows of `F.R`, and
-`F` keeps that factorization for the later ones. It is not among the properties of `F`, none
-of which a solve changes, so several tasks can solve with one `F` at the same time, as with
-any factorization. `F'` is
+whatever the rank. When `rank(F) < n` the first such solve computes a second `SparseQR`, of
+the rows of `F.R`, and `F` keeps it for the later ones: it is the one thing that a solve
+writes in `F`, stored atomically, and no property of `F` returns it, so several tasks can
+solve with one `F` at the same time, as with any factorization. `copy(F)`, and
+`Factorization{S}(F)` in another element type, drop it, and the first such solve with what
+they return computes it again. `F'` is
 the LQ factorization of `A'` that `lq` returns, with the properties `L`, `Q`, `prow` and
 `pcol`, such that `F'.L * F'.Q ≈ A'[F'.prow, F'.pcol]`. A sparse `B` gives a sparse
 solution. `ldiv!(X, F, B; workspace)` with the workspace that
