@@ -11,7 +11,7 @@ export COMPREHENSIVE, STD_ELTYPES, itypes, core_itypes, eachvalue, pairwise,
     opcount_sparse, CountedReads, hasunionlocal, quaternion_type, SimpleSMatrix,
     NonCSCSparse, LegacyCSC, ConcatArray, KeysVector, AllBut, MockTropical, Variable, Expression, Meters,
     DualNumber, MockSolver, MockFactorization, MockLU, MockQR, MockWidening,
-    MockSymmetricOrdering, MockColumnOrdering,
+    MockSymmetricOrdering, MockColumnOrdering, MockMethodlessOrdering,
     MockSymmetricSolver, MockWorkspace, OneSided, Tagged, CustomType, UndefElt, Positive,
     check_trisolve, check_scalar_broadcast, allocated_bytes,
     show_plain, show_contents,
@@ -430,6 +430,8 @@ struct MockSymmetricOrdering{R} <: SparseArrays.SymmetricOrdering
     valid::Bool
 end
 struct MockColumnOrdering <: SparseArrays.ColumnOrdering end
+# An ordering that defines no method of `SparseArrays.ordering_permute!`
+struct MockMethodlessOrdering <: SparseArrays.SymmetricOrdering end
 function mockorder!(perm::Vector{Int}, colptr::Vector{Int}, rowval::Vector{Int})
     n = length(perm)
     length(colptr) == n + 1 && colptr[1] == 1 && issorted(colptr) &&

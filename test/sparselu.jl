@@ -102,6 +102,10 @@ end
     @test sparselu(A; ordering = MockSymmetricOrdering(nothing, true)).q == 1:n
     @test_throws "must write a permutation" sparselu(A; ordering = MockSymmetricOrdering(3n, false))
     @test_throws "must return an integer" sparselu(A; ordering = MockSymmetricOrdering(1.5, true))
+    @static if COMPREHENSIVE
+        # an ordering without a method of `ordering_permute!` throws, rather than keep the natural order
+        @test_throws MethodError sparselu(A; ordering = MockMethodlessOrdering())
+    end
 end
 
 @testset "ordering_permute!: a column ordering of a rectangular pattern" begin

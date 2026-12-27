@@ -99,6 +99,10 @@ end
     @test_throws "must write a permutation of 1:8 for a matrix" symmetric(MockSymmetricOrdering(missing, false))
     @test_throws "or a `SparseArrays.SymmetricOrdering`, got a" symmetric(MockColumnOrdering())
     @test_throws "must be one of :auto, :amd, :natural" symmetric(:colamd)
+    @static if COMPREHENSIVE
+        # an ordering without a method of `ordering_permute!` throws, as it does for `sparselu`
+        @test_throws MethodError symmetric(MockMethodlessOrdering())
+    end
 
     T = A[:, 1:5]                        # tall
     @test SparseArrays._column_fill_ordering(T, :natural) == 1:5
