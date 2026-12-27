@@ -768,15 +768,19 @@ method.
 A [`SparseArrays.SymmetricOrdering`](@ref) orders the pattern of `B + Bᵀ`, where `B` is the
 pattern given, and the rows are taken in the order of the columns.
 
-Return `nothing` if the ordering failed, and the solver keeps the natural order. Otherwise
-return, for a symmetric ordering, the number of entries that it predicts below the diagonal
-of the Cholesky factor of the ordered `B + Bᵀ`, or `missing` if it predicts none. A column
-ordering returns `missing`.
+Return `nothing` if the ordering failed, and the solver keeps the natural order, without an
+error: a method that ends in a bare `return` reports that. Otherwise return, for a symmetric
+ordering, the number of entries that it predicts below the diagonal of the Cholesky factor
+of the ordered `B + Bᵀ`, or `missing` if it predicts none. A column ordering returns
+`missing`.
+
+There is no method for an ordering that defines none: a solver that is given one throws a
+`MethodError`.
 
 !!! warning "Experimental"
     The interface for orderings is new in Julia 1.15 and may still change.
 """
-ordering_permute!(perm::Vector{Int}, ::SparseOrdering, colptr::Vector{Int}, rowval::Vector{Int}) = nothing
+function ordering_permute! end
 
 # A column ordering of an m×n pattern through the square form. A wide pattern is already an
 # n×n one whose last rows are empty. A tall one gains m - n empty columns, which the ordering
