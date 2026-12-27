@@ -1311,7 +1311,9 @@ Several tasks can call it with one `F` at the same time, so it only reads `F`.
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
 """
-sparse_rmulq!(C::StridedMatrix{T}, F::SparseFactorization{T}, op) where {T} = _rmulq_viaq!(C, F, op)
+sparse_rmulq!(C, F::SparseFactorization, op) = _rmulq_viaq!(C, F, op)
+# `C` is not typed above, so that a solver's method for its factorization is more specific
+# than that one, however it types `C`, rather than ambiguous with it.
 # `C * op(Q)` as `(op(Q)' * C')'`, through the blocked transposes of LinearAlgebra
 function _rmulq_viaq!(C::StridedMatrix{T}, F, op) where {T}
     Y = adjoint!(Matrix{T}(undef, size(C, 2), size(C, 1)), C)
