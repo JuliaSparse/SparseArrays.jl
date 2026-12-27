@@ -254,10 +254,10 @@ function _test_factorization(F::SparseFactorization{T}, A::AbstractMatrix, exact
     # a solve only reads the factorization, so solving again gives the same solution
     x = F \ b
     @test exact ? F \ b == x : F \ b ≈ x
-    # `F` names every array of its element type that it holds among its
-    # `LinearAlgebra.aliasparts`: a solve can be handed one as its output, and then throws
-    # rather than overwrite what it reads
-    @test isempty(filter(a -> !LinearAlgebra.deepmightalias(a, F), heldarrays(Array{T}, F)))
+    # `F` names every array that it holds among its `LinearAlgebra.aliasparts`, those of
+    # indices as well as those of its element type: a solve can be handed any of them as its
+    # output, a permutation too, and then throws rather than overwrite what it reads
+    @test isempty(filter(a -> !LinearAlgebra.deepmightalias(a, F), heldarrays(F)))
     # a factorization in single precision solves a right-hand side in double precision in
     # double precision, by its `LinearAlgebra.Factorization{S}(F)`
     if T === Float32 || T === ComplexF32
@@ -320,11 +320,11 @@ function _updated(F, b)
     end
 end
 
-# the arrays of type `AT` that `x` holds in its fields, and in theirs, and that are not empty
-heldarrays(::Type{AT}, x) where {AT} = heldarrays!(AT[], Base.IdSet{Any}(), x, 8)
-function heldarrays!(found::Vector{AT}, seen, @nospecialize(x), depth::Int) where {AT}
+# the arrays that `x` holds in its fields, and in theirs, and that are not empty
+heldarrays(x) = heldarrays!(Array[], Base.IdSet{Any}(), x, 8)
+function heldarrays!(found::Vector{Array}, seen, @nospecialize(x), depth::Int)
     if x isa Array
-        x isa AT && !isempty(x) && !any(a -> a === x, found) && push!(found, x)
+        !isempty(x) && !any(a -> a === x, found) && push!(found, x)
     elseif depth > 0 && isstructtype(typeof(x)) &&
            !(x isa Union{Type,Module,Function,Task,Symbol,AbstractString,Number,IO}) && !(x in seen)
         ismutable(x) && push!(seen, x)
