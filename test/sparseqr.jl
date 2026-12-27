@@ -71,11 +71,9 @@ end
     N = sparse(Int8[1:30; 2:6], Int8[fill(1, 30); 2:6], 1.0, 30, 6)
     @test_throws "QR factors have more stored entries" qr(
         N; alg=GenericSparseQR(), ordering=:natural)
-    # a column that stores a row twice, and more entries than the matrix has rows, which the
-    # constructor accepts: the entry stored last counts, as in `Matrix`
+    # a column that stores a row twice, which the constructor accepts, throws as in `sparselu`
     M = SparseMatrixCSC(3, 2, [1, 5, 6], [1, 2, 2, 3, 3], [1.0, 2.0, 3.0, 1.0, 1.0])
-    G = qr(M; alg=GenericSparseQR())
-    @test G.Q * G.R ≈ [1.0 0; 3 0; 1 1][G.prow, G.pcol]
+    @test_throws "whose column 1 stores row 2 twice" qr(M; alg=GenericSparseQR())
     # A right-hand side of several columns is solved a block at a time, with the arithmetic
     # of one column, to the bit. The reflectors of a full matrix are long enough for the
     # order of a sum to show.

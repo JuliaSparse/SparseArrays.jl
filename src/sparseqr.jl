@@ -73,8 +73,8 @@ keywords are:
   the default column ordering for a matrix of 16 columns or more and the natural order for
   a smaller one, `:colamd`, that ordering at any size, `:natural`, the order of the matrix,
   or a `SparseArrays.ColumnOrdering`, which is taken at any size too. SuiteSparse.jl
-  provides the default column ordering; without it, `:auto` and `:colamd` keep the natural
-  order.
+  provides the default column ordering; without it, `:auto` keeps the natural order, and
+  `:colamd`, which names an ordering that is not there, throws an `ArgumentError`.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
@@ -414,8 +414,9 @@ function householder_qr(A::SparseMatrixCSC{<:Any,Ti}, ::Type{Tv}, q::Vector{Int}
         positions = nzrange(A, q[k])
         top = reflector_reach!(reach, column_mark, parent, leftmost_column, rows,
                                positions, k)
-        # A row enters the pattern once, also where a column stores it twice, so the
-        # pattern never holds more than the m rows. This loop checks its bounds.
+        # A row enters the pattern once, so the pattern never holds more than the m rows,
+        # whatever the column stores: `column_factor_order` has refused a column that
+        # stores a row twice, and this loop does not rely on it. It checks its bounds.
         pattern_length = 0
         for position in positions
             i = rows[position]
