@@ -179,8 +179,8 @@ end
         # time: the ones it held, and a `-0.0`
         P = sparse([1.0 0 0; 0 0 0; 0 0 2.0])
         Z = [0.0 -0.0 3.0; 0.0 4.0 0.0; 0.0 0.0 0.0]
-        @test exact_equal(SparseArrays._copysolution!(copy(P), Z), copyto!(copy(P), Z))
-        @test exact_equal(parent(SparseArrays._copysolution!(copy(P)', Z)), parent(copyto!(copy(P)', Z)))
+        @test exact_equal(SparseArrays.copysolution!(copy(P), Z), copyto!(copy(P), Z))
+        @test exact_equal(parent(SparseArrays.copysolution!(copy(P)', Z)), parent(copyto!(copy(P)', Z)))
         @test rdiv!(sparse(Sy), Fd)::SparseMatrixCSC{Float64,Int} == Xr
     end
     @test transpose(F)' === F && size(F', 1) == 3 && size(F, 3) == 1
@@ -500,8 +500,8 @@ end
     s = SparseArrays._NamedSolver("SparseArrays.GenericSparseLU", [:SparseArrays, :GenericSparseLU], nothing)
     @test SparseArrays._resolve(lu, s) === GenericSparseLU()
     # a key that SparseArrays does not have, such as a misspelt one, is a warning at load
-    @test_logs (:warn, r"ignores the preference `luu`") SparseArrays._checkpreferences(prefs("luu" => "A.B", "qr" => "A.B"))
-    @test_logs SparseArrays._checkpreferences(prefs("qr" => "A.B"))
+    @test_logs (:warn, r"ignores the preference `luu`") SparseArrays.checkpreferences(prefs("luu" => "A.B", "qr" => "A.B"))
+    @test_logs SparseArrays.checkpreferences(prefs("qr" => "A.B"))
     # it is the default only for the matrices it takes
     @test SparseArrays._takes(lu, GenericSparseLU(), SparseMatrixCSC{Float64,Int}) === GenericSparseLU()
     @test SparseArrays._takes(lu, GenericSparseLU(), SparseMatrixCSC{Any,Int}) === nothing
@@ -512,7 +512,7 @@ end
         SparseArrays._defaultsolver(lu, SparseMatrixCSC{ComplexF64,Int}, nothing)
     # every solver that SparseArrays falls back on after those says that it is one of its own
     BT = SparseMatrixCSC{BigFloat,Int}
-    @test all(SparseArrays._is_builtin_solver(SparseArrays._builtinsolver(f, T))
+    @test all(SparseArrays.is_builtin_solver(SparseArrays._builtinsolver(f, T))
               for f in (lu, cholesky, ldlt, qr, bunchkaufman),
                   T in (MT, BT, SparseMatrixCSC{Float64,Int16}, Hermitian{BigFloat,BT},
                         Symmetric{Complex{BigFloat},SparseMatrixCSC{Complex{BigFloat},Int}}))
@@ -534,14 +534,14 @@ end
         # Hermitian `\`, `factorize` and the determinants keep `sparselu` for a matrix that
         # only a solver of SparseArrays takes, unless the project names that solver
         BT = Hermitian{BigFloat,SparseMatrixCSC{BigFloat,Int}}
-        @test SparseArrays._keeps_builtin_route(cholesky, BT, nothing)
-        @test !SparseArrays._keeps_builtin_route(cholesky, BT, SparseArrays.GenericSparseCholesky())
+        @test SparseArrays.keeps_builtin_route(cholesky, BT, nothing)
+        @test !SparseArrays.keeps_builtin_route(cholesky, BT, SparseArrays.GenericSparseCholesky())
         # `factorize` refactorizes a `cholesky` that failed as LDLᵀ only where the solver of
         # `cholesky` computes `ldlt` too, or returns a `SparseCholesky`, which holds either
         H = Hermitian(sparse([1.0 2; 2 1]))
-        @test SparseArrays._ldlt_refactorizes(MockSolver(), H)
-        @test !SparseArrays._ldlt_refactorizes(DenseSolver(), H)
-        @test SparseArrays._ldlt_refactorizes(SparseArrays.GenericSparseCholesky(), H)
+        @test SparseArrays.ldlt_refactorizes(MockSolver(), H)
+        @test !SparseArrays.ldlt_refactorizes(DenseSolver(), H)
+        @test SparseArrays.ldlt_refactorizes(SparseArrays.GenericSparseCholesky(), H)
     end
 end
 

@@ -384,7 +384,7 @@ end
 # project names. A matrix of an abstract eltype takes it too: `lu` narrows it to the values
 # stored.
 _hermitian_route(A::AbstractSparseMatrixCSC) =
-    !(isconcretetype(eltype(A)) && _has_builtin_default(lu, SparseMatrixCSC{eltype(A),indtype(A)})) ||
+    !(isconcretetype(eltype(A)) && has_builtin_default(lu, SparseMatrixCSC{eltype(A),indtype(A)})) ||
     _cholesky_solves(eltype(A), indtype(A))
 @noinline _unreachable_rectangular(A) =
     throw(DimensionMismatch(lazy"a Symmetric or Hermitian matrix is square, not $(size(A, 1))×$(size(A, 2))"))
@@ -449,7 +449,7 @@ _cholesky_solves(A::HermOrSym) =
 function _cholesky_solves(::Type{T}, ::Type{Ti}) where {T,Ti}
     T <: Union{AbstractFloat,Complex{<:AbstractFloat}} || return false
     MT = Hermitian{T,SparseMatrixCSC{T,Ti}}
-    _keeps_builtin_route(cholesky, MT) && return false
+    keeps_builtin_route(cholesky, MT) && return false
     return _keepsindtype(sparse_matrixtype(cholesky, _defaultsolver(cholesky, MT), MT), Ti)
 end
 _keepsindtype(::Type{<:HermOrSym{<:Any,<:AbstractSparseMatrixCSC{<:Any,Ti}}}, ::Type{Ti}) where {Ti} = true
@@ -676,7 +676,7 @@ end
 function _hermitian_factorize(A::HermOrSym{<:Any,<:AbstractSparseMatrixCSC})
     F = cholesky(A; check = false)
     LinearAlgebra.issuccess(F) && return F
-    if _ldlt_refactorizes(_defaultsolver(cholesky, _solvertype(cholesky, A)), A)
+    if ldlt_refactorizes(_defaultsolver(cholesky, _solvertype(cholesky, A)), A)
         ldlt!(F, A; check = false)
         LinearAlgebra.issuccess(F) && return F
     end
@@ -684,7 +684,7 @@ function _hermitian_factorize(A::HermOrSym{<:Any,<:AbstractSparseMatrixCSC})
     return lu(_symherm_full(A))
 end
 # whether `solver`, the solver of `cholesky` of `A`, computes `ldlt` of `A` too
-_ldlt_refactorizes(solver, A) = _takes(ldlt, solver, _solvertype(ldlt, A)) !== nothing
+ldlt_refactorizes(solver, A) = _takes(ldlt, solver, _solvertype(ldlt, A)) !== nothing
 # the factorization of the full matrix of `A`, as `\` takes it for one that no solver factorizes
 # by `cholesky`: the LU factorization
 _symherm_factorize(A::HermOrSym{<:Any,<:AbstractSparseMatrixCSC}) = lu(_symherm_full(A))
@@ -734,7 +734,7 @@ function _symherm_bysolver(g::G, f::F, A) where {G,F}
     # an index type that the default solver does not take is widened to `Int`
     _lu_solves(eltype(A), Int) && return g(_symherm_csc(A, float(eltype(A)), Int))
     # the solver of `cholesky` that the project names is taken where `lu` has only `sparselu` too
-    _cholesky_named(A) && return g(_symherm_csc(A, float(eltype(A))))
+    cholesky_named(A) && return g(_symherm_csc(A, float(eltype(A))))
     # Without one, LinearAlgebra's methods of the LU factorization that `\` takes, or for an
     # abstract eltype of LinearAlgebra's factorization, with the real part for a Hermitian matrix
     eltype(A) <: Number && isconcretetype(eltype(A)) &&
@@ -747,23 +747,23 @@ end
 # asks it for `\` too, which factorizes `A` in its own eltype, so a number type without
 # `float` throws there.
 _lu_solves(::Type{T}, ::Type{Ti}) where {T<:Number,Ti} =
-    isconcretetype(T) && !_has_builtin_default(lu, SparseMatrixCSC{float(T),Ti})
+    isconcretetype(T) && !has_builtin_default(lu, SparseMatrixCSC{float(T),Ti})
 _lu_solves(::Type, ::Type) = false
 
 # whether the project names a solver of `cholesky` that takes the Hermitian `A` in the
 # floating-point type that the determinants convert it to
-function _cholesky_named(A::RealHermSymComplexHerm{T}) where {T<:Number}
+function cholesky_named(A::RealHermSymComplexHerm{T}) where {T<:Number}
     solver = _projectsolver(cholesky)
     (solver === nothing || !isconcretetype(T)) && return false
     Tf = float(T)
     return _takes(cholesky, solver, Hermitian{Tf,SparseMatrixCSC{Tf,_solverindtype(A)}}) !== nothing
 end
-_cholesky_named(A) = false
+cholesky_named(A) = false
 
 function _symherm_detfactor(A::RealHermSymComplexHerm{<:Any,<:SparseMatrixCSC})
     # a matrix that only the solvers of SparseArrays take is factorized by `sparselu`, unless
     # the project names its solver of `cholesky`
-    _keeps_builtin_route(cholesky, _solvertype(cholesky, A)) && return _symherm_lu(A)
+    keeps_builtin_route(cholesky, _solvertype(cholesky, A)) && return _symherm_lu(A)
     F = cholesky(A; check = false)
     LinearAlgebra.issuccess(F) && return F
     return _symherm_lu(A)
