@@ -33,7 +33,7 @@ Changes on `main` that no release branch has yet.
   `F \ B`. A CHOLMOD solve returns the eltype that a dense factorization gives, such as
   `Float64` for a `Float32` factorization and a `Float64` right-hand side, which gave
   `Float32`, and a `qr` solve of a `BigFloat` right-hand side returns `BigFloat`, which gave
-  `Float64` ([#1244], [#1257], [#1259], [#1260], [#1283], [#1306]).
+  `Float64` ([#1244], [#1257], [#1259], [#1260], [#1283], [#1306], [#1361]).
 * **Faster:** The package image holds native code for `show`, `\`, products, broadcast,
   concatenation and `sprand` of sparse `Float64` and `ComplexF64` arrays, so their first
   call compiles less ([#1103]).
@@ -60,7 +60,7 @@ Changes on `main` that no release branch has yet.
   takes, such as one of `BigFloat` or of dual numbers, and `factorize` and `\` of such a
   matrix that is rectangular, factorize a dense copy of it by LinearAlgebra's dense methods
   and return their factorization, as for a `Matrix`; they threw ([#999], [#1299], [#1315],
-  [JuliaSparse/SuiteSparse.jl#104]).
+  [#1361], [JuliaSparse/SuiteSparse.jl#104]).
 * **New:** Sparse `lu` takes `allowsingular`, as dense `lu` does, for every element type:
   with `allowsingular = true` a singular matrix is not an error, and
   `issuccess(F; allowsingular = true)` is `true` for it. A keyword that the solver of `lu`,
@@ -72,7 +72,7 @@ Changes on `main` that no release branch has yet.
   `factorize` of a view of a sparse matrix give what they give for the matrix it equals: a
   rectangular view no longer throws, a `Float32` view is solved in `Float32`, and
   `factorize` returns a sparse factorization for a banded view too ([#999], [#1263],
-  [#1283], [#1342]).
+  [#1283], [#1361]).
 * **Changed:** `det`, `logdet` and `logabsdet` of a sparse matrix of `Float16`, `Float32` or
   their complex types return the eltype of the matrix, as for a dense one. They returned
   double precision unless the matrix was triangular ([#1271]).
@@ -1109,7 +1109,7 @@ Released with Julia v1.0.0 on 2018-08-08. SuiteSparse 4.4.5.
 [#1316]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1316
 [#1318]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1318
 [#1322]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1322
-[#1342]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1342
+[#1361]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1361
 [JuliaLang/julia#24980]: https://github.com/JuliaLang/julia/pull/24980
 [JuliaLang/julia#28242]: https://github.com/JuliaLang/julia/pull/28242
 [JuliaLang/julia#28469]: https://github.com/JuliaLang/julia/pull/28469
