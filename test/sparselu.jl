@@ -82,6 +82,11 @@ end
     b = collect(1.0:n)
     @test nnz(sparselu(A; ordering=:natural).L) == n * (n + 1) ÷ 2
     @test_throws ArgumentError sparselu(A; ordering=:metis)
+    # `:amd` and `:colamd` name an ordering, and throw where there is none, as without
+    # SuiteSparse.jl, rather than keep the natural order as `:auto` does
+    for name in (:amd, :colamd)
+        has_default_ordering(name) || @test_throws "names the default" sparselu(A; ordering = name)
+    end
     # the error names the type of a value that is no ordering, and does not print a vector
     @test_throws r"got a Vector\{Int\d+\}: a permutation" lu(A; alg = SparseArrays.GenericSparseLU(), ordering = collect(1:n))
     # a function orders each block: turning the arrow around by hand keeps the factors sparse
@@ -187,7 +192,7 @@ end
         A = sprand(rng, T, n, n, 3 / n) + 4I
         D = Matrix(A)
         B = sprand(rng, T, n, 2, 0.1)
-        for ordering in (:auto, :colamd, :amd, :natural), tol in (1.0, 0.1)
+        for ordering in (:auto, filter(has_default_ordering, (:colamd, :amd))..., :natural), tol in (1.0, 0.1)
             F = sparselu(A; ordering, tol)
             @test isperm(F.p) && isperm(F.q)
             @test F.L * F.U ≈ A[F.p, F.q]

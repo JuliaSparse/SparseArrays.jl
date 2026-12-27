@@ -12,6 +12,7 @@ export COMPREHENSIVE, STD_ELTYPES, itypes, core_itypes, eachvalue, pairwise,
     NonCSCSparse, LegacyCSC, ConcatArray, KeysVector, AllBut, MockTropical, Variable, Expression, Meters,
     DualNumber, MockSolver, MockFactorization, MockLU, MockQR, MockWidening,
     MockSymmetricOrdering, MockColumnOrdering, MockMethodlessOrdering, MockKindlessOrdering,
+    has_default_ordering,
     MockSymmetricSolver, MockWorkspace, OneSided, Tagged, CustomType, UndefElt, Positive,
     check_trisolve, check_scalar_broadcast, allocated_bytes,
     show_plain, show_contents,
@@ -431,6 +432,10 @@ struct MockSymmetricOrdering{R} <: SparseArrays.SymmetricOrdering
     valid::Bool
 end
 struct MockColumnOrdering <: SparseArrays.ColumnOrdering end
+# Whether `ordering = :amd` or `:colamd` names an ordering in this session: the default
+# ordering of each kind comes from SuiteSparse.jl, and a name that has none throws.
+has_default_ordering(name::Symbol) = SparseArrays.default_ordering(
+    name === :amd ? SparseArrays.SymmetricOrdering : SparseArrays.ColumnOrdering) !== nothing
 # An ordering that defines no method of `SparseArrays.ordering_permute!`
 struct MockMethodlessOrdering <: SparseArrays.SymmetricOrdering end
 # An ordering of neither kind, symmetric or column, which no factorization can apply

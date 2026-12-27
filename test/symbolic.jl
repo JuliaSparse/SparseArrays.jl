@@ -90,8 +90,14 @@ end
     pattern = (copy(colptr), copy(rowval))
     symmetric(ordering) = SparseArrays.symmetric_fill_ordering(colptr, rowval, 8, ordering)
     @test symmetric(:natural) == 1:8
-    # the default ordering is AMD where SuiteSparse.jl is loaded, and none otherwise
-    @test isperm(symmetric(:auto)) && symmetric(:amd) == symmetric(:auto)
+    # the default ordering is AMD where SuiteSparse.jl is loaded, and none otherwise: then
+    # `:auto` keeps the natural order, and `:amd`, which names an ordering, throws
+    if has_default_ordering(:amd)
+        @test isperm(symmetric(:auto)) && symmetric(:amd) == symmetric(:auto)
+    else
+        @test symmetric(:auto) == 1:8
+        @test_throws "`ordering = :amd` names the default `SparseArrays.SymmetricOrdering`" symmetric(:amd)
+    end
     @test symmetric(MockSymmetricOrdering(missing, true)) == 8:-1:1
     @test (colptr, rowval) == pattern    # an ordering is handed a copy
     # an ordering that fails leaves the natural order, and one that misbehaves throws
@@ -106,7 +112,12 @@ end
 
     T = A[:, 1:5]                        # tall
     @test SparseArrays.column_fill_ordering(T, :natural) == 1:5
-    @test isperm(SparseArrays.column_fill_ordering(T, :colamd))
+    if has_default_ordering(:colamd)
+        @test isperm(SparseArrays.column_fill_ordering(T, :colamd))
+    else
+        @test SparseArrays.column_fill_ordering(T, :auto) == 1:5
+        @test_throws "SuiteSparse.jl" SparseArrays.column_fill_ordering(T, :colamd)
+    end
     @test SparseArrays.column_fill_ordering(T, MockColumnOrdering()) == 5:-1:1
     @test SparseArrays.column_fill_ordering(copy(T'), MockColumnOrdering()) == 8:-1:1
     @test_throws "must be one of :auto, :colamd, :natural" SparseArrays.column_fill_ordering(T, :amd)

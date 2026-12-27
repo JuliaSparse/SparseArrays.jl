@@ -869,10 +869,12 @@ end
     SparseArrays.default_ordering(::Type{SparseArrays.ColumnOrdering})
 
 The ordering of each kind that a solver written in Julia takes when its caller names none,
-or `nothing` if there is none, and the solver keeps the natural order. SuiteSparse.jl gives
-AMD and COLAMD; `sparselu` takes them for `ordering = :auto`, `:amd` and `:colamd`. Only
-SparseArrays and SuiteSparse.jl add methods to this function, so that loading another
-package does not change what a solver computes by default.
+or `nothing` if there is none: the solver then keeps the natural order for
+`ordering = :auto`, and throws an `ArgumentError` for `:amd` or `:colamd`, which name the
+default ordering of a kind. SuiteSparse.jl gives AMD and COLAMD; `sparselu` takes them for
+`ordering = :auto`, `:amd` and `:colamd`. Only SparseArrays and SuiteSparse.jl add methods
+to this function, so that loading another package does not change what a solver computes
+by default.
 
 !!! warning "Experimental"
     The interface for orderings is new in Julia 1.15 and may still change.
@@ -983,12 +985,26 @@ end
 # `sparselu` does: an ordering is of one of the two, and a `SparseOrdering` of neither has
 # no pattern that it could be handed. The error names the type of any other value and not
 # the value, which may be as long as the permutation that a caller means for `perm` or `q`.
+#
+# `:amd` and `:colamd` name the default ordering of a kind, and throw where there is none:
+# the natural order in its place can fill in many times over, which a caller who named an
+# ordering did not ask for. `:auto`, the choice of the solver, keeps the natural order
+# there. The test is whether an ordering of the kind exists, whichever package gives it.
 function check_ordering_keyword(ordering, ::Type{Kind}, functions::Bool) where {Kind<:SparseOrdering}
+    if ordering isa Symbol && ordering in ordering_symbols(Kind)
+        ordering === :amd && default_ordering(SymmetricOrdering) === nothing &&
+            throw_ordering_unavailable(ordering, "SymmetricOrdering")
+        ordering === :colamd && default_ordering(ColumnOrdering) === nothing &&
+            throw_ordering_unavailable(ordering, "ColumnOrdering")
+        return nothing
+    end
     ((ordering isa Kind && ordering isa Union{SymmetricOrdering,ColumnOrdering}) ||
-        (ordering isa Symbol && ordering in ordering_symbols(Kind)) ||
         (functions && ordering isa Function)) && return nothing
     throw_ordering_keyword(ordering, Kind, functions)
 end
+@noinline throw_ordering_unavailable(ordering::Symbol, kind::String) =
+    throw(ArgumentError(LazyString("`ordering = :", ordering, "` names the default `SparseArrays.", kind,
+        "`, and there is none: SuiteSparse.jl provides AMD and COLAMD once it is loaded. Add it to the project, or pass a `SparseArrays.SparseOrdering` object, or `:auto`, which keeps the natural order where there is no ordering")))
 ordering_symbols(::Type{SparseOrdering}) = (:auto, :colamd, :amd, :natural)
 ordering_symbols(::Type{SymmetricOrdering}) = (:auto, :amd, :natural)
 ordering_symbols(::Type{ColumnOrdering}) = (:auto, :colamd, :natural)
@@ -1237,10 +1253,12 @@ Keywords:
   the default, which chooses AMD or COLAMD for each block, and orders a block again with
   COLAMD when its factors hold well over the entries that AMD predicted. AMD and COLAMD are
   SuiteSparse's, the `SparseArrays.default_ordering` of each kind once SuiteSparse.jl
-  is loaded; without it every block keeps its natural order. It may also be a
-  `SparseArrays.SymmetricOrdering` or a `SparseArrays.ColumnOrdering`, applied as AMD or
-  COLAMD is to the pattern of a block, or a function, which is called on a block as a
-  sparse matrix `B`, and returns a permutation of `1:size(B, 2)`, the order of its columns.
+  is loaded; without it `:auto` keeps every block in its natural order, and `:amd` and
+  `:colamd`, which name an ordering that is not there, throw an `ArgumentError`. It may
+  also be a `SparseArrays.SymmetricOrdering` or a `SparseArrays.ColumnOrdering`, applied
+  as AMD or COLAMD is to the pattern of a block, or a function, which is called on a block
+  as a sparse matrix `B`, and returns a permutation of `1:size(B, 2)`, the order of its
+  columns.
   `:auto` leaves a block of fewer than 16 columns in its natural order; an ordering that
   is named, by a symbol, an object or a function, is taken for every block of more than
   one column. Either way the rows follow the columns, keeping the diagonal that `btfperm`

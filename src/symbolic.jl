@@ -354,8 +354,9 @@ end
 # symmetric pattern `colptr`, `rowval` of order `n`, to reduce the fill of a factorization
 # whose pivots stay on the diagonal: column `perm[k]` comes k-th. `ordering` is `:natural`,
 # `:auto` or `:amd`, which both take the default symmetric ordering, or a
-# `SymmetricOrdering`. Without an ordering, or where it fails, the order is the natural one.
-# The pattern is not changed.
+# `SymmetricOrdering`. Where there is no default ordering, `:auto` gives the natural order
+# and `:amd` throws; where an ordering fails, the order is the natural one. The pattern is
+# not changed.
 function symmetric_fill_ordering(colptr::Vector{Int}, rowval::Vector{Int}, n::Int, ordering)
     ord = whole_matrix_ordering(SymmetricOrdering, ordering)
     (ord === nothing || n == 0) && return collect(1:n)
@@ -373,8 +374,9 @@ end
 # The order of the columns of the `m×n` matrix `A` to reduce the fill of a factorization that
 # pivots on rows freely, such as a QR factorization or an LU factorization with partial
 # pivoting: column `perm[k]` comes k-th. `ordering` is `:natural`, `:auto` or `:colamd`,
-# which both take the default column ordering, or a `ColumnOrdering`. Without an ordering,
-# or where it fails, the order is the natural one.
+# which both take the default column ordering, or a `ColumnOrdering`. Where there is no
+# default ordering, `:auto` gives the natural order and `:colamd` throws; where an ordering
+# fails, the order is the natural one.
 function column_fill_ordering(A::AbstractSparseMatrixCSC, ordering)
     m, n = size(A)
     ord = whole_matrix_ordering(ColumnOrdering, ordering)
@@ -419,8 +421,8 @@ end
 # The ordering of the kind `Kind` that the keyword `ordering` of a factorization names, or
 # `nothing` for the natural order. The keyword is an ordering of that kind, `:natural`, or
 # `:auto` or the name of the default ordering of the kind, `:amd` or `:colamd`, which both
-# take that default, and `nothing` where there is none. Any other value throws, as it does
-# for `sparselu`.
+# take that default. Where there is none, `:auto` is the natural order and the name throws,
+# as any other value does, and as they do for `sparselu`.
 function whole_matrix_ordering(::Type{Kind}, ordering) where {Kind<:SparseOrdering}
     check_ordering_keyword(ordering, Kind, false)
     ordering isa Kind && return ordering
