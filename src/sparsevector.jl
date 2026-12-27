@@ -1923,49 +1923,36 @@ function _sortstored!(x, zpos::Vector{Int}, stablezeros::Bool=false; kws...)
     return x
 end
 
-function _fkeep!(f::F, x::AbstractCompressedVector, progress::Base.RefValue{Tuple{Int,Int}}) where F
-    nzind = nonzeroinds(x)
-    nzval = nonzeros(x)
-
-    x_writepos = 1
-    @inbounds for xk in 1:nnz(x)
-        xi = nzind[xk]
-        xv = nzval[xk]
-        progress[] = (xk, x_writepos)
-        # If this element should be kept, rewrite in new position
-        if f(xi, xv)
-            if x_writepos != xk
+function _fkeep_guarded!(f::F, x::AbstractCompressedVector) where F
+    nzind, nzval = nonzeroinds(x), nonzeros(x)
+    n = nnz(x)
+    # Until the first removal there is nothing to move or recover on error.
+    xk = 1
+    @inbounds while xk <= n && f(nzind[xk], nzval[xk])
+        xk += 1
+    end
+    xk > n && return x
+    x_writepos = xk
+    xk += 1
+    try
+        @inbounds while xk <= n
+            xi, xv = nzind[xk], nzval[xk]
+            if f(xi, xv)
                 nzind[x_writepos] = xi
                 nzval[x_writepos] = xv
+                x_writepos += 1
             end
-            x_writepos += 1
+            xk += 1
         end
-    end
-
-    # Trim x's storage if necessary
-    x_nnz = x_writepos - 1
-    resize!(nzval, x_nnz)
-    resize!(nzind, x_nnz)
-    return x
-end
-
-# As for a matrix: when `f` throws at entry `xk`, keep it and every later entry, and rethrow.
-function _fkeep_guarded!(f::F, x::AbstractCompressedVector) where F
-    progress = Ref((1, 1))
-    try
-        _fkeep!(f, x, progress)
-    catch
-        xk, x_writepos = progress[]
-        nzind, nzval = nonzeroinds(x), nonzeros(x)
+    finally
+        # If f threw, keep the current entry and the rest of the vector.
+        if xk <= n
+            copyto!(nzind, x_writepos, nzind, xk, n - xk + 1)
+            copyto!(nzval, x_writepos, nzval, xk, n - xk + 1)
+        end
         shift = xk - x_writepos
-        if shift != 0
-            x_nnz = length(nzind)
-            copyto!(nzind, x_writepos, nzind, xk, x_nnz - xk + 1)
-            copyto!(nzval, x_writepos, nzval, xk, x_nnz - xk + 1)
-            resize!(nzind, x_nnz - shift)
-            resize!(nzval, x_nnz - shift)
-        end
-        rethrow()
+        resize!(nzind, n - shift)
+        resize!(nzval, n - shift)
     end
     return x
 end

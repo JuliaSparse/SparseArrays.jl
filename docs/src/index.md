@@ -936,6 +936,8 @@ SparseArrays.GenericSparseLU
 SparseArrays.DenseSolver
 SparseArrays.rcond
 SparseArrays.sparse_workspace
+SparseArrays.sparse_lowrankupdate!
+SparseArrays.sparse_lowrankdowndate!
 ```
 
 ### [Linear algebra](@id stdlib-sparse-linalg-api)

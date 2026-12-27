@@ -106,8 +106,6 @@ SparseArrays.sparse_logabsdet
 SparseArrays.sparse_det
 SparseArrays.sparse_rank
 SparseArrays.sparse_rcond
-SparseArrays.sparse_lowrankupdate!
-SparseArrays.sparse_lowrankdowndate!
 SparseArrays.SparseQ
 SparseArrays.sparse_qmul!
 SparseArrays.sparse_rmulq!
@@ -116,7 +114,9 @@ SparseArrays.sparse_qdet
 
 The workspace of a solve, [`SparseArrays.sparse_workspace`](@ref), and the estimate
 [`SparseArrays.rcond`](@ref) are also what a user calls, and are listed in the
-[manual](@ref stdlib-sparse-arrays).
+[manual](@ref stdlib-sparse-arrays). So are the methods for a low-rank update,
+[`SparseArrays.sparse_lowrankupdate!`](@ref) and
+[`SparseArrays.sparse_lowrankdowndate!`](@ref).
 
 ## [Default solvers](@id man-sparse-default-solvers)
 
@@ -152,8 +152,8 @@ Sparse solvers written in Julia order the columns of a matrix to reduce the fill
 factors, as [`SparseArrays.sparselu`](@ref) orders each of its diagonal blocks. An ordering
 is a subtype of [`SparseArrays.SymmetricOrdering`](@ref) or of
 [`SparseArrays.ColumnOrdering`](@ref) with a method of
-[`SparseArrays.ordering_permute!`](@ref), which orders a pattern. This one takes the columns
-with the fewest entries first:
+[`SparseArrays.ordering_permute!`](@ref), which orders a pattern and returns what its
+docstring asks for, here `missing`. This one takes the columns with the fewest entries first:
 
 ```jldoctest solver
 julia> struct FewestFirst <: SparseArrays.ColumnOrdering end
