@@ -86,13 +86,13 @@ Changes on `main` that no release branch has yet.
   factorization with a preference of SparseArrays, which `\`, `factorize` and the
   determinants take too. `SparseArrays.GenericSparseLU`, `SparseArrays.GenericSparseLDLt`
   and `SparseArrays.GenericSparseCholesky` are the solvers written in Julia for a matrix
-  that no other solver takes, and `SparseArrays.DenseSolver` factorizes a dense copy of one
-  that they do not take.
+  that no other solver takes, `lu` with the order of the columns as `q` if the caller gives
+  one, and `SparseArrays.DenseSolver` factorizes a dense copy of one that they do not take.
   `rank` works for the transpose of a sparse factorization,
   `SparseArrays.rcond` gives a solver's own estimate of the reciprocal condition number, and
   `SparseArrays.sparse_workspace(F)` gives the workspace with which `ldiv!` and `rdiv!` solve
   without allocating, for a factorization of any solver ([#1278], [#1279], [#1290], [#1303],
-  [#1304], [#1306], [#1307], [#1311], [#1318], [#1322], [#1329], [#1330]).
+  [#1304], [#1306], [#1307], [#1311], [#1318], [#1322], [#1329], [#1330], [#1361]).
 * **New:** `rank` of a sparse matrix takes `atol` and `rtol`, as dense `rank` does, with a
   tolerance measured on the norms of columns rather than on singular values ([#1309]).
 * **Changed:** `rank` and `cond` of a view, an adjoint or transpose, or a `Symmetric` or

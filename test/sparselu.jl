@@ -74,20 +74,22 @@ end
     @test_throws SingularException sparselu(sparse(T[1 1; 1 1]))
 end
 
-@testset "sparselu: ordering by a function" begin
+@testset "sparselu: the keyword `ordering`" begin
     # an arrow pointing the wrong way fills in completely in its natural order; AMD and COLAMD
     # come with SuiteSparse.jl, and are tested there
     n = 40
     A = sparse([1:n; fill(1, n - 1); 2:n], [1:n; 2:n; fill(1, n - 1)], [fill(4.0, n); fill(1.0, 2n - 2)])
-    b = collect(1.0:n)
     @test nnz(sparselu(A; ordering=:natural).L) == n * (n + 1) ÷ 2
     @test_throws ArgumentError sparselu(A; ordering=:metis)
+    # `:amd` and `:colamd` name an ordering, and throw where there is none, as without
+    # SuiteSparse.jl, rather than keep the natural order as `:auto` does
+    for name in (:amd, :colamd)
+        has_default_ordering(name) || @test_throws "names the default" sparselu(A; ordering = name)
+    end
     # the error names the type of a value that is no ordering, and does not print a vector
     @test_throws r"got a Vector\{Int\d+\}: a permutation" lu(A; alg = SparseArrays.GenericSparseLU(), ordering = collect(1:n))
-    # a function orders each block: turning the arrow around by hand keeps the factors sparse
-    F = sparselu(A; ordering = B -> reverse(1:size(B, 2)))
-    @test nnz(F.L) == 2n - 1 && F \ b ≈ Matrix(A) \ b
-    @test_throws ArgumentError sparselu(A; ordering = B -> [1, 1])
+    # a function is not an ordering: the error says to wrap it in one
+    @test_throws "got a function: wrap it in a `SparseArrays.ColumnOrdering`" sparselu(A; ordering = B -> reverse(1:size(B, 2)))
 end
 
 @testset "sparselu: orderings through the interface" begin
@@ -98,8 +100,11 @@ end
         F = lu(A; alg = SparseArrays.GenericSparseLU(), ordering = ord)
         @test F.q == n:-1:1 && nnz(F.L) == 2n - 1 && F \ b ≈ Matrix(A) \ b
     end
-    # a failed ordering keeps the natural order
+    # an ordering that reports a failure, with `false` or still with `nothing`, keeps the
+    # natural order, and `true` is no result
+    @test sparselu(A; ordering = MockSymmetricOrdering(false, true)).q == 1:n
     @test sparselu(A; ordering = MockSymmetricOrdering(nothing, true)).q == 1:n
+    @test_throws "must return an integer, `missing`, or `false` where the ordering failed, got `true`" sparselu(A; ordering = MockSymmetricOrdering(true, true))
     # `:auto` leaves a block of fewer than 16 columns as it is, and an ordering that the
     # caller names is taken whatever the size, as by the factorizations of a whole matrix
     S = A[1:8, 1:8]
@@ -111,7 +116,7 @@ end
         @test_throws MethodError sparselu(A; ordering = MockMethodlessOrdering())
         # an ordering of neither kind is refused, as the other factorizations refuse it,
         # rather than taken for the natural order
-        @test_throws "a `SparseArrays.ColumnOrdering` or a function, got a" sparselu(A; ordering = MockKindlessOrdering())
+        @test_throws "a `SparseArrays.SymmetricOrdering` or a `SparseArrays.ColumnOrdering`, got a" sparselu(A; ordering = MockKindlessOrdering())
     end
 end
 
@@ -187,7 +192,7 @@ end
         A = sprand(rng, T, n, n, 3 / n) + 4I
         D = Matrix(A)
         B = sprand(rng, T, n, 2, 0.1)
-        for ordering in (:auto, :colamd, :amd, :natural), tol in (1.0, 0.1)
+        for ordering in (:auto, filter(has_default_ordering, (:colamd, :amd))..., :natural), tol in (1.0, 0.1)
             F = sparselu(A; ordering, tol)
             @test isperm(F.p) && isperm(F.q)
             @test F.L * F.U ≈ A[F.p, F.q]
@@ -219,7 +224,7 @@ end
     # by insertion, through the second halves of its buffers
     A = sparse(ones(60, 60) + 60I)
     scrambled = mod1.(7 .* (1:60), 60)
-    F = sparselu(A; ordering = B -> scrambled)
+    F = sparselu(A; ordering = MockGivenOrdering(scrambled))
     @test F.q == scrambled && F.L * F.U ≈ A[F.p, F.q]
     rows = [scrambled; zeros(Int, 60)]
     vals = Float64.(rows)
@@ -308,6 +313,15 @@ end
     X = fill(7.0, 2, 3)
     @test_throws DimensionMismatch SparseArrays.sparse_ldiv!(X, sparselu(sparse([4.0 1; 1 4])), ones(2, 2), identity)
     @test all(==(7.0), X)
+    # an output that is one of the index arrays of `F` is refused, as one that is its values
+    # is: the solution in integers was written over the row permutation, and `F` solved
+    # another system afterwards
+    A = sparse([2.0 1 0; 0 2 0; 1 0 2])
+    F = sparselu(A)
+    b = A * [1, 2, 3]
+    @test_throws ArgumentError ldiv!(F.p, F, b)
+    @test_throws ArgumentError ldiv!(F', F.q)
+    @test (F.p, F.q) == ([3, 1, 2], [3, 1, 2]) && F \ b == [1, 2, 3]
 end
 
 @testset "sparselu: permuted triangular matrices and runs of 1×1 blocks" begin
@@ -492,6 +506,44 @@ end
 end
 end
 
+@testset "lu with the columns in the order `q`" begin
+    alg = SparseArrays.GenericSparseLU()
+    # a block triangular matrix is factorized as one block, its columns in the order `q`
+    A = sparse([4.0 1 0 0 2; 1 4 1 0 0; 0 1 4 0 1; 0 0 0 3 1; 0 0 0 0 5])
+    q = [5, 2, 1, 4, 3]
+    F = @inferred lu(A; alg, q)
+    @test F isa SparseLU{Float64,Int} && F.q == q && getfield(F, :blockptr) == [1, 6]
+    @test F.L * F.U ≈ A[F.p, F.q] && F \ (A * (1:5)) ≈ 1:5
+    # the diagonal entry of `A` is the pivot of each column where it passes `tol`
+    @test F.p == q
+    P = sparse([0.01 1; 1 1])
+    @test lu(P; alg, q = [1, 2]).p == [2, 1] && lu(P; alg, q = [1, 2], tol = 0.001).p == [1, 2]
+    # `q` is given in place of an ordering, and is checked before anything is factorized
+    @test_throws "pass one of them" lu(A; alg, q, ordering = :natural)
+    @test_throws "`q` must be a permutation of 1:5" lu(A; alg, q = [1, 2, 3, 4])
+    @test_throws "`q` must be a permutation of 1:5" lu(A; alg, q = [0, 1, 2, 3, 4])
+    @static if COMPREHENSIVE
+        # it is the default `lu` of an eltype that no other solver takes, in the index type
+        A32 = SparseMatrixCSC{BigFloat,Int32}(A)
+        F32 = lu(A32; q = Int32.(q))
+        @test F32 isa SparseLU{BigFloat,Int32} && F32.q == q && F32 \ (A * (1:5)) ≈ 1:5
+        @test_throws "as a vector of integers" lu(A; alg, q = (5, 2, 1, 4, 3))
+        # a structurally singular matrix fails as without `q`, though nothing matched its
+        # columns to rows, and a numerically singular one at its zero pivot
+        S = sparse([0.6 0.7 0.1; 0.2 0 0; 0.7 0 0])
+        @test_throws SingularException(3) lu(S; alg, q = [3, 1, 2])
+        G = lu(S; alg, q = [3, 1, 2], check = false)
+        @test !issuccess(G) && G.q == [3, 1, 2]
+        S = sparse([1.0 2 0; 2 4 0; 0 0 1])
+        @test_throws SingularException(2) lu(S; alg, q = [3, 1, 2])
+        # a column that stores a row twice throws, and an empty matrix has an empty order
+        S = SparseMatrixCSC(2, 2, [1, 3, 4], [1, 1, 2], [1.0, 2, 3])
+        @test_throws "stores row 1 twice" lu(S; alg, q = [2, 1])
+        S = spzeros(0, 0)
+        @test lu(S; alg, q = Int[]).q == Int[]
+    end
+end
+
 @testset "lu of an eltype that no solver takes, $T" for T in (DualNumber, (@static COMPREHENSIVE ? (BigFloat, Complex{BigFloat}) : ())...)
     # A[p, q] = LU in exact arithmetic, with the first pivot below the diagonal and fill-in
     # that cancels; the derivative of a `DualNumber` entry is its row
@@ -535,8 +587,10 @@ end
         @test_throws SingularException(2) lu(S)
         @test !issuccess(lu(S; check = false))
         @test S == sparse(T[1 1; 1 1])
-        # the keywords of UMFPACK are not taken
-        @test_throws "`GenericSparseLU` takes the keywords" lu(A; q = [1, 2, 3, 4])
+        # `q` is taken as UMFPACK takes it, and its other keywords are not
+        Fq = lu(A; q = [3, 1, 4, 2])
+        @test Fq.q == [3, 1, 4, 2] && mismatch(Fq.L * Fq.U, Matrix(A)[Fq.p, Fq.q]; approx=true) === nothing
+        @test_throws "`GenericSparseLU` takes the keywords" lu(A; control = zeros(20))
         # an abstract eltype takes the eltype of its values
         N = SparseMatrixCSC{Number}(A)
         @test lu(N) isa SparseLU{T}
