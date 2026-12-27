@@ -132,7 +132,13 @@ end
 
 Base.size(F::SparseCholesky) = size(getfield(F, :lower))
 LinearAlgebra.issuccess(F::SparseCholesky) = getfield(F, :info) == 0
-LinearAlgebra.aliasparts(F::SparseCholesky) = (nonzeros(getfield(F, :lower)), getfield(F, :diagonal))
+# every array that `F` holds, those of indices and of its analysis too, so that a solve
+# handed one of them as its output throws rather than overwrite what it reads
+function LinearAlgebra.aliasparts(F::SparseCholesky)
+    symbolic = getfield(F, :symbolic)
+    return (LinearAlgebra.aliasparts(getfield(F, :lower))..., getfield(F, :diagonal), getfield(F, :p),
+            symbolic.colptr, symbolic.rowval, symbolic.tree, symbolic.counts)
+end
 Base.copy(F::SparseCholesky{Tv,Ti}) where {Tv,Ti} =
     SparseCholesky{Tv,Ti}(copy(getfield(F, :lower)), copy(getfield(F, :diagonal)), copy(getfield(F, :p)),
         getfield(F, :symbolic), getfield(F, :is_ldlt), getfield(F, :is_hermitian), getfield(F, :info),

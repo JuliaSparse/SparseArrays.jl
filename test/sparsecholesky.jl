@@ -98,6 +98,9 @@ end
     x, r = zeros(16), collect(1.0:16)
     @test allocated_bytes(ldiv!, x, F, r; workspace=SparseArrays.sparse_workspace(F)) == 0
     @test x ≈ Matrix(R) \ r
+    # an output that is the permutation of `F` is refused, as one that is its values is
+    @test_throws ArgumentError ldiv!(F.p, F, r)
+    @test isperm(F.p) && F \ r ≈ x
     # sizes 0 and 1, and a stored zero, which is an entry of the pattern
     E = spzeros(BigFloat, 0, 0)
     @test isone(det(ldlt(E))) && ldlt(E) \ BigFloat[] == BigFloat[]
