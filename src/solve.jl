@@ -383,7 +383,7 @@ end
 # default solver other than `GenericSparseLU`, or `cholesky` of it has one. A matrix of an
 # abstract eltype takes it too: `lu` narrows it to the values stored.
 _hermitian_route(A::AbstractSparseMatrixCSC) =
-    !(isconcretetype(eltype(A)) && _has_builtin_default(lu, SparseMatrixCSC{eltype(A),indtype(A)})) ||
+    !(isconcretetype(eltype(A)) && has_builtin_default(lu, SparseMatrixCSC{eltype(A),indtype(A)})) ||
     _cholesky_solves(eltype(A), indtype(A))
 @noinline _unreachable_rectangular(A) =
     throw(DimensionMismatch(lazy"a Symmetric or Hermitian matrix is square, not $(size(A, 1))×$(size(A, 2))"))
@@ -673,7 +673,7 @@ end
 function _hermitian_factorize(A::HermOrSym{<:Any,<:AbstractSparseMatrixCSC})
     F = cholesky(A; check = false)
     LinearAlgebra.issuccess(F) && return F
-    if _ldlt_refactorizes(_defaultsolver(cholesky, _solvertype(cholesky, A)), A)
+    if ldlt_refactorizes(_defaultsolver(cholesky, _solvertype(cholesky, A)), A)
         ldlt!(F, A; check = false)
         LinearAlgebra.issuccess(F) && return F
     end
@@ -681,7 +681,7 @@ function _hermitian_factorize(A::HermOrSym{<:Any,<:AbstractSparseMatrixCSC})
     return lu(_symherm_full(A))
 end
 # whether `solver`, the solver of `cholesky` of `A`, computes `ldlt` of `A` too
-_ldlt_refactorizes(solver, A) = _takes(ldlt, solver, _solvertype(ldlt, A)) !== nothing
+ldlt_refactorizes(solver, A) = _takes(ldlt, solver, _solvertype(ldlt, A)) !== nothing
 # the factorization of the full matrix of `A`, as `\` takes it for one that no solver factorizes
 # by `cholesky`: the LU factorization
 _symherm_factorize(A::HermOrSym{<:Any,<:AbstractSparseMatrixCSC}) = lu(_symherm_full(A))
@@ -742,7 +742,7 @@ end
 # asks it for `\` too, which factorizes `A` in its own eltype, so a number type without
 # `float` throws there.
 _lu_solves(::Type{T}, ::Type{Ti}) where {T<:Number,Ti} =
-    isconcretetype(T) && !_has_builtin_default(lu, SparseMatrixCSC{float(T),Ti})
+    isconcretetype(T) && !has_builtin_default(lu, SparseMatrixCSC{float(T),Ti})
 _lu_solves(::Type, ::Type) = false
 
 function _symherm_detfactor(A::RealHermSymComplexHerm{<:Any,<:SparseMatrixCSC})
