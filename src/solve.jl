@@ -789,20 +789,13 @@ end
 # The keywords, such as a workspace, go to `ldiv!`.
 function _rdiv_factorization!(B::AbstractMatrix, G::Factorization; kws...)
     if B isa Adjoint
-        _ldiv_unwrapped!(adjoint(G), parent(B); kws...)
+        ldiv!(adjoint(G), parent(B); kws...)
     elseif B isa Transpose
-        _ldiv_unwrapped!(transpose(G), parent(B); kws...)
+        ldiv!(transpose(G), parent(B); kws...)
     elseif G isa AdjointFactorization
-        _ldiv_unwrapped!(parent(G), adjoint(B); kws...)
+        ldiv!(parent(G), adjoint(B); kws...)
     else
-        _ldiv_unwrapped!(transpose(G), transpose(B); kws...)
+        ldiv!(transpose(G), transpose(B); kws...)
     end
     return B
 end
-# `adjoint(transpose(F))` and `transpose(adjoint(F))` of a complex `F` are `conj(F)`, which no
-# solver takes: `conj(F) * Y = P` is `F * conj(Y) = conj(P)`, solved in a copy so that a solve
-# that throws leaves `P` untouched.
-_ldiv_unwrapped!(H::Union{AdjointFactorization{<:Any,<:TransposeFactorization},
-                          TransposeFactorization{<:Any,<:AdjointFactorization}}, P; kws...) =
-    copyto!(P, conj!(ldiv!(parent(parent(H)), conj(P); kws...)))
-_ldiv_unwrapped!(H, P; kws...) = ldiv!(H, P; kws...)

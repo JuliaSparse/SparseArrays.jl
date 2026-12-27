@@ -267,6 +267,16 @@ end
         Fc = MockLU(sparse(Dc))
         @test Fc' \ B ≈ Dc' \ B
         @test transpose(Fc) \ B ≈ transpose(Dc) \ B
+        # `transpose(F')` and `adjoint(transpose(F))` are `conj(F)`, for every solve
+        Bc = B .+ im
+        for G in (transpose(Fc'), adjoint(transpose(Fc)))
+            @test G \ Bc ≈ conj(Dc) \ Bc && Bc' / G ≈ Bc' / conj(Dc)
+            @test ldiv!(G, copy(Bc)) ≈ conj(Dc) \ Bc && ldiv!(similar(Bc), G, Bc) ≈ conj(Dc) \ Bc
+            X = G \ sparse(Bc)
+            @test X isa SparseMatrixCSC{ComplexF64,Int} && X ≈ conj(Dc) \ Bc
+        end
+        # and no factorization is wrapped a third time
+        @test transpose(Fc')' === transpose(Fc) && transpose(transpose(Fc)') === Fc'
     end
     # a factorization with `sparse_ldiv_widens` solves in the eltype of a wider right-hand
     # side, which it is handed as it is rather than rounded to its own eltype
@@ -313,6 +323,12 @@ end
         # the least-squares solution for each of more columns than a dense block holds
         S = sparse([1, 4, 2], [1, 66, 70], [1.0, 2.0, 3.0], 4, 70)
         @test F \ S isa SparseMatrixCSC{Float64,Int} && F \ S ≈ D \ Matrix(S)
+        # `conj(F)` of a rectangular complex factorization, from the right too
+        Dz = D + im * [0 1 0; 0 0 2; 1 0 0; 0 0 0]
+        R = reshape(1.0:8.0, 2, 4) .- im
+        for G in (transpose(MockQR(sparse(Dz))'), adjoint(transpose(MockQR(sparse(Dz)))))
+            @test G \ R[1, :] ≈ conj(Dz) \ R[1, :] && R[:, 1:3] / G ≈ R[:, 1:3] / conj(Dz)
+        end
     end
     # a factorization in `Float32` solves for a `Float64` right-hand side in `Float64`
     F32 = MockQR(sparse(Float32.(D)))
