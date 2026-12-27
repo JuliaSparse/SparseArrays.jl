@@ -83,7 +83,8 @@ Changes on `main` that no release branch has yet.
   determinants take too. `SparseArrays.GenericSparseLU`, which
   computes `sparselu`, is the solver of `lu` for a matrix that no other solver takes, and
   `SparseArrays.DenseSolver`, which factorizes a dense copy, that of `cholesky`, `qr` and
-  `bunchkaufman`.
+  `bunchkaufman`. `lu!` factorizes another matrix in a `SparseArrays.SparseLU`, and keeps
+  its block form, ordering and pivots for a matrix with the same pattern.
   `rank` works for the transpose of a sparse factorization,
   `SparseArrays.rcond` gives a solver's own estimate of the reciprocal condition number, and
   `SparseArrays.sparse_workspace(F)` gives the workspace with which `ldiv!` and `rdiv!` solve

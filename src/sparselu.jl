@@ -11,6 +11,8 @@
 # Names: `_sptrisolve` is the triangular solve with a sparse right-hand side; `_gplu!` factors
 # the diagonal blocks a column at a time into a `GPState`, `_sparselu` orders and factors a
 # matrix into a `SparseLU`;
+# `lu_refactorize!` factors another matrix in a `SparseLU`: `lu_values!` computes the values
+# of its factors with the pivots it has, and `lu_repivot!` chooses pivots again from a block on;
 # `_lusolve!` solves with a `SparseLU` in place for a dense right-hand side and `_lusolve`
 # into a new sparse solution for a sparse one.
 #
@@ -18,6 +20,7 @@
 # - Triangular solve with a sparse right-hand side
 # - LU factorization
 # - Fill-reducing ordering of the diagonal blocks
+# - Refactorization
 # - Solves with the factorization
 # - Determinant
 
@@ -218,6 +221,29 @@ end
     throw(ArgumentError(string("the LU factors have more stored entries than the index type ",
         Ti, " of the matrix can count; convert the matrix to a wider index type, such as Int")))
 
+# What a `SparseLU` keeps, besides its factors, permutations and blocks, to factorize another
+# matrix with `lu!`: the pattern `colptr`, `rowval` of the matrix `A` that was analyzed, as
+# `A` stored it, which tells whether another matrix has it; the pivot tolerance `blocktol`
+# of each diagonal block, none for a matrix whose blocks all have one column; the column
+# `structural` of `A` that the matching left unmatched, or 0; and the `tol` and the
+# `ordering` that the caller named, `nothing` and `:auto` for none, by which a matrix of
+# another pattern is ordered and factorized. Nothing writes it, and a new one replaces it.
+struct LUSymbolic{Ti<:Integer}
+    colptr::Vector{Ti}
+    rowval::Vector{Ti}
+    blocktol::Vector{Float64}
+    structural::Int
+    tol::Union{Float64,Nothing}
+    ordering::Symbol
+end
+function LUSymbolic{Ti}(A::AbstractSparseMatrixCSC, blocktol::Vector{Float64}, structural::Int,
+                        tol::Union{Float64,Nothing}, ordering) where {Ti}
+    colptr = getcolptr(A)
+    stored = Int(colptr[size(A, 2) + 1]) - 1
+    return LUSymbolic{Ti}(Vector{Ti}(colptr), Vector{Ti}(view(rowvals(A), 1:stored)), blocktol,
+                          structural, tol, ordering isa Symbol ? ordering : :auto)
+end
+
 """
     SparseArrays.SparseLU{Tv,Ti} <: LinearAlgebra.Factorization{Tv}
 
@@ -236,6 +262,29 @@ is block diagonal. `F.L`, `F.p` and `F.q` are the arrays of the factorization it
 copies, and a solve reads them without checking them again: do not change them, and `copy`
 one to modify it. `F.U` is assembled anew each time it is read.
 
+`lu!(F, A)` factorizes another matrix of the size of `F` in `F`, in the element and index
+types of `F`, to which the entries of `A` are converted. Where `A` stores the pattern of the
+matrix that `F` was computed from, `F` keeps its block triangular form, the order of its
+columns and its pivots, and only the values of its factors are computed, in their arrays. A
+pivot is kept while it passes the pivot test of [`SparseArrays.sparselu`](@ref) against
+the other candidates of its column; where one fails, the pivots of its block and of the
+later ones are chosen again, by that test, with the pivot that `F` had in the place of the
+diagonal entry. A matrix of another pattern is ordered and factorized anew, as is any
+matrix with `reuse_symbolic = false` or a named `ordering`, and one whose new pivots fill
+the factors well beyond those that `F` has, unless the order of the columns was named. The
+`tol` and the `ordering` that a call of `lu` or `lu!` names are those of the later calls of
+`lu!` that name none. A matrix of another size throws a `DimensionMismatch`.
+
+If `lu!` throws, `F` is as it was where the error is found before the arithmetic: for
+another size, a keyword, an entry that does not convert, a structurally singular matrix,
+and any failure of a matrix that is ordered anew. Otherwise the factors were being
+overwritten, and `F` is a factorization for which `issuccess(F)` is `false` and with which
+a solve throws: after a `SingularException`, the one that `check = false` returns.
+
+`copy(F)` is a factorization that one task can solve with and pass to `lu!` while another
+uses `F`. It copies the values of the factors, and shares with `F` the other arrays,
+which neither a solve nor `lu!` writes.
+
 `F \\ B`, `F' \\ B` and `transpose(F) \\ B` solve with `A`, its adjoint and its transpose,
 and return a sparse solution when `B` is sparse. `ldiv!(F, B)` solves in place for a dense
 `B`, and `ldiv!(x, F, b; workspace)` with the workspace that
@@ -245,7 +294,7 @@ and return a sparse solution when `B` is sparse. `ldiv!(F, B)` solves in place f
 diagonal of `U`: `issuccess(F)` is `false`, its determinant is zero, and a solve with it
 throws a `SingularException`.
 """
-struct SparseLU{Tv,Ti<:Integer} <: SparseFactorization{Tv,Ti}
+mutable struct SparseLU{Tv,Ti<:Integer} <: SparseFactorization{Tv,Ti}
     # unit lower triangular and block diagonal, with the diagonal stored
     lower::SparseMatrixCSC{Tv,Ti}
     # block upper triangular: the U factors of the diagonal blocks, and above them the
@@ -263,24 +312,61 @@ struct SparseLU{Tv,Ti<:Integer} <: SparseFactorization{Tv,Ti}
     # the blocks that the solution in block b feeds are graphadj[graphptr[b]:graphptr[b+1]-1]
     graphptr::Vector{Ti}
     graphadj::Vector{Ti}
-    # the first column of U whose pivot is zero, or 0 for a nonsingular matrix
+    # the first column of U whose pivot is zero, 0 for a nonsingular matrix, or
+    # `LU_INCOMPLETE` while `lu!` overwrites the factors
     info::Int
+    # what `lu!` keeps of the matrix that was analyzed
+    symbolic::LUSymbolic{Ti}
 end
 
+# `info` of a factorization whose factors `lu!` began to overwrite and did not finish: the
+# arithmetic of the elements threw, or the task was interrupted
+const LU_INCOMPLETE = -1
+
 Base.size(F::SparseLU) = size(getfield(F, :lower))
-LinearAlgebra.issuccess(F::SparseLU; allowsingular::Bool = false) = getfield(F, :info) == 0 || allowsingular
+LinearAlgebra.issuccess(F::SparseLU; allowsingular::Bool = false) =
+    (info = getfield(F, :info)) == 0 || (allowsingular && info > 0)
 # a solve divides by every pivot, so it needs a nonsingular factorization, as a dense one does;
 # it names the column of `A` with the zero pivot, as `sparselu` does
-_checknonsingular(F::SparseLU) = (info = getfield(F, :info)) == 0 ||
+_checknonsingular(F::SparseLU) = (info = checkcomplete(F)) == 0 ||
     throw(LinearAlgebra.SingularException(Int(getfield(F, :q)[info])))
-LinearAlgebra.aliasparts(F::SparseLU) = (nonzeros(getfield(F, :lower)), nonzeros(getfield(F, :upper)))
+# `info` of a factorization whose factors are all computed; one that `lu!` left unfinished throws
+checkcomplete(F::SparseLU) = (info = getfield(F, :info)) == LU_INCOMPLETE ? throw_incomplete(F) : info
+@noinline throw_incomplete(F::SparseLU) =
+    throw(ArgumentError(lazy"this $(typeof(F)) holds no factorization: a call of `lu!` on it threw, or was interrupted, while it computed the factors. Call `lu!` on it again, or compute a new factorization with `lu`."))
+# every array that the factorization holds
+function LinearAlgebra.aliasparts(F::SparseLU)
+    lower = getfield(F, :lower)
+    upper = getfield(F, :upper)
+    symbolic = getfield(F, :symbolic)
+    return (nonzeros(lower), rowvals(lower), getcolptr(lower), nonzeros(upper), rowvals(upper),
+            getcolptr(upper), getfield(F, :p), getfield(F, :q), getfield(F, :pinv),
+            getfield(F, :blockptr), getfield(F, :blockof), getfield(F, :solveptr),
+            getfield(F, :graphptr), getfield(F, :graphadj), symbolic.colptr, symbolic.rowval,
+            symbolic.blocktol)
+end
 # the factorization in a wider eltype, with which `F \ B` solves for a `B` of that eltype
 LinearAlgebra.Factorization{T}(F::SparseLU{T}) where {T} = F
 function LinearAlgebra.Factorization{T}(F::SparseLU{<:Any,Ti}) where {T,Ti}
     return SparseLU{T,Ti}(convert(SparseMatrixCSC{T,Ti}, getfield(F, :lower)),
         convert(SparseMatrixCSC{T,Ti}, getfield(F, :upper)), getfield(F, :p), getfield(F, :q),
         getfield(F, :pinv), getfield(F, :blockptr), getfield(F, :blockof), getfield(F, :solveptr),
-        getfield(F, :graphptr), getfield(F, :graphadj), getfield(F, :info))
+        getfield(F, :graphptr), getfield(F, :graphadj), getfield(F, :info), getfield(F, :symbolic))
+end
+# A copy that `lu!` and a solve can use while another task uses `F`. `lu!` writes the values
+# of the factors, which are copied. It writes no other array of `F`: where it chooses other
+# pivots it gives `F` new arrays. So the copy shares the patterns of the factors, the
+# permutations and the block structure with `F`.
+function Base.copy(F::SparseLU{Tv,Ti}) where {Tv,Ti}
+    lower = getfield(F, :lower)
+    upper = getfield(F, :upper)
+    n = size(lower, 1)
+    return SparseLU{Tv,Ti}(
+        SparseMatrixCSC{Tv,Ti}(n, n, getcolptr(lower), rowvals(lower), copy(nonzeros(lower))),
+        SparseMatrixCSC{Tv,Ti}(n, n, getcolptr(upper), rowvals(upper), copy(nonzeros(upper))),
+        getfield(F, :p), getfield(F, :q), getfield(F, :pinv), getfield(F, :blockptr),
+        getfield(F, :blockof), getfield(F, :solveptr), getfield(F, :graphptr),
+        getfield(F, :graphadj), getfield(F, :info), getfield(F, :symbolic))
 end
 
 function Base.getproperty(F::SparseLU{Tv,Ti}, s::Symbol) where {Tv,Ti}
@@ -1236,11 +1322,15 @@ sparselu(A::AbstractSparseMatrixCSC; tol::Union{Real,Nothing} = nothing,
 function _checkedsparselu(A::AbstractSparseMatrixCSC, tol::Union{Real,Nothing}, ordering, prune::Bool, check::Bool)
     require_one_based_indexing(A)
     checksquare(A)
+    checksparselukeywords(tol, ordering)
+    return _sparselu(A, tol === nothing ? nothing : Float64(tol), ordering, prune, check)
+end
+function checksparselukeywords(tol::Union{Real,Nothing}, ordering)
     tol === nothing || 0 <= tol <= 1 ||
         throw(ArgumentError(lazy"the pivot tolerance must be in [0, 1], got $tol"))
     ordering isa Symbol && !(ordering in (:auto, :colamd, :amd, :natural)) &&
         throw(ArgumentError(lazy"the ordering must be :auto, :colamd, :amd, :natural, a `SparseArrays.SparseOrdering` or a function, got :$ordering"))
-    return _sparselu(A, tol === nothing ? nothing : Float64(tol), ordering, prune, check)
+    return nothing
 end
 sparselu(A::SparseMatrixCSCView; tol::Union{Real,Nothing} = nothing,
          ordering::Union{Symbol,Function,SparseOrdering} = :auto, prune::Bool = true) =
@@ -1258,7 +1348,9 @@ keywords and `check` and `allowsingular`. With `check = false` or `allowsingular
 singular matrix gives a factorization with a zero on the diagonal of `U` rather than an
 error; a structurally singular one is then factored as one block, ordered to reduce fill as a
 block is, and fails even where rounding leaves its pivots nonzero. A rectangular matrix
-throws a `DimensionMismatch`; `qr` factorizes one.
+throws a `DimensionMismatch`; `qr` factorizes one. `lu!(F, A)` factorizes another matrix in
+`F`, with these keywords and `reuse_symbolic`, and for a matrix with the pattern of the one
+that `F` was computed from computes the values of the factors alone.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
@@ -1310,6 +1402,7 @@ function _sparselu(A::AbstractSparseMatrixCSC{TvA,Ti}, tol::Union{Float64,Nothin
         lower = SparseMatrixCSC{Tv,Ti}(n, n, Vector{Ti}(1:(n + 1)), Vector{Ti}(1:n), ones(Tv, n))
         bp = collect(1:(n + 1))
         pfinal = convert(Vector{Ti}, p)
+        btol = Float64[]
     else
         if 2 * (n - k) >= n
             # most of A peels into blocks of one: find the blocks of the core alone
@@ -1361,7 +1454,8 @@ function _sparselu(A::AbstractSparseMatrixCSC{TvA,Ti}, tol::Union{Float64,Nothin
             pfinal[pinv[i]] = p[i]
         end
     end
-    return _sparselu(lower, upper, pfinal, convert(Vector{Ti}, q), bp, structural)
+    return _sparselu(lower, upper, pfinal, convert(Vector{Ti}, q), bp,
+                     LUSymbolic{Ti}(A, btol, structural, tol, ordering))
 end
 # the factorization object, from the factors, the permutations and the block boundaries
 #
@@ -1369,10 +1463,11 @@ end
 # n + 1 in `blockptr` and `solveptr` and the number of block edges plus one in `graphptr`,
 # are at most the column pointers of `lower` and `upper` end with, which fit.
 #
-# A structurally singular matrix fails at the position of its unmatched column `structural`
-# in `q`, which rounding can leave with a nonzero pivot; another fails at its first zero pivot.
+# A structurally singular matrix fails at the position of its unmatched column
+# `symbolic.structural` in `q`, which rounding can leave with a nonzero pivot; another fails
+# at its first zero pivot.
 function _sparselu(lower::SparseMatrixCSC{Tv,Ti}, upper::SparseMatrixCSC{Tv,Ti}, p::Vector{Ti},
-                   q::Vector{Ti}, bp::Vector{Int}, structural::Int = 0) where {Tv,Ti}
+                   q::Vector{Ti}, bp::Vector{Int}, symbolic::LUSymbolic{Ti}) where {Tv,Ti}
     n = size(upper, 2)
     Ui = rowvals(upper)
     rowpos = Vector{Ti}(undef, n)
@@ -1417,15 +1512,267 @@ function _sparselu(lower::SparseMatrixCSC{Tv,Ti}, upper::SparseMatrixCSC{Tv,Ti},
         end
     end
     graphptr[nb + 1] = length(graphadj) + 1
-    # the pivot of column j is its last entry in U
-    Ux = nonzeros(upper)
-    info = structural == 0 ? 0 : findfirst(==(structural), q)::Int
-    @inbounds for j in 1:n
-        info == 0 || break
-        _iszero(Ux[last(nzrange(upper, j))]) && (info = j)
-    end
     return SparseLU{Tv,Ti}(lower, upper, p, q, rowpos, convert(Vector{Ti}, bp), blockof,
-                           solveptr, graphptr, graphadj, info)
+                           solveptr, graphptr, graphadj, failedcolumn(upper, q, symbolic.structural),
+                           symbolic)
+end
+# The column of U at which a factorization failed, or 0: the position in `q` of the column
+# `structural` of the matrix that the matching left unmatched, or else the first column
+# whose pivot, its last entry in U, is zero.
+function failedcolumn(upper::SparseMatrixCSC, q::Vector, structural::Int)
+    structural == 0 || return findfirst(==(structural), q)::Int
+    Ux = nonzeros(upper)
+    @inbounds for j in axes(upper, 2)
+        _iszero(Ux[last(nzrange(upper, j))]) && return j
+    end
+    return 0
+end
+
+## Refactorization
+
+# `lu!(F, A)`: the factorization of `A` in `F`, in the element and index types of `F`.
+#
+# Where `A` has the pattern of the matrix that `F` analyzed, and the call names no ordering,
+# `F` keeps its block triangular form and the order of its columns, and `lu_values!` computes
+# the values of the factors in place with the pivots that `F` has. A pivot is kept while it
+# passes the test that chose it: it is at least the tolerance of its block times the largest
+# candidate of its column. From the first block in which one fails, `lu_repivot!` factors the
+# blocks as `sparselu` does, with the rows in the order that `F` had them, so the pivots that
+# still pass are taken again, and gives `F` new arrays for its factors. Every pivot therefore
+# passes the test of `sparselu`, with the pivot that `F` had in the place of the diagonal.
+#
+# A matrix of another pattern, or any matrix with `reuse_symbolic = false` or a named
+# `ordering`, is factorized as `sparselu` does, by `lu_analyze!`, with the `tol` and the
+# `ordering` of the call, or else those that `F` was computed with, and `F` takes the arrays
+# of that factorization. So is a matrix whose new pivots fill the factors well beyond those
+# that `F` has.
+#
+# Everything that can be refused is checked before `F` is written: the size, the keywords,
+# that the entries convert to the element type of `F`, and that the matrix is structurally
+# nonsingular. While `lu_values!` overwrites the factors, `F` is marked as holding no
+# factorization, so a solve with it throws if the arithmetic of the elements throws or the
+# task is interrupted. A zero pivot does not stop the arithmetic: `F` becomes the failed
+# factorization that `check = false` returns, and then, with `check`, the call throws.
+function lu_refactorize!(F::SparseLU{Tv,Ti}, A::SparseMatrixCSC, tol::Union{Float64,Nothing},
+                         ordering, prune::Bool, reuse_symbolic::Bool, check::Bool) where {Tv,Ti}
+    n = size(F, 1)
+    size(A) == (n, n) ||
+        throw(DimensionMismatch(lazy"`lu!` factorizes a matrix of the size of the factorization, $n×$n, not a $(size(A, 1))×$(size(A, 2)) one; `lu` computes a new factorization"))
+    # in the types of `F`: an entry that does not convert throws here
+    B = A isa SparseMatrixCSC{Tv,Ti} ? A : convert(SparseMatrixCSC{Tv,Ti}, A)
+    symbolic = getfield(F, :symbolic)
+    reuse_symbolic && ordering === :auto && samepattern(B, symbolic) ||
+        return lu_analyze!(F, B, tol, ordering, prune, check)
+    structural = symbolic.structural
+    check && structural != 0 && throw(LinearAlgebra.SingularException(structural))
+    blocktol = symbolic.blocktol
+    if tol !== nothing && tol !== symbolic.tol
+        blocktol = fill(tol, length(blocktol))
+        symbolic = LUSymbolic{Ti}(symbolic.colptr, symbolic.rowval, blocktol, structural, tol,
+                                  symbolic.ordering)
+    end
+    # the values of the matrix are read while those of the factors are written
+    if Base.mightalias(nonzeros(B), nonzeros(getfield(F, :lower))) ||
+       Base.mightalias(nonzeros(B), nonzeros(getfield(F, :upper)))
+        B = SparseMatrixCSC{Tv,Ti}(n, n, getcolptr(B), rowvals(B), copy(nonzeros(B)))
+    end
+    setfield!(F, :info, LU_INCOMPLETE)
+    setfield!(F, :symbolic, symbolic)
+    failed = lu_values!(F, B, blocktol, zeros(Tv, n))
+    if failed == 0
+        setfield!(F, :info, failedcolumn(getfield(F, :upper), getfield(F, :q), structural))
+    elseif !lu_repivot!(F, B, failed, blocktol, prune)
+        # the factors outgrew those that the order of the columns was chosen for
+        lu_analyze!(F, B, tol, ordering, prune, false)
+    end
+    info = getfield(F, :info)
+    check && info != 0 && throw(LinearAlgebra.SingularException(Int(getfield(F, :q)[info])))
+    return F
+end
+
+# `F` with the factorization of `A` that `sparselu` computes, with the `tol` and the
+# `ordering` of the call, or else those that `F` was computed with. It throws before `F`
+# changes.
+function lu_analyze!(F::SparseLU{Tv,Ti}, A::SparseMatrixCSC{Tv,Ti}, tol::Union{Float64,Nothing},
+                     ordering, prune::Bool, check::Bool) where {Tv,Ti}
+    symbolic = getfield(F, :symbolic)
+    G = _sparselu(A, tol === nothing ? symbolic.tol : tol,
+                  ordering === :auto ? symbolic.ordering : ordering, prune, check)
+    return replacefields!(F, Factorization{Tv}(G)::SparseLU{Tv,Ti})
+end
+
+# whether `A` stores the pattern that was analyzed, entry for entry
+function samepattern(A::SparseMatrixCSC, symbolic::LUSymbolic)
+    colptr = getcolptr(A)
+    colptr == symbolic.colptr || return false
+    return view(rowvals(A), 1:(Int(colptr[end]) - 1)) == symbolic.rowval
+end
+
+# `F` with the contents of `G`, which is not used again
+function replacefields!(F::SparseLU{Tv,Ti}, G::SparseLU{Tv,Ti}) where {Tv,Ti}
+    setfield!(F, :info, LU_INCOMPLETE)
+    setfield!(F, :lower, getfield(G, :lower))
+    setfield!(F, :upper, getfield(G, :upper))
+    setfield!(F, :p, getfield(G, :p))
+    setfield!(F, :q, getfield(G, :q))
+    setfield!(F, :pinv, getfield(G, :pinv))
+    setfield!(F, :blockptr, getfield(G, :blockptr))
+    setfield!(F, :blockof, getfield(G, :blockof))
+    setfield!(F, :solveptr, getfield(G, :solveptr))
+    setfield!(F, :graphptr, getfield(G, :graphptr))
+    setfield!(F, :graphadj, getfield(G, :graphadj))
+    setfield!(F, :symbolic, getfield(G, :symbolic))
+    setfield!(F, :info, getfield(G, :info))
+    return F
+end
+
+# Compute in place the values of the factors of `F` for the matrix `A`, which has the
+# pattern that `F` analyzed, with the pivots of `F`. The patterns of L and U are those of
+# any matrix with that pattern and those pivots, since no entry is dropped on cancellation,
+# so column j is the left-looking column of `_gplu!` without its search: its entries are
+# scattered into `x`, which is zero between columns, and the earlier columns of L of its
+# block are applied in the order of the rows of its column of U, which increase and so are
+# a topological order.
+#
+# Returns 0, or the first block with a pivot that fails the test of `_gplu!` against the
+# largest candidate of its column, with tolerance `tol[b]`: that block and the later ones
+# are then left half written, for `lu_repivot!`. A column whose candidates are all zero
+# keeps its zero pivot and its column of L unscaled, as in `_gplu!` without `check`.
+function lu_values!(F::SparseLU{Tv,Ti}, A::SparseMatrixCSC{Tv,Ti}, tol::Vector{Float64},
+                    x::Vector{Tv}) where {Tv,Ti}
+    lower = getfield(F, :lower)
+    upper = getfield(F, :upper)
+    Lp = getcolptr(lower); Li = rowvals(lower); Lx = nonzeros(lower)
+    Up = getcolptr(upper); Ui = rowvals(upper); Ux = nonzeros(upper)
+    q = getfield(F, :q)
+    rowpos = getfield(F, :pinv)
+    bp = getfield(F, :blockptr)
+    Ai = rowvals(A)
+    Ax = nonzeros(A)
+    n = size(lower, 1)
+    nb = length(bp) - 1
+    length(x) == n && size(A) == (n, n) && length(Ax) >= Int(getcolptr(A)[n + 1]) - 1 &&
+        (length(tol) == nb || nb == n) ||
+        throw(DimensionMismatch("the matrix, the work array and the tolerances do not have the size of the factorization"))
+    @inbounds for b in 1:nb
+        lo = Int(bp[b])
+        hi = Int(bp[b + 1]) - 1
+        # a block of one column has no candidate but its pivot
+        tolb = lo == hi ? 1.0 : tol[b]
+        for j in lo:hi
+            for idx in nzrange(A, Int(q[j]))
+                x[rowpos[Ai[idx]]] = Ax[idx]
+            end
+            diagonal = Int(Up[j + 1]) - 1
+            for k in Int(Up[j]):(diagonal - 1)
+                r = Int(Ui[k])
+                ukj = x[r]
+                x[r] = zero(Tv)
+                Ux[k] = ukj
+                # the entries above the block are those of the matrix
+                (r < lo || _iszero(ukj)) && continue
+                for t in (Int(Lp[r]) + 1):(Int(Lp[r + 1]) - 1)
+                    x[Li[t]] -= Lx[t] * ukj
+                end
+            end
+            pivot = x[j]
+            x[j] = zero(Tv)
+            below = (Int(Lp[j]) + 1):(Int(Lp[j + 1]) - 1)
+            if !isempty(below)
+                apivot = amax = abs(pivot)
+                for t in below
+                    a = abs(x[Li[t]])
+                    a > amax && (amax = a)
+                end
+                if !_iszero(amax) && !_acceptable(apivot, amax, tolb)
+                    for t in below
+                        x[Li[t]] = zero(Tv)
+                    end
+                    return b
+                end
+            end
+            Ux[diagonal] = pivot
+            singular = _iszero(pivot)
+            for t in below
+                i = Li[t]
+                Lx[t] = singular ? x[i] : x[i] / pivot
+                x[i] = zero(Tv)
+            end
+        end
+    end
+    return 0
+end
+
+# Factor the diagonal blocks `first` and later of `A` again in `F`, choosing the pivots as
+# `sparselu` does, after `lu_values!` computed the blocks before them. The rows keep the
+# order that `F` has them in, so the pivot of `F` is the diagonal entry of its column, which
+# the pivot test prefers. The factors are built in new arrays, which start as the columns of
+# the earlier blocks, and `F` takes them, with its new row permutation, once they are
+# complete.
+#
+# The columns keep an order that was chosen for the pivots that `F` had, and other pivots
+# can fill the factors far beyond it. So where `:auto` chose that order, a block whose
+# factors outgrow `_AMD_FILL_LIMIT` times those that `F` has stops the factorization, as a
+# block that outgrows the prediction of AMD stops `sparselu`: `false` is returned, with the
+# factors of `F` as `lu_values!` left them, for the caller to order the matrix anew.
+function lu_repivot!(F::SparseLU{Tv,Ti}, A::SparseMatrixCSC{Tv,Ti}, first::Int,
+                     tol::Vector{Float64}, prune::Bool) where {Tv,Ti}
+    lower = getfield(F, :lower)
+    upper = getfield(F, :upper)
+    Lp = getcolptr(lower)
+    Up = getcolptr(upper)
+    Ui = rowvals(upper)
+    n = size(lower, 1)
+    bp = convert(Vector{Int}, getfield(F, :blockptr))
+    q = convert(Vector{Int}, getfield(F, :q))
+    rowpos = convert(Vector{Int}, getfield(F, :pinv))
+    lo = bp[first]
+    limit = zeros(Int, length(bp) - 1)
+    if getfield(F, :symbolic).ordering === :auto
+        @inbounds for b in first:(length(bp) - 1)
+            blo = bp[b]
+            bhi = bp[b + 1] - 1
+            bhi > blo || continue
+            # the entries of L and U in the block, without those of U above it
+            entries = Int(Lp[bhi + 1]) - Int(Lp[blo])
+            for j in blo:bhi, k in nzrange(upper, j)
+                entries += Ui[k] >= blo
+            end
+            limit[b] = ceil(Int, min(_AMD_FILL_LIMIT * entries, typemax(Int) / 2))
+        end
+    end
+    lkept = Int(Lp[lo]) - 1
+    ukept = Int(Up[lo]) - 1
+    S = GPState{Tv,Ti}(n, n, nnz(lower), nnz(upper))
+    copyto!(S.Lp, 1, Lp, 1, lo - 1)
+    copyto!(S.Up, 1, Up, 1, lo - 1)
+    append!(S.Li, view(rowvals(lower), 1:lkept)); append!(S.Lx, view(nonzeros(lower), 1:lkept))
+    append!(S.Ui, view(rowvals(upper), 1:ukept)); append!(S.Ux, view(nonzeros(upper), 1:ukept))
+    # the rows of the earlier blocks have their pivots
+    @inbounds for i in 1:(lo - 1)
+        S.pinv[i] = i
+    end
+    crow, cval = _columnbuffers(A)
+    _gplu!(S, A, rowpos, bp, first, limit, tol, prune, q, crow, cval, false) == 0 || return false
+    newlower, newupper, pinv = _gpfinish!(S)
+    p = getfield(F, :p)
+    newp = Vector{Ti}(undef, n)
+    @inbounds for i in 1:n
+        newp[pinv[i]] = p[i]
+    end
+    replacefields!(F, _sparselu(newlower, newupper, newp, getfield(F, :q), bp, getfield(F, :symbolic)))
+    return true
+end
+
+function sparse_refactorize!(f::typeof(lu), F::SparseLU, A::SparseMatrixCSC; check::Bool = true,
+                             allowsingular::Bool = false, tol::Union{Real,Nothing} = nothing,
+                             ordering::Union{Symbol,Function,SparseOrdering} = :auto, prune::Bool = true,
+                             reuse_symbolic::Bool = true, kws...)
+    isempty(kws) || throw_solver_keywords(lu!, GenericSparseLU(), kws,
+                                          (:check, :allowsingular, :tol, :ordering, :prune, :reuse_symbolic))
+    checksparselukeywords(tol, ordering)
+    return lu_refactorize!(F, A, tol === nothing ? nothing : Float64(tol), ordering, prune,
+                           reuse_symbolic, check && !allowsingular)
 end
 
 ## Solves with the factorization
@@ -1706,7 +2053,7 @@ _rhs_shape(X::SparseMatrixCSC, b::AbstractVector) = SparseVector(size(X, 1), row
 # LinearAlgebra's for `LU`: a singular matrix has a determinant of zero and a sign of zero,
 # a positive zero, whose `log` is -Inf + 0im, whatever the signs of the other pivots.
 function LinearAlgebra.det(F::SparseLU{Tv}) where {Tv}
-    getfield(F, :info) == 0 || return zero(Tv)
+    checkcomplete(F) == 0 || return zero(Tv)
     upper = getfield(F, :upper)
     Ux = nonzeros(upper)
     d = one(Tv)
@@ -1716,7 +2063,7 @@ function LinearAlgebra.det(F::SparseLU{Tv}) where {Tv}
     return _isoddperm(F) ? -d : d
 end
 function LinearAlgebra.logabsdet(F::SparseLU{Tv}) where {Tv}
-    getfield(F, :info) == 0 || return log(zero(real(Tv))), zero(Tv)
+    checkcomplete(F) == 0 || return log(zero(real(Tv))), zero(Tv)
     upper = getfield(F, :upper)
     Ux = nonzeros(upper)
     s = one(Tv)
