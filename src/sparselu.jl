@@ -232,7 +232,9 @@ computes. For `F = SparseArrays.sparselu(A)`,
 | `F.q`    | column permutation                           |
 
 satisfy `F.L * F.U ≈ A[F.p, F.q]`, where `A[F.p, F.q]` is block upper triangular and `F.L`
-is block diagonal.
+is block diagonal. `F.L`, `F.p` and `F.q` are the arrays of the factorization itself, not
+copies, and a solve reads them without checking them again: do not change them, and `copy`
+one to modify it. `F.U` is assembled anew each time it is read.
 
 `F \\ B`, `F' \\ B` and `transpose(F) \\ B` solve with `A`, its adjoint and its transpose,
 and return a sparse solution when `B` is sparse. `ldiv!(F, B)` solves in place for a dense
@@ -398,7 +400,7 @@ end
 # (the inverse of p) and sorted into `crow` and `cval`, so that B is never formed.
 function _gplu!(S::GPState{Tv,Ti}, A::AbstractSparseMatrixCSC, rowpos::Vector{Int}, bp::Vector{Int},
                 first::Int, limit::Vector{Int}, btol::Vector{Float64}, prune::Bool, q::Vector{Int},
-                crow::Vector{Int}, cval::Vector, perm::Vector{Int}, check::Bool) where {Tv,Ti}
+                crow::Vector{Int}, cval::Vector, check::Bool) where {Tv,Ti}
     m = size(A, 1)
     Ai = rowvals(A)
     Ax = nonzeros(A)
@@ -452,7 +454,7 @@ function _gplu!(S::GPState{Tv,Ti}, A::AbstractSparseMatrixCSC, rowpos::Vector{In
             Up[j] = length(Ui) + 1
             top = m + 1
             ncand = 0
-            cnt = _permutedcolumn!(crow, cval, perm, A, Ai, Ax, rowpos, Int(q[j]))
+            cnt = _permutedcolumn!(crow, cval, A, Ai, Ax, rowpos, Int(q[j]))
             for t in 1:cnt
                 i = crow[t]
                 if i < lo
@@ -587,40 +589,89 @@ function _gplu!(S::GPState{Tv,Ti}, A::AbstractSparseMatrixCSC, rowpos::Vector{In
 end
 
 # column c of A with its rows renumbered by `rowpos`, sorted, in crow[1:cnt] and cval[1:cnt]
-@inline function _permutedcolumn!(crow::Vector{Int}, cval::Vector, perm::Vector{Int},
-                                  A::AbstractSparseMatrixCSC, Ai, Ax, rowpos::Vector{Int}, c::Int)
+@inline function _permutedcolumn!(crow::Vector{Int}, cval::Vector, A::AbstractSparseMatrixCSC,
+                                  Ai, Ax, rowpos::Vector{Int}, c::Int)
     cnt = 0
     @inbounds for idx in nzrange(A, c)
         cnt += 1
         crow[cnt] = rowpos[Ai[idx]]
         cval[cnt] = Ax[idx]
     end
-    @inbounds if cnt <= 16
-        for t in 2:cnt
-            r = crow[t]
-            v = cval[t]
-            u = t - 1
-            while u >= 1 && crow[u] > r
-                crow[u + 1] = crow[u]
-                cval[u + 1] = cval[u]
-                u -= 1
-            end
-            crow[u + 1] = r
-            cval[u + 1] = v
-        end
-    else
-        # the rows are distinct, so an unstable sort is fine, and QuickSort needs no scratch
-        pv = view(perm, 1:cnt)
-        sortperm!(pv, view(crow, 1:cnt); alg = Base.Sort.QuickSort)
-        # crow and cval hold twice the longest column: permute through their second halves
-        for t in 1:cnt
-            crow[cnt + t] = crow[pv[t]]
-            cval[cnt + t] = cval[pv[t]]
-        end
-        copyto!(crow, 1, crow, cnt + 1, cnt)
-        copyto!(cval, 1, cval, cnt + 1, cnt)
-    end
+    cnt <= _SORT_RUN ? _sortrun!(crow, cval, 1, cnt) : _sortcolumn!(crow, cval, cnt)
     return cnt
+end
+
+# the length of the runs that `_sortcolumn!` sorts by insertion before it merges them
+const _SORT_RUN = 16
+
+# sort crow[lo:hi] and cval[lo:hi] by row, by insertion; the caller checks the bounds
+@inline function _sortrun!(crow::Vector{Int}, cval::Vector, lo::Int, hi::Int)
+    @inbounds for t in (lo + 1):hi
+        r = crow[t]
+        v = cval[t]
+        u = t - 1
+        while u >= lo && crow[u] > r
+            crow[u + 1] = crow[u]
+            cval[u + 1] = cval[u]
+            u -= 1
+        end
+        crow[u + 1] = r
+        cval[u + 1] = v
+    end
+    return nothing
+end
+
+# Sort crow[1:cnt] and cval[1:cnt] by row, the rows being distinct: runs of `_SORT_RUN` by
+# insertion, then merged in pairs. `crow` and `cval` hold twice the longest column, and the
+# left run of a pair is merged from their second halves. Two runs that are already in order
+# are left as they are, so a column costs O(cnt log cnt) at most, and O(cnt) when it is
+# sorted but for a few entries, as is a dense column whose rows an ordering moved little.
+function _sortcolumn!(crow::Vector{Int}, cval::Vector, cnt::Int)
+    2cnt <= min(length(crow), length(cval)) || throw(BoundsError(crow, 2cnt))
+    lo = 1
+    while lo <= cnt
+        hi = min(lo + _SORT_RUN - 1, cnt)
+        _sortrun!(crow, cval, lo, hi)
+        lo = hi + 1
+    end
+    width = _SORT_RUN
+    @inbounds while width < cnt
+        lo = 1
+        while lo + width <= cnt
+            mid = lo + width - 1
+            hi = min(mid + width, cnt)
+            if crow[mid] > crow[mid + 1]
+                copyto!(crow, cnt + 1, crow, lo, width)
+                copyto!(cval, cnt + 1, cval, lo, width)
+                a = cnt + 1
+                stop = cnt + width
+                b = mid + 1
+                k = lo
+                while a <= stop && b <= hi
+                    if crow[b] < crow[a]
+                        crow[k] = crow[b]
+                        cval[k] = cval[b]
+                        b += 1
+                    else
+                        crow[k] = crow[a]
+                        cval[k] = cval[a]
+                        a += 1
+                    end
+                    k += 1
+                end
+                # what is left of the right run is in place
+                while a <= stop
+                    crow[k] = crow[a]
+                    cval[k] = cval[a]
+                    a += 1
+                    k += 1
+                end
+            end
+            lo = hi + 1
+        end
+        width *= 2
+    end
+    return nothing
 end
 
 # whether the columns of L and U so far, and the next, can still start at an index of type Ti
@@ -660,13 +711,14 @@ function _gpfinish!(S::GPState{Tv,Ti}) where {Tv,Ti}
     return L, U, pinv
 end
 
-# the work arrays of `_permutedcolumn!` for the columns of `A`
+# the work arrays of `_permutedcolumn!` for the columns of `A`: twice the longest column, the
+# second half being the scratch space of its sort
 function _columnbuffers(A::AbstractSparseMatrixCSC{Tv}) where {Tv}
     maxcol = 0
     @inbounds for j in axes(A, 2)
         maxcol = max(maxcol, length(nzrange(A, j)))
     end
-    return Vector{Int}(undef, 2maxcol), Vector{Tv}(undef, 2maxcol), Vector{Int}(undef, maxcol)
+    return Vector{Int}(undef, 2maxcol), Vector{Tv}(undef, 2maxcol)
 end
 
 ## Fill-reducing ordering of the diagonal blocks
@@ -677,7 +729,8 @@ const _ORDERING_MIN_BLOCK = 16
 # `:auto` orders a block with AMD when at least this fraction of its columns have a
 # diagonal entry that the pivot test accepts, or at least this fraction of the entries off
 # its diagonal have a transpose, and with COLAMD otherwise. A nearly symmetric pattern, as
-# of a circuit, suits AMD even when its diagonal is weak.
+# of a circuit, suits AMD even when its diagonal is weak, and is what the smaller pivot
+# tolerance of a block that AMD orders asks for.
 const _ORDERING_DIAGONAL = 0.85
 const _ORDERING_SYMMETRY = 0.6
 
@@ -686,9 +739,12 @@ const _ORDERING_SYMMETRY = 0.6
 const _AMD_FILL_LIMIT = 1.5
 
 # The default pivot tolerance of a block. AMD orders a block for pivots on its diagonal, so a
-# block it orders keeps a diagonal pivot down to a small fraction of the largest candidate,
-# which keeps the fill near the prediction; any other block takes the diagonal only when it
-# is close to the largest.
+# block it orders whose pattern is nearly symmetric keeps a diagonal pivot down to a small
+# fraction of the largest candidate, which keeps the fill near the prediction; any other
+# block takes the diagonal only when it is close to the largest. A block that AMD orders
+# because its diagonal is strong, but whose pattern is not symmetric, is one of those: there
+# the small tolerance lets the entries grow by a factor of 1e6 and more, and loses that many
+# digits of the solution, for little less fill.
 const _TOL_AMD = 0.001
 const _TOL_OTHER = 0.1
 # the tolerance of the test, for `:auto`, of how many diagonal entries are strong
@@ -827,7 +883,9 @@ default_ordering(::Type{<:SparseOrdering}) = nothing
 # transpose, which suits pivots that stay on the diagonal; `:auto` takes AMD for a block
 # where most of the diagonal entries pass the pivot test with tolerance `tol` before any
 # elimination, or whose pattern is nearly symmetric. The rows are moved with their columns,
-# which keeps the matched diagonal.
+# which keeps the matched diagonal. `btol` receives the pivot tolerance of each block:
+# `tolamd` for a block that AMD, or another symmetric ordering, orders and whose pattern is
+# nearly symmetric, and `tolother` for any other.
 # A block whose ordering fails keeps its natural order. Only `blocks` are reordered. A
 # function `ordering` is called on each block of more than one column, as a sparse matrix,
 # and returns the order of its columns. `:amd` and `:colamd` are the default symmetric and
@@ -884,9 +942,15 @@ function _orderblocks!(limit::Vector{Int}, p::Vector{Int}, q::Vector{Int}, rowpo
             strong += _acceptable(adiag, amax, testtol)
         end
         ptr[nblk + 1] = length(ind) + 1
-        usesym = ordering === :amd || ordering isa SymmetricOrdering || (ordering === :auto &&
-            (strong >= _ORDERING_DIAGONAL * nblk ||
-             _patternsymmetry(ptr, ind, nblk, tptr, tind, perm) >= _ORDERING_SYMMETRY))
+        usesym = ordering === :amd || ordering isa SymmetricOrdering ||
+            (ordering === :auto && strong >= _ORDERING_DIAGONAL * nblk)
+        # The symmetry of the pattern decides the ordering of `:auto` when the diagonal did
+        # not, and the tolerance of a block that a symmetric ordering takes, unless the caller
+        # gave one tolerance for every block. It is read before the ordering, which may
+        # overwrite the pattern.
+        needed = (ordering === :auto && !usesym) || (usesym && sym !== nothing && tolamd != tolother)
+        symmetric = needed && _patternsymmetry(ptr, ind, nblk, tptr, tind, perm) >= _ORDERING_SYMMETRY
+        usesym |= ordering === :auto && symmetric
         if !usesym
             col === nothing && continue
             _blockorder!(perm, col, ptr, ind, nblk, tptr) === nothing && continue
@@ -894,7 +958,7 @@ function _orderblocks!(limit::Vector{Int}, p::Vector{Int}, q::Vector{Int}, rowpo
             sym === nothing && continue
             below = _blockorder!(perm, sym, ptr, ind, nblk, tptr)
             below === nothing && continue
-            btol[b] = tolamd
+            symmetric && (btol[b] = tolamd)
             if below !== missing
                 # L and U each hold the predicted entries below the diagonal, and a diagonal,
                 # counted in floating point so that a large prediction cannot overflow
@@ -1055,6 +1119,23 @@ function _userorder!(perm::Vector{Int}, ordering::F, A::AbstractSparseMatrixCSC,
     return nothing
 end
 
+# Throw if a column of `A` stores a row twice, as a matrix from the `SparseMatrixCSC`
+# constructor can. Such an entry has no one value: a product adds the two, and the column loop
+# of the factorization would keep the last. An ordering, moreover, is promised a pattern
+# without repeated rows. Rows in any other order are fine. O(nnz + m), through marks.
+function _checkdistinctrows(A::AbstractSparseMatrixCSC)
+    rv = rowvals(A)
+    mark = zeros(Int, size(A, 1))
+    for j in axes(A, 2), k in nzrange(A, j)
+        i = rv[k]
+        mark[i] == j && _throw_repeatedrow(A, i, j)
+        mark[i] = j
+    end
+    return nothing
+end
+@noinline _throw_repeatedrow(A, i, j) =
+    throw(ArgumentError(lazy"cannot factorize a $(typeof(A)) whose column $j stores row $i twice; `sparse(I, J, V)` builds a matrix that adds repeated entries"))
+
 # Peel the rows of the square `A` from the end. A row with a single entry left is the last
 # row of what remains, with the column of that entry the last column; removing that column
 # may leave other rows with a single entry. Returns `p`, `q` and `k`: A[p, q] is block upper
@@ -1062,16 +1143,27 @@ end
 # order, and blocks of one after it. `k == 0` exactly when `A` is a permuted upper
 # triangular matrix with a zero-free diagonal. The column of the entry left in row i is the
 # xor of the columns left in it, so only the column pattern is read: O(nnz + n).
+#
+# This is the first pass over the pattern of a matrix to factorize, so it is also where a
+# column that stores a row twice throws: see `_checkdistinctrows`. The rows of a column are
+# distinct when they increase, as those of a valid matrix do, which the pass tells for free.
 function _peelrows(A::AbstractSparseMatrixCSC)
     n = size(A, 2)
     rv = rowvals(A)
     count = zeros(Int, n)
     acc = zeros(Int, n)
-    @inbounds for j in 1:n, t in nzrange(A, j)
-        i = rv[t]
-        count[i] += 1
-        acc[i] ⊻= j
+    increasing = true
+    @inbounds for j in 1:n
+        prev = zero(eltype(rv))
+        for t in nzrange(A, j)
+            i = rv[t]
+            increasing &= prev < i
+            prev = i
+            count[i] += 1
+            acc[i] ⊻= j
+        end
     end
+    increasing || _checkdistinctrows(A)
     queue = Int[]
     @inbounds for i in 1:n
         count[i] == 1 && push!(queue, i)
@@ -1133,8 +1225,9 @@ Keywords:
 
 * `tol`: the diagonal entry is the pivot when it is at least `tol` times the largest
   candidate in its column; `tol = 1` is partial pivoting. By default it is 0.001 for a
-  block ordered by a `SparseArrays.SymmetricOrdering` such as AMD, which assumes
-  pivots on the diagonal, and 0.1 otherwise.
+  block that a `SparseArrays.SymmetricOrdering` such as AMD orders, which assumes pivots
+  on the diagonal, when the pattern of the block is nearly symmetric (at least 60% of its
+  entries off the diagonal have a transpose), and 0.1 otherwise.
 * `ordering`: the column ordering of each block: `:amd`, `:colamd`, `:natural`, or `:auto`,
   the default, which chooses AMD or COLAMD for each block, and orders a block again with
   COLAMD when its factors hold well over the entries that AMD predicted. AMD and COLAMD are
@@ -1289,10 +1382,10 @@ function _sparselu(A::AbstractSparseMatrixCSC{TvA,Ti}, tol::Union{Float64,Nothin
             _orderblocks!(limit, p, q, rowpos, btol, A, bp, ordering, tolamd, tolother)
         above = _aboveblocks(A, q, rowpos, bp)
         S = GPState{Tv,Ti}(n, n, n + (predicted == 0 ? nnz(A) - above : predicted), n + above + predicted)
-        crow, cval, perm = _columnbuffers(A)
+        crow, cval = _columnbuffers(A)
         first = 1
         while true
-            blown = _gplu!(S, A, rowpos, bp, first, limit, btol, prune, q, crow, cval, perm, check)
+            blown = _gplu!(S, A, rowpos, bp, first, limit, btol, prune, q, crow, cval, check)
             blown == 0 && break
             # AMD's prediction failed for this block: its pivots left the diagonal
             _orderblocks!(limit, p, q, rowpos, btol, A, bp, :colamd, tolamd, tolother, blown:blown)
@@ -1466,14 +1559,10 @@ end
 # the right-hand side into; a solve in a wider eltype allocates its own.
 sparse_workspace(F::SparseLU{Tv}) where {Tv} = _ScratchWorkspace(Vector{Tv}(undef, size(F, 1)))
 
-# `op` is `nothing` for F itself
+# Solve in place in `B`; `op` is `nothing` for F itself. The caller has checked that `F` is
+# nonsingular and that `B` has its rows.
 function _ldiv_lu!(F::SparseLU, B::StridedVecOrMat, op, workspace = nothing)
-    require_one_based_indexing(B)
-    _checknonsingular(F)
-    n = size(F, 1)
-    size(B, 1) == n ||
-        throw(DimensionMismatch(lazy"the factorization has $n rows, but the right-hand side has $(size(B, 1))"))
-    y = _scratch(workspace, eltype(B), n)
+    y = _scratch(workspace, eltype(B), size(F, 1))
     for c in axes(B, 2)
         op === nothing ? _lusolve!(view(B, :, c), F, y) : _lusolve!(view(B, :, c), F, y, op)
     end
@@ -1486,6 +1575,13 @@ end
 # `sparse_ldiv_widens` declares.
 function sparse_ldiv!(X::StridedVecOrMat{T}, F::SparseLU, B::StridedVecOrMat{T}, op::Op;
                       workspace::Union{Nothing,_ScratchWorkspace} = nothing) where {T,Op}
+    require_one_based_indexing(X, B)
+    # `X` is solved in place once it holds `B`. A singular factorization, or an `X` or a `B`
+    # of another size, throws before `X` is written.
+    _checknonsingular(F)
+    n = size(F, 1)
+    size(B, 1) == n && size(X, 1) == n && size(X, 2) == size(B, 2) ||
+        throw(DimensionMismatch(lazy"the factorization has $n rows, the right-hand side has size $(size(B)) and the output has size $(size(X))"))
     X === B || copyto!(X, B)
     return _ldiv_lu!(F, X, op === identity ? nothing : op, workspace)
 end

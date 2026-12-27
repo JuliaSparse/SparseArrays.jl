@@ -106,6 +106,13 @@ end
     @test F isa LQ{BigFloat,Matrix{BigFloat}} && F.L == lq(D[1:2, :]).L
     F = @inferred lu(A, RowMaximum())
     @test F isa LU{BigFloat,Matrix{BigFloat}} && F.factors == lu(D, RowMaximum()).factors
+    # a view is factorized, and solved with, as the matrix it stands for; LinearAlgebra's
+    # method would ask for the `qr` with column pivoting
+    V = view(A, :, 1:2)
+    @test factorize(V) isa QR{BigFloat,Matrix{BigFloat}} && V \ D[:, 3] ≈ D[:, 1:2] \ D[:, 3]
+    # the transpose of a tall complex matrix is solved with that `qr`, which has an adjoint only
+    C = sparse(Complex{BigFloat}[1 im; 2 1; 0 3im])
+    @test (transpose(C) \ [1, 2im])::Vector{Complex{BigFloat}} ≈ transpose(Matrix(C)) \ [1, 2im]
     # an index type that no solver takes, in which the LQ factorization of the sparse matrix
     # itself could not be solved with
     W = SparseMatrixCSC{Float64,Int16}(sparse([1.0 0 2; 0 3 4]))
@@ -162,6 +169,20 @@ end
         @test x isa SparseVector{Float64,Int} && x ≈ M \ b
         @test sparse(B') / G isa SparseMatrixCSC && sparse(B') / G ≈ B' / M
     end
+    @static if COMPREHENSIVE
+        # a sparse operand in a wrapper is solved as its sparse copy is, which stores no `-0.0`
+        Fd = MockLU(sparse([-1.0 0 0; 0 2 0; 0 0 4]))
+        Sy = Symmetric(sparse([0.0 0 4; 0 0 0; 4 0 8]))
+        Xr = sparse(Sy) / Fd
+        @test nnz(Xr) == 3 && exact_equal(Sy / Fd, Xr) && exact_equal(Fd \ Sy, Fd \ sparse(Sy))
+        # a sparse output is written at once, with the entries that `copyto!` stores one at a
+        # time: the ones it held, and a `-0.0`
+        P = sparse([1.0 0 0; 0 0 0; 0 0 2.0])
+        Z = [0.0 -0.0 3.0; 0.0 4.0 0.0; 0.0 0.0 0.0]
+        @test exact_equal(SparseArrays._copysolution!(copy(P), Z), copyto!(copy(P), Z))
+        @test exact_equal(parent(SparseArrays._copysolution!(copy(P)', Z)), parent(copyto!(copy(P)', Z)))
+        @test rdiv!(sparse(Sy), Fd)::SparseMatrixCSC{Float64,Int} == Xr
+    end
     @test transpose(F)' === F && size(F', 1) == 3 && size(F, 3) == 1
     # the determinants of `F`, `F'` and `transpose(F)`, from `sparse_logabsdet`
     Dc = D + im * [0 1 0; 0 0 1; 1 0 0]
@@ -217,6 +238,16 @@ end
         X = fill(7.0, 3)
         @test_throws "workspace must not share memory" ldiv!(X, F', c; workspace = MockWorkspace(F.lu.factors))
         @test X == fill(7.0, 3)
+        # an output that cannot hold any solution, such as a structured matrix or a sparse
+        # one with a fixed pattern, is refused before it is written
+        Dg = Diagonal(fill(7.0, 3))
+        @test_throws ArgumentError ldiv!(F, Dg)
+        @test_throws ArgumentError rdiv!(Dg, F)
+        Xf = SparseArrays.FixedSparseCSC(sparse([7.0 0; 0 0; 0 7.0]))
+        @test_throws ArgumentError ldiv!(Xf, F, B)
+        @test Dg == Diagonal(fill(7.0, 3)) && nonzeros(Xf) == [7.0, 7.0]
+        # a view of a matrix through a vector of indices holds any
+        @test ldiv!(view(zeros(3, 3), :, [3, 1]), F, B) ≈ D \ B
     end
     # columns that overlap or run backwards are solved in a copy
     X = zeros(3, 2)
@@ -226,10 +257,25 @@ end
     X = F \ S
     @test X isa SparseMatrixCSC{Float64,Int} && X ≈ D \ Matrix(S) && nnz(X) == count(!iszero, D \ Matrix(S))
     @static if COMPREHENSIVE
+        # a complex one takes the same blocks, the real and imaginary parts side by side: the
+        # last block holds 6 columns of each
+        Sc = S + im * sparse([2, 1], [3, 66], [5.0, 7.0], 3, 70)
+        X = F \ Sc
+        @test X isa SparseMatrixCSC{ComplexF64,Int} && X ≈ D \ Matrix(Sc) && MOCK_LDIV_COLUMNS[] == 12
         Dc = D + [0 im 0; 0 0 0; 2im 0 0]
         Fc = MockLU(sparse(Dc))
         @test Fc' \ B ≈ Dc' \ B
         @test transpose(Fc) \ B ≈ transpose(Dc) \ B
+        # `transpose(F')` and `adjoint(transpose(F))` are `conj(F)`, for every solve
+        Bc = B .+ im
+        for G in (transpose(Fc'), adjoint(transpose(Fc)))
+            @test G \ Bc ≈ conj(Dc) \ Bc && Bc' / G ≈ Bc' / conj(Dc)
+            @test ldiv!(G, copy(Bc)) ≈ conj(Dc) \ Bc && ldiv!(similar(Bc), G, Bc) ≈ conj(Dc) \ Bc
+            X = G \ sparse(Bc)
+            @test X isa SparseMatrixCSC{ComplexF64,Int} && X ≈ conj(Dc) \ Bc
+        end
+        # and no factorization is wrapped a third time
+        @test transpose(Fc')' === transpose(Fc) && transpose(transpose(Fc)') === Fc'
     end
     # a factorization with `sparse_ldiv_widens` solves in the eltype of a wider right-hand
     # side, which it is handed as it is rather than rounded to its own eltype
@@ -276,6 +322,12 @@ end
         # the least-squares solution for each of more columns than a dense block holds
         S = sparse([1, 4, 2], [1, 66, 70], [1.0, 2.0, 3.0], 4, 70)
         @test F \ S isa SparseMatrixCSC{Float64,Int} && F \ S ≈ D \ Matrix(S)
+        # `conj(F)` of a rectangular complex factorization, from the right too
+        Dz = D + im * [0 1 0; 0 0 2; 1 0 0; 0 0 0]
+        R = reshape(1.0:8.0, 2, 4) .- im
+        for G in (transpose(MockQR(sparse(Dz))'), adjoint(transpose(MockQR(sparse(Dz)))))
+            @test G \ R[1, :] ≈ conj(Dz) \ R[1, :] && R[:, 1:3] / G ≈ R[:, 1:3] / conj(Dz)
+        end
     end
     # a factorization in `Float32` solves for a `Float64` right-hand side in `Float64`
     F32 = MockQR(sparse(Float32.(D)))

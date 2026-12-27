@@ -189,15 +189,36 @@ end
     end
 end
 
+@testset "sparselu: the default pivot tolerance of a block" begin
+    # A block that a symmetric ordering takes keeps a diagonal pivot down to 0.001 of the
+    # largest candidate only when its pattern is nearly symmetric, and down to 0.1 otherwise.
+    # The tolerance bounds the entries of L by its inverse. A stored diagonal is the one
+    # `btfperm` matches, so each block here starts with 0.01 on its diagonal and 1 below it.
+    n = 20
+    S = spdiagm(-1 => ones(n - 1), 0 => fill(0.01, n), 1 => ones(n - 1))
+    C = spdiagm(-1 => ones(n - 1), 0 => fill(0.01, n)) + sparse([1], [n], [1.0], n, n)
+    ord = MockSymmetricOrdering(missing, true)
+    @test maximum(abs, nonzeros(sparselu(S; ordering = ord).L)) > 10
+    @test maximum(abs, nonzeros(sparselu(C; ordering = ord).L)) <= 10
+    @test maximum(abs, nonzeros(sparselu(C; ordering = ord, tol = 0.001).L)) > 10
+end
+
 @testset "sparse solves: paths taken for speed" begin
     # the strict triangle comes from the column pointers when every diagonal is at the edge
     L = sparse([1:5; 2:5], [1:5; 1:4], [fill(2.0, 5); fill(-1.0, 4)])
     @test SparseArrays._diagonalatedge(L, true) && !SparseArrays._diagonalatedge(copy(L'), true)
     @test SparseArrays._diagonalatedge(copy(L'), false)
-    # a column of 60 entries is sorted with `sortperm!` rather than by insertion
+    # a column of 60 entries, here in runs of at most 9, is sorted by merging runs rather than
+    # by insertion, through the second halves of its buffers
     A = sparse(ones(60, 60) + 60I)
-    F = sparselu(A)
-    @test F.L * F.U ≈ A[F.p, F.q]
+    scrambled = mod1.(7 .* (1:60), 60)
+    F = sparselu(A; ordering = B -> scrambled)
+    @test F.q == scrambled && F.L * F.U ≈ A[F.p, F.q]
+    rows = [scrambled; zeros(Int, 60)]
+    vals = Float64.(rows)
+    SparseArrays._sortcolumn!(rows, vals, 60)
+    @test rows[1:60] == 1:60 == vals[1:60]
+    @test_throws BoundsError SparseArrays._sortcolumn!(scrambled, vals, 60)
     # a solve that reaches 2 of 200 rows sorts them without a dense work vector
     S = blockdiag(fill(sparse([4.0 1; 2 3]), 100)...)
     b = sparsevec([5, 6], [1.0, 2.0], 200)
@@ -247,6 +268,13 @@ end
     @test sparselu(sparse([1.0 0.5; 3 4]); tol=1).p == [2, 1]
     @test_throws ArgumentError sparselu(A; tol=2)
     @test_throws DimensionMismatch sparselu(spzeros(3, 4))
+    # a column that stores a row twice, which only the `SparseMatrixCSC` constructor makes, has
+    # no one value for that entry, and throws before an ordering sees it; rows that are out of
+    # order are fine
+    twice = SparseMatrixCSC(3, 3, [1, 3, 5, 6], [2, 2, 1, 2, 3], [1.0, 2, 3, 4, 5])
+    @test_throws ArgumentError sparselu(twice)
+    unsorted = SparseMatrixCSC(3, 3, [1, 3, 5, 6], [2, 1, 1, 2, 3], [1.0, 2, 3, 4, 5])
+    @test sparselu(unsorted) \ [1.0, 2, 3] ≈ [2.0 3 0; 1 4 0; 0 0 5] \ [1.0, 2, 3]
     # numerically singular with a full structural rank, and a stored zero pivot
     @test_throws SingularException sparselu(sparse([1.0 2; 2 4]))
     @test_throws SingularException sparselu(sparse([1, 2], [1, 2], [1.0, 0.0]))
@@ -263,6 +291,16 @@ end
     Bre = [1.0 2; 0 1]
     @test_throws InexactError ldiv!(sparselu(sparse(ComplexF64[1 0; 0 im])), Bre)
     @test Bre == [1.0 2; 0 1]
+    # a solve checks before it writes: the output of `ldiv!` with a singular factorization, and
+    # that of the kernel with a right-hand side of another size, are left as they were
+    S = sparse([1.0 2; 2 4])
+    F = lu(S; alg = SparseArrays.GenericSparseLU(), check = false)
+    X = fill(7.0, 2)
+    @test_throws SingularException ldiv!(X, F, [1.0, 2.0])
+    @test X == [7.0, 7.0]
+    X = fill(7.0, 2, 3)
+    @test_throws DimensionMismatch SparseArrays.sparse_ldiv!(X, sparselu(sparse([4.0 1; 1 4])), ones(2, 2), identity)
+    @test all(==(7.0), X)
 end
 
 @testset "sparselu: permuted triangular matrices and runs of 1×1 blocks" begin
@@ -357,6 +395,13 @@ end
     V = view([A spzeros(n, 2)], :, 1:n)
     @test mismatch(V \ b, D \ Vector(b); approx=true) === nothing
     @test sparselu(V).p == sparselu(A).p
+    @static if COMPREHENSIVE
+        # a view of rows too, whatever its structure, and its adjoint
+        L = tril(A)
+        @test mismatch(view(L, 1:n, :) \ b, Matrix(L) \ Vector(b); approx=true) === nothing
+        @test mismatch(view(L, 1:n, :)' \ B, Matrix(L)' \ Matrix(B); approx=true) === nothing
+        @test factorize(view(L, 1:n, :)) isa LowerTriangular{Float64,SparseMatrixCSC{Float64,Int}}
+    end
     # a stored zero in the other triangle leaves the matrix triangular
     Z = tril(A)
     Z[1, n] = 1.0
