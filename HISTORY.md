@@ -45,8 +45,11 @@ Changes on `main` that no release branch has yet.
   it as a sparse matrix instead of by LinearAlgebra's generic Bunch-Kaufman, in O(n³).
   `factorize` returns the factorization that `\` takes, of any eltype, and a `Diagonal` for
   a diagonal matrix. `det`, `logdet` and `logabsdet` of a `Symmetric` or `Hermitian` sparse
-  matrix take the same sparse factorization as `\`, with or without a solver ([#1230],
-  [#1239], [#1294], [#1296], [#1297]).
+  matrix take the same sparse factorization as `\`, with or without a solver. `lq` of a
+  view, a fixed-pattern matrix or a `Symmetric` or `Hermitian` sparse matrix returns the
+  sparse factorization that `lq` of the matrix does, instead of LinearAlgebra's `LQ`,
+  computed in O(n³), and so do `qr` and `lq` of a triangular wrapper of a sparse matrix
+  ([#1230], [#1239], [#1294], [#1296], [#1297], [#1331]).
 * **Faster:** `sortslices` of a sparse matrix or vector compares slices through their
   stored entries and moves them in O(nnz), hundreds of times faster. Its result stores
   just the entries of its argument ([#1266]).

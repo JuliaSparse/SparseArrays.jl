@@ -473,6 +473,18 @@ end
     "matrix takes its solver as the keyword `alg`, not as an argument. Call `", f, "(A; alg = ",
     typeof(alg), "())`.")))
 
+# A triangular wrapper of a sparse matrix is not a form that a solver takes. It is copied once,
+# in O(nnz), into the sparse matrix it equals, where LinearAlgebra's `qr` and `lq` would run
+# the dense algorithm on a sparse copy, entry by entry.
+function qr(A::Union{SparseTriangular,SparseAdjOrTransTriangular}; kws...)
+    S = sparse(A)
+    return qr(S; kws...)
+end
+function lq(A::Union{SparseTriangular,SparseAdjOrTransTriangular}; kws...)
+    S = sparse(A)
+    return lq(S; kws...)
+end
+
 # A positional pivoting strategy. The solvers choose their own pivoting, so `NoPivot` for
 # `cholesky` is the same as none, and another strategy is an error where a default solver takes
 # the matrix; otherwise `DenseSolver` takes it, as its keyword `pivot`, to LinearAlgebra's
@@ -613,7 +625,9 @@ Compute the LQ factorization of a sparse matrix `A` as the adjoint of the sparse
 factorization of `A'`, that is `qr(A'; alg, kws...)'`. With SuiteSparse.jl, `F` is an
 `AdjointQRSparse`, and the keywords are those of its `qr`; for a matrix whose `qr`
 [`SparseArrays.GenericSparseQR`](@ref) computes, `F` is the adjoint of a
-[`SparseArrays.SparseQR`](@ref), and the keywords are those of that solver.
+[`SparseArrays.SparseQR`](@ref), and the keywords are those of that solver. A view, an
+adjoint, a transpose, or a `Symmetric` or `Hermitian` wrapper of a sparse matrix has the
+factorization of the sparse matrix it equals.
 
 The factorization `F` satisfies `A[F.prow, F.pcol] == F.L * F.Q`, where `F.L` is a lower
 triangular sparse matrix and `F.Q` the adjoint of the `Q` of the QR factorization, which is
@@ -636,17 +650,18 @@ julia> F \\ [1.0, 2.0] ≈ Matrix(A) \\ [1.0, 2.0]
 true
 ```
 """
-function lq(A::SparseMatrixCSC; alg::Union{Nothing,SparseSolver} = nothing, kws...)
+function lq(A::SparseMaybeWrappedOrView; alg::Union{Nothing,SparseSolver} = nothing, kws...)
     _qrsolves(alg, A) || return _denselq(A; kws...)
-    return adjoint(qr(copy(adjoint(A)); alg, kws...))
+    return adjoint(qr(_lqadjoint(A); alg, kws...))
 end
-function lq(A::Adjoint{<:Any,<:SparseMatrixCSC}; alg::Union{Nothing,SparseSolver} = nothing, kws...)
-    _qrsolves(alg, A) || return _denselq(A; kws...)
-    return adjoint(qr(parent(A); alg, kws...))
-end
-function lq(A::Transpose{<:Any,<:SparseMatrixCSC}; alg::Union{Nothing,SparseSolver} = nothing, kws...)
-    _qrsolves(alg, A) || return _denselq(A; kws...)
-    return lq(copy(A); alg, kws...)
+# `A'` as a matrix that `qr` takes: the parent of an adjoint and a matrix that is its own
+# adjoint as they are, and any other form as one copy of the adjoint of the matrix it equals
+_lqadjoint(A::Adjoint{<:Any,<:SparseMatrixCSCOrSubArray}) = parent(A)
+_lqadjoint(A::RealHermSymComplexHerm) = A
+_lqadjoint(A::AbstractSparseMatrixCSC) = copy(adjoint(A))
+function _lqadjoint(A)
+    S = SparseMatrixCSC(A)
+    return copy(adjoint(S))
 end
 
 # whether a solver other than `DenseSolver` computes the `qr` factorization of `A`;

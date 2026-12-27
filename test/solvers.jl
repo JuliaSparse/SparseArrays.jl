@@ -42,9 +42,10 @@ using Main.SolverInterfaceTests
     B = Symmetric(sparse(BigFloat.(D)))
     @test @inferred(bunchkaufman(B)) isa BunchKaufman{BigFloat,Matrix{BigFloat}}
     @test bunchkaufman(B) \ [1, 2, 3] ≈ D \ [1, 2, 3]
-    # `lq` is the adjoint of the `qr` factorization of the adjoint
+    # `lq` is the adjoint of the `qr` factorization of the adjoint, of any form of the matrix
     W = sparse(D[1:2, :])
-    for M in (W, copy(W')', transpose(copy(transpose(W))))
+    for M in (W, copy(W')', transpose(copy(transpose(W))), view(A, 1:2, :),
+              (@static COMPREHENSIVE ? (fixed(W), view(A, :, 1:2)', transpose(view(A, :, 1:2))) : ())...)
         F = parent(lq(M; alg=MockSolver(), tol=0.5))
         @test F.f === qr && F.A isa S && F.A == D[1:2, :]' && F.kws === (; tol=0.5)
     end
@@ -62,6 +63,13 @@ using Main.SolverInterfaceTests
             F = @inferred lu(w(N); alg=MockSolver())
             @test F.A isa S && F.A == R
         end
+        @test parent(lq(Symmetric(N); alg=MockSolver())).A == D
+        @test lq(Symmetric(sparse(BigFloat.(N)))) isa LinearAlgebra.AdjointFactorization{BigFloat,<:SparseArrays.SparseQR}
+        @test lq(Symmetric(SparseMatrixCSC{Real,Int}(N))) isa LQ{Float64,Matrix{Float64}}
+        # `qr` and `lq` of a triangular wrapper, which is not a form a solver takes, are those
+        # of the sparse matrix it equals
+        @test qr(UpperTriangular(N); alg=MockSolver()).A == triu(N)
+        @test parent(lq(UnitLowerTriangular(N)'; alg=MockSolver())).A == [1 7 0; 0 1 7; 0 0 1]'
         F = cholesky(Symmetric(view(N, :, 1:3)); alg=MockSolver())
         @test F.A isa Hermitian{Float64,S} && F.A == D && F.A.uplo == 'U'
         F = cholesky(Hermitian(view(copy(N'), :, 1:3), :L); alg=MockSolver())
