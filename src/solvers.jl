@@ -720,10 +720,11 @@ without a method throws an `ArgumentError`.
   or zero where the determinant is beyond the range of its type. A solver that computes
   the determinant another way, such as the product of the pivots, which is exact for a
   rational eltype, also defines `LinearAlgebra.det(F)`. A factorization of a rectangular
-  matrix throws a `DimensionMismatch`, as `LinearAlgebra.checksquare(F)` does. One that
-  failed, where `issuccess(F)` is `false`, returns what LinearAlgebra's factorization of
-  the same kind returns, such as `(-Inf, 0)` for a singular LU factorization, or throws as
-  it throws.
+  matrix throws a `DimensionMismatch`, as `LinearAlgebra.checksquare(F)` does. A
+  factorization that pivots, such as LU, returns a zero determinant, `(-Inf, 0)`, where it
+  failed and `issuccess(F)` is `false`: its failure means a singular matrix. One that does
+  not pivot, such as Cholesky or LDLᵀ, throws its failure, which tells nothing of the
+  determinant.
 * `LinearAlgebra.rank(F)` returns as an `Int` the numerical rank of `A`, as the solver found
   it with the tolerance given to the factorization, such as the keyword `tol` of `qr`, and
   takes no keyword. A factorization that reveals the rank, such as a QR factorization
