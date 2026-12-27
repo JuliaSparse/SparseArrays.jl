@@ -20,21 +20,19 @@
 # Sparse Matrix Computation, Springer, 1993), which bounds the factors of an LU
 # factorization with row pivoting and gives those of a QR factorization.
 #
-# `elimination_tree` with its link step, `tree_children`, `tree_postorder`,
-# `plus_transpose_pattern` and `permuted_symmetric_pattern` are derived from `etree_sym`,
-# `_children_csr`, `postorder_tree`, `sym_pattern` and `permute_pattern` of the
-# `SupernodalLU` code of LinearSolve.jl (MIT, see `LICENSE.md`), and
-# `cholesky_column_counts` from its `col_structure`, counting the rows that it stores. The
-# rest is written here from the papers above: `column_elimination_tree`, which takes that
-# link step, `tree_path!`, `symmetric_pattern` and the orders.
+# `elimination_tree` with its link step and `permuted_symmetric_pattern` are derived from
+# `etree_sym` and `permute_pattern` of the `SupernodalLU` code of LinearSolve.jl (MIT, see
+# `LICENSE.md`), and `cholesky_column_counts` from its `col_structure`, counting the rows
+# that it stores. The rest is written here from the papers above:
+# `column_elimination_tree`, which takes that link step, `tree_path!`, `symmetric_pattern`
+# and the orders.
 #
 # Names: `elimination_tree` and `column_elimination_tree` return a tree as the vector of
-# the parent of each column, 0 for a root; `tree_postorder` orders one;
-# `tree_path!` records the path from a node toward the root, which the row subtrees are
-# made of; `cholesky_column_counts` counts the entries of a Cholesky factor from its tree;
-# `plus_transpose_pattern` builds the symmetric pattern of `A + Aᵀ`, `symmetric_pattern`
-# that of a `Symmetric` or `Hermitian` wrapper, and `permuted_symmetric_pattern` that of a
-# symmetric permutation; `symmetric_fill_ordering` and `column_fill_ordering` order a
+# the parent of each column, 0 for a root; `tree_path!` records the path from a node
+# toward the root, which the row subtrees are made of; `cholesky_column_counts` counts the
+# entries of a Cholesky factor from its tree; `symmetric_pattern` builds the symmetric
+# pattern of a `Symmetric` or `Hermitian` wrapper, and `permuted_symmetric_pattern` that of
+# a symmetric permutation; `symmetric_fill_ordering` and `column_fill_ordering` order a
 # whole matrix to reduce the fill of its factors, through the ordering interface of
 # `sparselu.jl`, and `given_permutation` checks an order that the caller gives instead;
 # `symmetric_factor_order` and `column_factor_order` choose between the two, as the
@@ -110,69 +108,6 @@ function column_elimination_tree(A::AbstractSparseMatrixCSC, column_order::Vecto
     return parent
 end
 
-# The children of every node of the forest `parent`, as a pattern: those of node v are
-# `children[child_pointer[v]:child_pointer[v + 1] - 1]`, in increasing order.
-function tree_children(parent::Vector{Int})
-    n = length(parent)
-    child_pointer = zeros(Int, n + 2)
-    for v in 1:n
-        p = parent[v]
-        p != 0 && (child_pointer[p + 2] += 1)
-    end
-    child_pointer[1] = 1
-    child_pointer[2] = 1
-    for v in 1:n
-        child_pointer[v + 2] += child_pointer[v + 1]
-    end
-    # child_pointer[p + 1] is now where the next child of p goes, and ends as the start of
-    # the children of p + 1
-    children = Vector{Int}(undef, child_pointer[n + 2] - 1)
-    for v in 1:n
-        p = parent[v]
-        if p != 0
-            children[child_pointer[p + 1]] = v
-            child_pointer[p + 1] += 1
-        end
-    end
-    return resize!(child_pointer, n + 1), children
-end
-
-# A postorder of the forest `parent`: `postorder[k]` is the node numbered k, every node
-# after all of its descendants, the children of a node in increasing order, and each
-# subtree numbered consecutively. Renumbering the columns of a matrix in the postorder of
-# its elimination tree leaves the fill of its factors unchanged. The search keeps its own
-# stack of nodes, and for each the position of its next child.
-function tree_postorder(parent::Vector{Int})
-    n = length(parent)
-    child_pointer, children = tree_children(parent)
-    postorder = Vector{Int}(undef, n)
-    node_stack = Vector{Int}(undef, n)
-    next_child = Vector{Int}(undef, n)
-    numbered = 0
-    for root in 1:n
-        parent[root] == 0 || continue
-        depth = 1
-        node_stack[1] = root
-        next_child[1] = child_pointer[root]
-        while depth > 0
-            v = node_stack[depth]
-            position = next_child[depth]
-            if position < child_pointer[v + 1]
-                next_child[depth] = position + 1
-                depth += 1
-                node_stack[depth] = children[position]
-                next_child[depth] = child_pointer[children[position]]
-            else
-                numbered += 1
-                postorder[numbered] = v
-                depth -= 1
-            end
-        end
-    end
-    return postorder
-end
-
-
 # Put the path of the tree `parent` from the node `start` up to the first node marked `k`
 # before `pattern[top:end]`, mark its nodes with `k`, and return the new `top`. A node `i`
 # is marked `k` where `mark[i] == k`; the caller marks `k` itself, or another ancestor of
@@ -232,58 +167,6 @@ end
 
 
 # ---- Symmetric patterns ----
-
-# The pattern of `A + Aᵀ` without its diagonal, for a square `A`, with the rows of each
-# column in increasing order, in O(nnz) and without a comparison sort: the pattern of `Aᵀ`
-# by a counting pass, then column j of `A` merged with row j of `A`, each row taken once,
-# and a last counting pass, which sorts the columns.
-function plus_transpose_pattern(A::AbstractSparseMatrixCSC)
-    n = checksquare(A)
-    rows = rowvals(A)
-    nz = nnz(A)
-    transpose_pointer = zeros(Int, n + 1)
-    for j in 1:n, position in nzrange(A, j)
-        transpose_pointer[rows[position] + 1] += 1
-    end
-    transpose_pointer[1] = 1
-    for i in 1:n
-        transpose_pointer[i + 1] += transpose_pointer[i]
-    end
-    next_in_row = transpose_pointer[1:n]
-    transpose_columns = Vector{Int}(undef, nz)
-    for j in 1:n, position in nzrange(A, j)
-        i = rows[position]
-        transpose_columns[next_in_row[i]] = j
-        next_in_row[i] += 1
-    end
-    seen_in_column = zeros(Int, n)
-    colptr = Vector{Int}(undef, n + 1)
-    rowval = Vector{Int}(undef, 2nz)
-    count = 0
-    colptr[1] = 1
-    for j in 1:n
-        seen_in_column[j] = j
-        for position in nzrange(A, j)
-            i = rows[position]
-            if seen_in_column[i] != j
-                seen_in_column[i] = j
-                count += 1
-                rowval[count] = i
-            end
-        end
-        for position in transpose_pointer[j]:(transpose_pointer[j + 1] - 1)
-            i = transpose_columns[position]
-            if seen_in_column[i] != j
-                seen_in_column[i] = j
-                count += 1
-                rowval[count] = i
-            end
-        end
-        colptr[j + 1] = count + 1
-    end
-    resize!(rowval, count)
-    return permuted_symmetric_pattern(colptr, rowval, collect(1:n), n)
-end
 
 # The pattern of `B[perm, perm]` for the symmetric pattern `colptr`, `rowval` of `B`, of
 # order `n`, with the rows of each column in increasing order whatever their order in `B`.

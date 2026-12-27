@@ -27,24 +27,24 @@ tree_of(L) = [something(findfirst(view(L, (j + 1):size(L, 1), j)), -j) + j for j
 counts_of(L) = [count(view(L, (j + 1):size(L, 1), j)) for j in axes(L, 2)]
 offdiagonal(S) = (D = Matrix(S); D[diagind(D)] .= false; sparse(D))
 pattern_of(S) = (Vector{Int}(SparseArrays.getcolptr(S)), Vector{Int}(rowvals(S)))
+# the pattern of `A + Aᵀ` without its diagonal, the rows of each column in increasing order
+symmetrized_pattern(A) = pattern_of(offdiagonal(A .| A'))
 
 @testset "symmetric patterns" begin
     A = unsymmetric_pattern()
     S = offdiagonal(A .| A')
-    colptr, rowval = SparseArrays.plus_transpose_pattern(A)
-    @test (colptr, rowval) == pattern_of(S)
+    colptr, rowval = pattern_of(S)
     perm = [3, 8, 1, 6, 2, 7, 5, 4]
     @test SparseArrays.permuted_symmetric_pattern(colptr, rowval, perm, 8) == pattern_of(S[perm, perm])
-    @test_throws DimensionMismatch SparseArrays.plus_transpose_pattern(A[:, 1:7])
     # a wrapper reads one triangle of its parent, whatever the other holds
     sorted((colptr, rowval)) = (colptr, [i for j in 1:8 for i in sort(rowval[colptr[j]:(colptr[j + 1] - 1)])])
     @test sorted(SparseArrays.symmetric_pattern(Symmetric(A, :U))) == pattern_of(offdiagonal(Symmetric(Matrix(A), :U)))
     @test sorted(SparseArrays.symmetric_pattern(Hermitian(A, :L))) == pattern_of(offdiagonal(Symmetric(Matrix(A), :L)))
 end
 
-@testset "elimination tree, postorder and column counts" begin
+@testset "elimination tree and column counts" begin
     A = unsymmetric_pattern()
-    colptr, rowval = SparseArrays.plus_transpose_pattern(A)
+    colptr, rowval = symmetrized_pattern(A)
     L = cholesky_pattern(A)
     parent = SparseArrays.elimination_tree(colptr, rowval, 8)
     @test parent == tree_of(L)
@@ -52,13 +52,6 @@ end
     @test SparseArrays.cholesky_column_counts(colptr, rowval, parent, 8) == counts_of(L)
     # the upper triangle alone, with its diagonal, gives the same tree
     @test SparseArrays.elimination_tree(pattern_of(sparse(triu(Matrix(A .| A'))))..., 8) == parent
-    # every node after its descendants, and each subtree numbered consecutively
-    postorder = SparseArrays.tree_postorder(parent)
-    position = invperm(postorder)
-    @test all(v -> parent[v] == 0 || position[v] < position[parent[v]], 1:8)
-    relabelled = [parent[v] == 0 ? 0 : position[parent[v]] for v in postorder]
-    @test relabelled == tree_of(cholesky_pattern((A .| A')[postorder, postorder]))
-    @test counts_of(cholesky_pattern((A .| A')[postorder, postorder])) == counts_of(L)[postorder]
     # the paths from the entries of row k of the matrix up to k give row k of the factor,
     # every column before its ancestors
     pattern, mark = zeros(Int, 8), zeros(Int, 8)
@@ -86,7 +79,7 @@ end
 
 @testset "fill-reducing order of a whole matrix" begin
     A = unsymmetric_pattern()
-    colptr, rowval = SparseArrays.plus_transpose_pattern(A)
+    colptr, rowval = symmetrized_pattern(A)
     pattern = (copy(colptr), copy(rowval))
     symmetric(ordering) = SparseArrays.symmetric_fill_ordering(colptr, rowval, 8, ordering)
     @test symmetric(:natural) == 1:8
