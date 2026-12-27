@@ -45,7 +45,7 @@ public sparse!, spzeros!, sparselu, SparseLU, BTFPermutation,
     DenseSolver, sparse_matrixtype, sparse_factorize,
     throw_solver_keywords, sparse_solver_default, SparseFactorization, sparse_ldiv!,
     sparse_ldiv, sparse_ldiv_widens, sparse_refactorize!,
-    sparse_logabsdet, sparse_det, sparse_rank, sparse_rcond, rcond, sparse_workspace,
+    rcond, sparse_workspace,
     sparse_lowrankupdate!, sparse_lowrankdowndate!, SparseQ, sparse_qmul!, sparse_rmulq!,
     sparse_qdet,
     SparseOrdering, SymmetricOrdering, ColumnOrdering, ordering_permute!, default_ordering
