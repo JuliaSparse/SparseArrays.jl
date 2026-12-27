@@ -826,11 +826,12 @@ method.
 A [`SparseArrays.SymmetricOrdering`](@ref) orders the pattern of `B + Bᵀ`, where `B` is the
 pattern given, and the rows are taken in the order of the columns.
 
-Return `nothing` if the ordering failed, and the solver keeps the natural order, without an
-error: a method that ends in a bare `return` reports that. Otherwise return, for a symmetric
-ordering, the number of entries that it predicts below the diagonal of the Cholesky factor
-of the ordered `B + Bᵀ`, or `missing` if it predicts none. A column ordering returns
-`missing`.
+Return `false` if the ordering failed, and the solver keeps the natural order, without an
+error. Otherwise return, for a symmetric ordering, the number of entries that it predicts
+below the diagonal of the Cholesky factor of the ordered `B + Bᵀ`, as an integer, or
+`missing` if it predicts none. A column ordering returns `missing`. Any other value,
+`true` too, is an `ArgumentError`, except that `nothing` is still read as `false` for now:
+it will become an error, since a method that ends in a bare `return` returns it by mistake.
 
 There is no method for an ordering that defines none: a solver that is given one throws a
 `MethodError`.
@@ -856,7 +857,7 @@ function ordering_permute!(perm::Vector{Int}, ord::ColumnOrdering, colptr::Vecto
         colptr[j] = stop
     end
     result = ordering_permute!(resize!(perm, m), ord, colptr, rowval)
-    if result === nothing
+    if ordering_failed(result)
         resize!(perm, n)
     else
         filter!(<=(n), perm)
@@ -957,11 +958,11 @@ function _orderblocks!(limit::Vector{Int}, p::Vector{Int}, q::Vector{Int}, rowpo
         usesym |= ordering === :auto && symmetric
         if !usesym
             col === nothing && continue
-            _blockorder!(perm, col, ptr, ind, nblk, tptr) === nothing && continue
+            _blockorder!(perm, col, ptr, ind, nblk, tptr) === false && continue
         else
             sym === nothing && continue
             below = _blockorder!(perm, sym, ptr, ind, nblk, tptr)
-            below === nothing && continue
+            below === false && continue
             symmetric && (btol[b] = tolamd)
             if below !== missing
                 # L and U each hold the predicted entries below the diagonal, and a diagonal,
@@ -1026,25 +1027,32 @@ _blockorderings(ord::ColumnOrdering) = (nothing, ord)
 _blockorderings(::Any) = (nothing, nothing)
 
 # Order a block of `nblk` columns with `ord`, from its pattern `ptr`, `ind`, into `perm`, and
-# return what `ordering_permute!` does. `mark` is work space.
+# return what `ordering_permute!` does, `false` where it failed. `mark` is work space.
 function _blockorder!(perm::Vector{Int}, ord::SparseOrdering, ptr::Vector{Int}, ind::Vector{Int},
                       nblk::Int, mark::Vector{Int})
     result = ordering_permute!(resize!(perm, nblk), ord, ptr, ind)
-    result === nothing && return nothing
-    check_ordering_result(result, ord, perm, nblk, mark, "block")
-    return result
+    return check_ordering_result(result, ord, perm, nblk, mark, "block") ? result : false
 end
 
-# Throws unless `ordering_permute!` with `ord` returned a `result` that it may, and wrote in
-# `perm` a permutation of the `n` columns of what it ordered, a "block" or a "matrix".
-# `mark` is work space.
+# Whether `ordering_permute!` reports with `result` that the ordering failed, as `false`
+# does. `nothing` still does too, because the SuiteSparse.jl that Julia ships returns it,
+# and is to become an error: a method that ends in a bare `return` returns it by mistake.
+ordering_failed(result) = result === false || result === nothing
+
+# Whether `ordering_permute!` with `ord`, which returned `result`, ordered the `n` columns of
+# a "block" or a "matrix": `false` where it reports a failure, and the caller keeps the
+# natural order. Throws for a `result` that it may not return, `true` among them, and where
+# it did not write a permutation of the columns in `perm`. `mark` is work space.
 function check_ordering_result(result, ord::SparseOrdering, perm::Vector{Int}, n::Int,
                                mark::Vector{Int}, ordered::String)
-    result isa Union{Integer,Missing} ||
-        throw(ArgumentError(lazy"`ordering_permute!` with a $(nameof(typeof(ord))) must return an integer, `missing` or `nothing`"))
+    ordering_failed(result) && return false
+    (result isa Integer && !(result isa Bool)) || result === missing ||
+        throw(ArgumentError(LazyString("`ordering_permute!` with a ", nameof(typeof(ord)),
+            " must return an integer, `missing`, or `false` where the ordering failed, got ",
+            result === true ? "`true`" : LazyString("a ", typeof(result)))))
     _isperm!(mark, perm, n) ||
         throw(ArgumentError(lazy"`ordering_permute!` with a $(nameof(typeof(ord))) must write a permutation of 1:$n for a $ordered of $n columns"))
-    return nothing
+    return true
 end
 
 # whether `perm` is a permutation of 1:n; `mark` is work space

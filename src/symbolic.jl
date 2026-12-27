@@ -433,12 +433,9 @@ end
 # `result`: the natural order where the ordering failed, and an error where it did not write
 # a permutation
 function checked_ordering!(perm::Vector{Int}, result, ord::SparseOrdering, n::Int)
-    if result === nothing
-        resize!(perm, n)
-        perm .= 1:n
-        return perm
-    end
-    check_ordering_result(result, ord, perm, n, Int[], "matrix")
+    check_ordering_result(result, ord, perm, n, Int[], "matrix") && return perm
+    resize!(perm, n)
+    perm .= 1:n
     return perm
 end
 

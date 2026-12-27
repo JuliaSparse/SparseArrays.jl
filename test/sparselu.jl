@@ -103,8 +103,11 @@ end
         F = lu(A; alg = SparseArrays.GenericSparseLU(), ordering = ord)
         @test F.q == n:-1:1 && nnz(F.L) == 2n - 1 && F \ b ≈ Matrix(A) \ b
     end
-    # a failed ordering keeps the natural order
+    # an ordering that reports a failure, with `false` or still with `nothing`, keeps the
+    # natural order, and `true` is no result
+    @test sparselu(A; ordering = MockSymmetricOrdering(false, true)).q == 1:n
     @test sparselu(A; ordering = MockSymmetricOrdering(nothing, true)).q == 1:n
+    @test_throws "must return an integer, `missing`, or `false` where the ordering failed, got `true`" sparselu(A; ordering = MockSymmetricOrdering(true, true))
     # `:auto` leaves a block of fewer than 16 columns as it is, and an ordering that the
     # caller names is taken whatever the size, as by the factorizations of a whole matrix
     S = A[1:8, 1:8]

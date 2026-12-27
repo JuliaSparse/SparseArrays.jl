@@ -101,7 +101,8 @@ end
     @test symmetric(MockSymmetricOrdering(missing, true)) == 8:-1:1
     @test (colptr, rowval) == pattern    # an ordering is handed a copy
     # an ordering that fails leaves the natural order, and one that misbehaves throws
-    @test symmetric(MockSymmetricOrdering(nothing, false)) == 1:8
+    @test symmetric(MockSymmetricOrdering(false, false)) == symmetric(MockSymmetricOrdering(nothing, false)) == 1:8
+    @test_throws "must return an integer" symmetric(MockSymmetricOrdering(true, true))
     @test_throws "must write a permutation of 1:8 for a matrix" symmetric(MockSymmetricOrdering(missing, false))
     @test_throws "or a `SparseArrays.SymmetricOrdering`, got a" symmetric(MockColumnOrdering())
     @test_throws "must be one of :auto, :amd, :natural" symmetric(:colamd)
