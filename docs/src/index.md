@@ -816,6 +816,8 @@ The preferences can also go in a `LocalPreferences.toml` next to the `Project.to
 `[SparseArrays]`. Julia reads them only for a package that the project lists, so a project
 that does not depend on SparseArrays directly lists it under `[extras]`. SparseArrays reads
 them as it is precompiled, so changing one compiles it, and the packages that use it, again.
+A key that is none of these five, such as a misspelt one, chooses nothing, and SparseArrays
+warns of it each time it is loaded.
 
 The project's solver comes before the default ones, for the matrices it takes; any other
 matrix keeps its default solver. Every function that takes a default solver takes it:

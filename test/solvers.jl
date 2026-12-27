@@ -443,6 +443,9 @@ end
     @test_throws "NotLoaded is not loaded" SparseArrays._resolve(lu, s)
     s = SparseArrays._NamedSolver("SparseArrays.GenericSparseLU", [:SparseArrays, :GenericSparseLU], nothing)
     @test SparseArrays._resolve(lu, s) === GenericSparseLU()
+    # a key that SparseArrays does not have, such as a misspelt one, is a warning at load
+    @test_logs (:warn, r"ignores the preference `luu`") SparseArrays._checkpreferences(prefs("luu" => "A.B", "qr" => "A.B"))
+    @test_logs SparseArrays._checkpreferences(prefs("qr" => "A.B"))
     # it is the default only for the matrices it takes
     @test SparseArrays._takes(lu, GenericSparseLU(), SparseMatrixCSC{Float64,Int}) === GenericSparseLU()
     @test SparseArrays._takes(lu, GenericSparseLU(), SparseMatrixCSC{Any,Int}) === nothing
