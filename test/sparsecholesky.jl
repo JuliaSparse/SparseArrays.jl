@@ -149,8 +149,17 @@ end
     @test F.p == perm && F.L * F.D * F.L' ≈ A[perm, perm]
     F = ldlt(A; ordering=MockSymmetricOrdering(missing, true))
     @test F.p == 16:-1:1 && F.L * F.D * F.L' ≈ A[F.p, F.p]
-    F = ldlt(A; ordering=:amd)
-    @test isperm(F.p) && F.L * F.D * F.L' ≈ A[F.p, F.p]
+    # `:amd` names the default ordering, which is there once a package provides one
+    if has_default_ordering(:amd)
+        F = ldlt(A; ordering=:amd)
+        @test isperm(F.p) && F.L * F.D * F.L' ≈ A[F.p, F.p]
+    end
+    # a column that stores a row twice is refused, as `sparselu` refuses it
+    T = spdiagm(-1 => ones(3), 0 => fill(4.0, 4), 1 => ones(3))
+    rows = copy(rowvals(T))
+    rows[3] = 2
+    twice = SparseMatrixCSC(4, 4, SparseArrays.getcolptr(T), rows, nonzeros(T))
+    @test_throws "whose column 2 stores row 2 twice" ldlt(Symmetric(twice, :L); alg=GenericSparseLDLt())
 end
 
 @testset "a zero pivot" begin

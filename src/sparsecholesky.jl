@@ -574,8 +574,9 @@ of an element type that is neither real nor complex throws an `ArgumentError`, a
 The keywords are `check`, `shift`, a real number for which `A + shift*I` is factorized
 instead of `A`, as CHOLMOD's `ldlt` takes it, `perm`, a permutation vector to use as the
 order of the columns, and `ordering`, the fill-reducing ordering that finds one otherwise:
-`:auto` or `:amd`, which take SuiteSparse.jl's AMD where it is loaded and the natural order
-where it is not, `:natural`, or a
+`:auto`, which takes SuiteSparse.jl's AMD where it is loaded and the natural order where
+there is no ordering, `:amd`, which names that ordering and is an `ArgumentError` where
+there is none, `:natural`, or a
 [`SparseArrays.SymmetricOrdering`](https://sparsearrays.juliasparse.org/dev/devdocs/).
 With `ordering = :auto`, a matrix of fewer than 16 columns keeps its natural order. `ldlt!`
 takes these keywords too, with `reuse_symbolic`.
