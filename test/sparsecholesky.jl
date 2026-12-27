@@ -47,8 +47,9 @@ end
     G = ldlt(Z; check=false)
     @test !issuccess(G)
     @test_throws ZeroPivotException(1) G \ b[1:2]
-    # `ldlt!` factorizes another matrix in the same object
-    @test ldlt!(G, A) === G && G \ b ≈ D \ b
+    # `ldlt!` factorizes another matrix of that size in the same object
+    T = sparse(BigFloat[2 1; 1 -3])
+    @test ldlt!(G, T) === G && G \ b[1:2] ≈ Matrix(T) \ b[1:2]
     # `shift` factorizes `A + shift*I`
     @test ldlt(A; shift=2) \ b ≈ (D + 2I) \ b
     @test_throws "takes the keywords `check`, `shift`, `perm` and `ordering` of `ldlt`, not `tol`" ldlt(A; tol=1)
@@ -195,8 +196,14 @@ end
     @test_throws "`reuse_symbolic` of `ldlt!`, not `tol`" ldlt!(F, A; tol=1)
     # `F` keeps its element type: a matrix of a wider one is converted to it
     @test ldlt!(ldlt(indefinite(Float32); alg=GenericSparseLDLt()), indefinite(Float64)) isa SparseCholesky{Float32,Int}
+    # a matrix of another size is refused whatever the keywords, as CHOLMOD refuses it, and
+    # leaves the factorization as it was
+    @test_throws DimensionMismatch ldlt!(F, sparse(BigFloat[2 1; 1 3]))
+    @test_throws "of the size of the factorization, (16, 16)" ldlt!(F, T[1:15, 1:15]; reuse_symbolic=false)
+    @test F.L === L && F \ b ≈ D \ b
     # a zero pivot leaves it failed
-    Z = sparse(BigFloat[0 1; 1 0])
+    Z = copy(A)
+    Z[1, 1] = 0
     @test_throws ZeroPivotException(1) ldlt!(F, Z)
     @test !issuccess(F) && !issuccess(ldlt!(F, Z; check=false))
     # the arrays that `F.L` and `F.D` hand out are checked before they are written or read

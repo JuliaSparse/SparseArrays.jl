@@ -88,7 +88,8 @@ that pivot, `F.p[F.info]`: `F.info` is its position in the order of the factoriz
 zero. Only a pivot that is exactly zero fails. A pivot that is a NaN or infinite does not:
 the factors then hold values that are not finite, as those of a dense factorization do.
 
-`ldlt!(F, A)` factorizes another matrix in `F`, whose kind it sets. Where `A` has the
+`ldlt!(F, A)` factorizes another matrix of the size of `F` in `F`, whose kind it sets, and
+throws a `DimensionMismatch` for one of another size, as CHOLMOD's does. Where `A` has the
 pattern of the matrix that `F` factorized, it keeps the order, the analysis of the pattern
 and the arrays of the factors, and computes only their values. Otherwise it orders and
 analyzes `A` anew, as with `reuse_symbolic = false` or a given `perm` or `ordering`, by the
@@ -444,22 +445,23 @@ end
 # a real `Symmetric` matrix is Hermitian
 acts_hermitian(A::HermOrSym) = A isa Hermitian || eltype(A) <: Real
 
-# The factorization of `A + shift*I` in `F`, in the eltype and index type of `F`. With
-# `reuse_symbolic` and neither `perm` nor `ordering`, `F` keeps its order. A matrix with the
-# pattern that `F` analyzed then takes that analysis as it is; one whose L has the same tree
-# and column counts takes the arrays of `F` too; one of another size or pattern is ordered
-# anew, by the ordering that the caller named last. Everything that can throw for `A` is
-# computed before `F` changes.
+# The factorization of `A + shift*I` in `F`, in the eltype and index type of `F`, for an `A`
+# of the size of `F`. With `reuse_symbolic` and neither `perm` nor `ordering`, `F` keeps its
+# order. A matrix with the pattern that `F` analyzed then takes that analysis as it is; one
+# whose L has the same tree and column counts takes the arrays of `F` too; one of another
+# pattern is ordered anew, by the ordering that the caller named last. Everything that can
+# throw for `A` is computed before `F` changes.
 function cholesky_refactorize!(F::SparseCholesky{Tv,Ti}, A::HermOrSym{<:Any,<:AbstractSparseMatrixCSC},
                                is_ldlt::Bool, perm, ordering, reuse_symbolic::Bool,
                                shift::Real) where {Tv,Ti}
     n = checksquare(A)
+    n == size(F, 1) || throw_refactorize_size(is_ldlt, size(A), size(F))
     shift_entry = cholesky_shift(Tv, shift)
     # a call that names no order, with `ordering = :auto`, leaves the ordering that `F` keeps
     # as it is
     unnamed = perm === nothing && ordering === :auto
     named = unnamed ? getfield(F, :ordering) : named_ordering(perm, ordering)
-    keep_order = reuse_symbolic && unnamed && n == size(F, 1)
+    keep_order = reuse_symbolic && unnamed
     order = keep_order ? convert(Vector{Int}, getfield(F, :p)) :
             unnamed ? symmetric_factor_order(A, nothing, named) : symmetric_factor_order(A, perm, ordering)
     colptr, rowval, nzval = permuted_upper_triangle(A, order, Tv)
@@ -500,6 +502,12 @@ function cholesky_refactorize!(F::SparseCholesky{Tv,Ti}, A::HermOrSym{<:Any,<:Ab
     setfield!(F, :info, info)
     setfield!(F, :ordering, named)
     return F
+end
+# a factorization that became one of a matrix of another size is more likely a mistake than
+# a wish, and CHOLMOD's refuses it too
+@noinline function throw_refactorize_size(is_ldlt::Bool, matrix_size, factor_size)
+    f = is_ldlt ? "ldlt" : "cholesky"
+    throw(DimensionMismatch(lazy"`$(f)!` factorizes a matrix of the size of the factorization, $factor_size, but the matrix has size $matrix_size. Compute a new factorization with `$f`."))
 end
 
 
