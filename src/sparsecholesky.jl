@@ -143,7 +143,13 @@ end
 
 Base.size(F::SparseCholesky) = size(getfield(F, :lower))
 LinearAlgebra.issuccess(F::SparseCholesky) = getfield(F, :info) == 0
-LinearAlgebra.aliasparts(F::SparseCholesky) = (nonzeros(getfield(F, :lower)), getfield(F, :diagonal))
+# every array that `F` holds, those of indices and of its analysis too, so that a solve
+# handed one of them as its output throws rather than overwrite what it reads
+function LinearAlgebra.aliasparts(F::SparseCholesky)
+    symbolic = getfield(F, :symbolic)
+    return (LinearAlgebra.aliasparts(getfield(F, :lower))..., getfield(F, :diagonal), getfield(F, :p),
+            symbolic.colptr, symbolic.rowval, symbolic.tree, symbolic.counts)
+end
 Base.copy(F::SparseCholesky{Tv,Ti}) where {Tv,Ti} =
     SparseCholesky{Tv,Ti}(copy(getfield(F, :lower)), copy(getfield(F, :diagonal)), copy(getfield(F, :p)),
         getfield(F, :symbolic), getfield(F, :is_ldlt), getfield(F, :is_hermitian), getfield(F, :info),
@@ -592,8 +598,9 @@ of an element type that is neither real nor complex throws an `ArgumentError`, a
 The keywords are `check`, `shift`, a real number for which `A + shift*I` is factorized
 instead of `A`, as CHOLMOD's `ldlt` takes it, `perm`, a permutation vector to use as the
 order of the columns, and `ordering`, the fill-reducing ordering that finds one otherwise:
-`:auto` or `:amd`, which take SuiteSparse.jl's AMD where it is loaded and the natural order
-where it is not, `:natural`, or a
+`:auto`, which takes SuiteSparse.jl's AMD where it is loaded and the natural order where
+there is no ordering, `:amd`, which names that ordering and is an `ArgumentError` where
+there is none, `:natural`, or a
 [`SparseArrays.SymmetricOrdering`](https://sparsearrays.juliasparse.org/dev/devdocs/).
 With `ordering = :auto`, a matrix of fewer than 16 columns keeps its natural order. `ldlt!`
 takes these keywords too, with `reuse_symbolic`.

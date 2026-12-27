@@ -20,21 +20,19 @@
 # Sparse Matrix Computation, Springer, 1993), which bounds the factors of an LU
 # factorization with row pivoting and gives those of a QR factorization.
 #
-# `elimination_tree` with its link step, `tree_children`, `tree_postorder`,
-# `plus_transpose_pattern` and `permuted_symmetric_pattern` are derived from `etree_sym`,
-# `_children_csr`, `postorder_tree`, `sym_pattern` and `permute_pattern` of the
-# `SupernodalLU` code of LinearSolve.jl (MIT, see `LICENSE.md`), and
-# `cholesky_column_counts` from its `col_structure`, counting the rows that it stores. The
-# rest is written here from the papers above: `column_elimination_tree`, which takes that
-# link step, `tree_path!`, `symmetric_pattern` and the orders.
+# `elimination_tree` with its link step and `permuted_symmetric_pattern` are derived from
+# `etree_sym` and `permute_pattern` of the `SupernodalLU` code of LinearSolve.jl (MIT, see
+# `LICENSE.md`), and `cholesky_column_counts` from its `col_structure`, counting the rows
+# that it stores. The rest is written here from the papers above:
+# `column_elimination_tree`, which takes that link step, `tree_path!`, `symmetric_pattern`
+# and the orders.
 #
 # Names: `elimination_tree` and `column_elimination_tree` return a tree as the vector of
-# the parent of each column, 0 for a root; `tree_postorder` orders one;
-# `tree_path!` records the path from a node toward the root, which the row subtrees are
-# made of; `cholesky_column_counts` counts the entries of a Cholesky factor from its tree;
-# `plus_transpose_pattern` builds the symmetric pattern of `A + Aᵀ`, `symmetric_pattern`
-# that of a `Symmetric` or `Hermitian` wrapper, and `permuted_symmetric_pattern` that of a
-# symmetric permutation; `symmetric_fill_ordering` and `column_fill_ordering` order a
+# the parent of each column, 0 for a root; `tree_path!` records the path from a node
+# toward the root, which the row subtrees are made of; `cholesky_column_counts` counts the
+# entries of a Cholesky factor from its tree; `symmetric_pattern` builds the symmetric
+# pattern of a `Symmetric` or `Hermitian` wrapper, and `permuted_symmetric_pattern` that of
+# a symmetric permutation; `symmetric_fill_ordering` and `column_fill_ordering` order a
 # whole matrix to reduce the fill of its factors, through the ordering interface of
 # `sparselu.jl`, and `given_permutation` checks an order that the caller gives instead;
 # `symmetric_factor_order` and `column_factor_order` choose between the two, as the
@@ -110,69 +108,6 @@ function column_elimination_tree(A::AbstractSparseMatrixCSC, column_order::Vecto
     return parent
 end
 
-# The children of every node of the forest `parent`, as a pattern: those of node v are
-# `children[child_pointer[v]:child_pointer[v + 1] - 1]`, in increasing order.
-function tree_children(parent::Vector{Int})
-    n = length(parent)
-    child_pointer = zeros(Int, n + 2)
-    for v in 1:n
-        p = parent[v]
-        p != 0 && (child_pointer[p + 2] += 1)
-    end
-    child_pointer[1] = 1
-    child_pointer[2] = 1
-    for v in 1:n
-        child_pointer[v + 2] += child_pointer[v + 1]
-    end
-    # child_pointer[p + 1] is now where the next child of p goes, and ends as the start of
-    # the children of p + 1
-    children = Vector{Int}(undef, child_pointer[n + 2] - 1)
-    for v in 1:n
-        p = parent[v]
-        if p != 0
-            children[child_pointer[p + 1]] = v
-            child_pointer[p + 1] += 1
-        end
-    end
-    return resize!(child_pointer, n + 1), children
-end
-
-# A postorder of the forest `parent`: `postorder[k]` is the node numbered k, every node
-# after all of its descendants, the children of a node in increasing order, and each
-# subtree numbered consecutively. Renumbering the columns of a matrix in the postorder of
-# its elimination tree leaves the fill of its factors unchanged. The search keeps its own
-# stack of nodes, and for each the position of its next child.
-function tree_postorder(parent::Vector{Int})
-    n = length(parent)
-    child_pointer, children = tree_children(parent)
-    postorder = Vector{Int}(undef, n)
-    node_stack = Vector{Int}(undef, n)
-    next_child = Vector{Int}(undef, n)
-    numbered = 0
-    for root in 1:n
-        parent[root] == 0 || continue
-        depth = 1
-        node_stack[1] = root
-        next_child[1] = child_pointer[root]
-        while depth > 0
-            v = node_stack[depth]
-            position = next_child[depth]
-            if position < child_pointer[v + 1]
-                next_child[depth] = position + 1
-                depth += 1
-                node_stack[depth] = children[position]
-                next_child[depth] = child_pointer[children[position]]
-            else
-                numbered += 1
-                postorder[numbered] = v
-                depth -= 1
-            end
-        end
-    end
-    return postorder
-end
-
-
 # Put the path of the tree `parent` from the node `start` up to the first node marked `k`
 # before `pattern[top:end]`, mark its nodes with `k`, and return the new `top`. A node `i`
 # is marked `k` where `mark[i] == k`; the caller marks `k` itself, or another ancestor of
@@ -232,58 +167,6 @@ end
 
 
 # ---- Symmetric patterns ----
-
-# The pattern of `A + Aᵀ` without its diagonal, for a square `A`, with the rows of each
-# column in increasing order, in O(nnz) and without a comparison sort: the pattern of `Aᵀ`
-# by a counting pass, then column j of `A` merged with row j of `A`, each row taken once,
-# and a last counting pass, which sorts the columns.
-function plus_transpose_pattern(A::AbstractSparseMatrixCSC)
-    n = checksquare(A)
-    rows = rowvals(A)
-    nz = nnz(A)
-    transpose_pointer = zeros(Int, n + 1)
-    for j in 1:n, position in nzrange(A, j)
-        transpose_pointer[rows[position] + 1] += 1
-    end
-    transpose_pointer[1] = 1
-    for i in 1:n
-        transpose_pointer[i + 1] += transpose_pointer[i]
-    end
-    next_in_row = transpose_pointer[1:n]
-    transpose_columns = Vector{Int}(undef, nz)
-    for j in 1:n, position in nzrange(A, j)
-        i = rows[position]
-        transpose_columns[next_in_row[i]] = j
-        next_in_row[i] += 1
-    end
-    seen_in_column = zeros(Int, n)
-    colptr = Vector{Int}(undef, n + 1)
-    rowval = Vector{Int}(undef, 2nz)
-    count = 0
-    colptr[1] = 1
-    for j in 1:n
-        seen_in_column[j] = j
-        for position in nzrange(A, j)
-            i = rows[position]
-            if seen_in_column[i] != j
-                seen_in_column[i] = j
-                count += 1
-                rowval[count] = i
-            end
-        end
-        for position in transpose_pointer[j]:(transpose_pointer[j + 1] - 1)
-            i = transpose_columns[position]
-            if seen_in_column[i] != j
-                seen_in_column[i] = j
-                count += 1
-                rowval[count] = i
-            end
-        end
-        colptr[j + 1] = count + 1
-    end
-    resize!(rowval, count)
-    return permuted_symmetric_pattern(colptr, rowval, collect(1:n), n)
-end
 
 # The pattern of `B[perm, perm]` for the symmetric pattern `colptr`, `rowval` of `B`, of
 # order `n`, with the rows of each column in increasing order whatever their order in `B`.
@@ -354,8 +237,9 @@ end
 # symmetric pattern `colptr`, `rowval` of order `n`, to reduce the fill of a factorization
 # whose pivots stay on the diagonal: column `perm[k]` comes k-th. `ordering` is `:natural`,
 # `:auto` or `:amd`, which both take the default symmetric ordering, or a
-# `SymmetricOrdering`. Without an ordering, or where it fails, the order is the natural one.
-# The pattern is not changed.
+# `SymmetricOrdering`. Where there is no default ordering, `:auto` gives the natural order
+# and `:amd` throws; where an ordering fails, the order is the natural one. The pattern is
+# not changed.
 function symmetric_fill_ordering(colptr::Vector{Int}, rowval::Vector{Int}, n::Int, ordering)
     ord = whole_matrix_ordering(SymmetricOrdering, ordering)
     (ord === nothing || n == 0) && return collect(1:n)
@@ -365,7 +249,6 @@ end
 # may overwrite the pattern it is given.
 function symmetric_fill_ordering!(colptr::Vector{Int}, rowval::Vector{Int}, n::Int, ord::SymmetricOrdering)
     perm = collect(1:n)
-    drop_repeated_rows!(colptr, rowval, n, n)
     result = ordering_permute!(perm, ord, colptr, rowval)
     return checked_ordering!(perm, result, ord, n)
 end
@@ -373,56 +256,49 @@ end
 # The order of the columns of the `m×n` matrix `A` to reduce the fill of a factorization that
 # pivots on rows freely, such as a QR factorization or an LU factorization with partial
 # pivoting: column `perm[k]` comes k-th. `ordering` is `:natural`, `:auto` or `:colamd`,
-# which both take the default column ordering, or a `ColumnOrdering`. Without an ordering,
-# or where it fails, the order is the natural one.
+# which both take the default column ordering, or a `ColumnOrdering`. Where there is no
+# default ordering, `:auto` gives the natural order and `:colamd` throws; where an ordering
+# fails, the order is the natural one. A column of `A` that stores a row twice throws, with
+# any `ordering`: see `refuse_repeated_rows`.
 function column_fill_ordering(A::AbstractSparseMatrixCSC, ordering)
     m, n = size(A)
     ord = whole_matrix_ordering(ColumnOrdering, ordering)
+    refuse_repeated_rows(A)
     perm = collect(1:n)
     (ord === nothing || n == 0) && return perm
     colptr = Vector{Int}(getcolptr(A))
     rowval = Vector{Int}(view(rowvals(A), 1:nnz(A)))
-    drop_repeated_rows!(colptr, rowval, n, m)
     result = ordering_permute!(perm, ord, colptr, rowval, m)
     return checked_ordering!(perm, result, ord, n)
 end
 
-# Drop from the pattern `colptr`, `rowval` of `n` columns and `m` rows, in place, every row
-# that a column stores again. An ordering is promised a pattern without duplicates, and
-# need not check for them, but the constructor of a `SparseMatrixCSC` accepts a column that
-# stores a row twice. Columns whose rows increase, as those of a matrix do, have none.
-function drop_repeated_rows!(colptr::Vector{Int}, rowval::Vector{Int}, n::Int, m::Int)
+# Throw the `ArgumentError` of `sparselu` if a column of `A` stores a row twice, as a matrix
+# from the constructor of a `SparseMatrixCSC` can: such an entry has no one value, and an
+# ordering is promised a pattern without duplicates. Every factorization written in Julia
+# refuses the matrix here, whichever order it takes, before it reads a value. The rows of
+# a column are distinct where they increase, as those of a valid matrix do, which one pass
+# over the row indices tells; only a matrix that fails it takes the marks of
+# `checkdistinctrows`, which names the column and the row.
+function refuse_repeated_rows(A::AbstractSparseMatrixCSC)
+    rows = rowvals(A)
     increasing = true
-    for j in 1:n, position in (colptr[j] + 1):(colptr[j + 1] - 1)
-        increasing &= rowval[position - 1] < rowval[position]
-    end
-    increasing && return nothing
-    seen_in_column = zeros(Int, m)
-    kept = 0
-    for j in 1:n
-        start = colptr[j]
-        colptr[j] = kept + 1
-        for position in start:(colptr[j + 1] - 1)
-            i = rowval[position]
-            if seen_in_column[i] != j
-                seen_in_column[i] = j
-                kept += 1
-                rowval[kept] = i
-            end
+    for j in axes(A, 2)
+        range = nzrange(A, j)
+        for position in (first(range) + 1):last(range)
+            increasing &= rows[position - 1] < rows[position]
         end
     end
-    colptr[n + 1] = kept + 1
-    resize!(rowval, kept)
+    increasing || checkdistinctrows(A)
     return nothing
 end
 
 # The ordering of the kind `Kind` that the keyword `ordering` of a factorization names, or
 # `nothing` for the natural order. The keyword is an ordering of that kind, `:natural`, or
 # `:auto` or the name of the default ordering of the kind, `:amd` or `:colamd`, which both
-# take that default, and `nothing` where there is none. Any other value throws, as it does
-# for `sparselu`.
+# take that default. Where there is none, `:auto` is the natural order and the name throws,
+# as any other value does, and as they do for `sparselu`.
 function whole_matrix_ordering(::Type{Kind}, ordering) where {Kind<:SparseOrdering}
-    check_ordering_keyword(ordering, Kind, false)
+    check_ordering_keyword(ordering, Kind)
     ordering isa Kind && return ordering
     return ordering === :natural ? nothing : default_ordering(Kind)
 end
@@ -431,12 +307,9 @@ end
 # `result`: the natural order where the ordering failed, and an error where it did not write
 # a permutation
 function checked_ordering!(perm::Vector{Int}, result, ord::SparseOrdering, n::Int)
-    if result === nothing
-        resize!(perm, n)
-        perm .= 1:n
-        return perm
-    end
-    check_ordering_result(result, ord, perm, n, Int[], "matrix")
+    check_ordering_result(result, ord, perm, n, Int[], "matrix") && return perm
+    resize!(perm, n)
+    perm .= 1:n
     return perm
 end
 
@@ -467,11 +340,23 @@ end
 # diagonal, of the matrix that the wrapper `A` stands for, and `column_factor_order` for
 # one that pivots on rows freely. A factorization that takes no order from its caller
 # passes `nothing` as `perm`.
+#
+# Both are where a factorization first meets its matrix, so both throw for one in which a
+# column stores a row twice, as `sparselu` does, once the keywords are checked and whatever
+# they say: see `refuse_repeated_rows`. For a wrapper it is the parent that is scanned, the
+# triangle that is not read too: a matrix that the caller did not wrap arrives as
+# `Hermitian(S, :L)`, and is refused for the column and the row for which `sparselu(S)`
+# refuses it.
 function symmetric_factor_order(A::HermOrSym{<:Any,<:AbstractSparseMatrixCSC}, perm, ordering,
                                 name::Symbol = :perm)
     n = checksquare(A)
-    perm === nothing || return given_factor_order(perm, ordering, n, name)
+    if perm !== nothing
+        order = given_factor_order(perm, ordering, n, name)
+        refuse_repeated_rows(parent(A))
+        return order
+    end
     ord = factor_ordering(SymmetricOrdering, ordering, n)
+    refuse_repeated_rows(parent(A))
     (ord === nothing || n == 0) && return collect(1:n)
     # the pattern is built for the ordering alone, which may overwrite it
     colptr, rowval = symmetric_pattern(A)
@@ -479,9 +364,13 @@ function symmetric_factor_order(A::HermOrSym{<:Any,<:AbstractSparseMatrixCSC}, p
 end
 function column_factor_order(A::AbstractSparseMatrixCSC, perm, ordering, name::Symbol = :perm)
     n = size(A, 2)
-    perm === nothing || return given_factor_order(perm, ordering, n, name)
+    if perm !== nothing
+        order = given_factor_order(perm, ordering, n, name)
+        refuse_repeated_rows(A)
+        return order
+    end
     ord = factor_ordering(ColumnOrdering, ordering, n)
-    return ord === nothing ? collect(1:n) : column_fill_ordering(A, ord)
+    return column_fill_ordering(A, ord === nothing ? :natural : ord)
 end
 # The ordering of the kind `Kind` that `ordering` names for the `n` columns of a matrix, or
 # `nothing` for the natural order. `:auto` is the choice of the solver, which leaves a

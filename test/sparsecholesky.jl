@@ -131,6 +131,9 @@ end
     x, r = zeros(16), collect(1.0:16)
     @test allocated_bytes(ldiv!, x, F, r; workspace=SparseArrays.sparse_workspace(F)) == 0
     @test x ≈ Matrix(R) \ r
+    # an output that is the permutation of `F` is refused, as one that is its values is
+    @test_throws ArgumentError ldiv!(F.p, F, r)
+    @test isperm(F.p) && F \ r ≈ x
     # sizes 0 and 1, and a stored zero, which is an entry of the pattern
     E = spzeros(BigFloat, 0, 0)
     @test isone(det(ldlt(E))) && ldlt(E) \ BigFloat[] == BigFloat[]
@@ -179,8 +182,17 @@ end
     @test F.p == perm && F.L * F.D * F.L' ≈ A[perm, perm]
     F = ldlt(A; ordering=MockSymmetricOrdering(missing, true))
     @test F.p == 16:-1:1 && F.L * F.D * F.L' ≈ A[F.p, F.p]
-    F = ldlt(A; ordering=:amd)
-    @test isperm(F.p) && F.L * F.D * F.L' ≈ A[F.p, F.p]
+    # `:amd` names the default ordering, which is there once a package provides one
+    if has_default_ordering(:amd)
+        F = ldlt(A; ordering=:amd)
+        @test isperm(F.p) && F.L * F.D * F.L' ≈ A[F.p, F.p]
+    end
+    # a column that stores a row twice is refused, as `sparselu` refuses it
+    T = spdiagm(-1 => ones(3), 0 => fill(4.0, 4), 1 => ones(3))
+    rows = copy(rowvals(T))
+    rows[3] = 2
+    twice = SparseMatrixCSC(4, 4, SparseArrays.getcolptr(T), rows, nonzeros(T))
+    @test_throws "whose column 2 stores row 2 twice" ldlt(Symmetric(twice, :L); alg=GenericSparseLDLt())
 end
 
 @testset "a zero pivot" begin
