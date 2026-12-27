@@ -585,6 +585,13 @@ end
     @test F.p == q
     P = sparse([0.01 1; 1 1])
     @test lu(P; alg, q = [1, 2]).p == [2, 1] && lu(P; alg, q = [1, 2], tol = 0.001).p == [1, 2]
+    # `lu!` of a matrix with that pattern keeps the order and the one block, also where it
+    # chooses another pivot
+    A2 = copy(A)
+    nonzeros(A2) .*= 2 .+ (1:nnz(A)) ./ 10
+    @test lu!(F, A2) === F && F.q == q && F.p == q && F \ (A2 * (1:5)) ≈ 1:5
+    A2[5, 5] = 0.01
+    @test lu!(F, A2).q == q && F.p != q && getfield(F, :blockptr) == [1, 6] && F \ (A2 * (1:5)) ≈ 1:5
     # `q` is given in place of an ordering, and is checked before anything is factorized
     @test_throws "pass one of them" lu(A; alg, q, ordering = :natural)
     @test_throws "`q` must be a permutation of 1:5" lu(A; alg, q = [1, 2, 3, 4])
