@@ -123,14 +123,14 @@ end
     @test factorize(V) isa QR{BigFloat,Matrix{BigFloat}} && V \ D[:, 3] ≈ D[:, 1:2] \ D[:, 3]
     @test factorize(view(A, :, 1:2)) isa SparseArrays.SparseQR{BigFloat,Int}
     # the transpose of a tall complex matrix is solved with that `qr`, which has an adjoint only
-    C = SparseMatrixCSC{ComplexF64,Int16}(sparse(ComplexF64[1 im; 2 1; 0 3im]))
-    @test (transpose(C) \ [1, 2im])::Vector{ComplexF64} ≈ transpose(Matrix(C)) \ [1, 2im]
+    C = SparseMatrixCSC{Complex,Int}(sparse(ComplexF64[1 im; 2 1; 0 3im]))
+    @test (transpose(C) \ [1, 2im])::Vector{ComplexF64} ≈ transpose(Matrix{ComplexF64}(C)) \ [1, 2im]
     # the adjoint or transpose of a rectangular one is factorized as the matrix it equals:
     # with the adjoint of the `qr` of its parent, LinearAlgebra's `/` returns too many columns
     F = factorize(R[:, 1:2]')
     @test F isa LQ{Float64,Matrix{Float64}} && F \ [1, 2] ≈ D[:, 1:2]' \ [1, 2]
     @static if COMPREHENSIVE
-        @test factorize(transpose(C)) \ [1, 2im] ≈ transpose(Matrix(C)) \ [1, 2im]
+        @test factorize(transpose(C)) \ [1, 2im] ≈ transpose(Matrix{ComplexF64}(C)) \ [1, 2im]
         B = sparse(Complex{BigFloat}[1 im; 2 1])
         @test factorize(B') isa LinearAlgebra.AdjointFactorization{Complex{BigFloat},<:SparseLU}
     end

@@ -126,16 +126,19 @@ end
     @test qr(Hermitian(sparse(BigFloat[2 1; 1 3]))) isa SparseQR{BigFloat,Int}
     X = sparse(DualNumber.([1.0 0 2; 0 3 4]))
     @test lq(X) isa AdjointFactorization{DualNumber,<:SparseQR}
-    # the built-in default, but for an abstract eltype and for the eltypes whose dense `qr`
-    # LAPACK computes, which keep the dense factorization
+    # the built-in default of every concrete eltype, those of LAPACK too, here with indices
+    # that SPQR does not take; an abstract eltype keeps the dense factorization
     default(T) = @inferred SparseArrays._defaultsolver(qr, SparseMatrixCSC{T,Int16})
-    @test default(BigFloat) === default(Float16) === default(BigInt) === GenericSparseQR()
-    @test default(Real) === default(Float64) === default(ComplexF32) === default(Int) ===
-        default(Rational{Int}) === DenseSolver()
+    @test default(BigFloat) === default(Float64) === default(ComplexF32) === default(Int) ===
+        default(Rational{Int}) === GenericSparseQR()
+    @test default(Real) === DenseSolver()
     I16 = SparseMatrixCSC{Float64,Int16}(sparse([1.0 0; 1 1; 0 1]))
-    @test qr(I16) isa LinearAlgebra.QRCompactWY{Float64,Matrix{Float64}}
-    @test qr(I16; alg=GenericSparseQR()) isa SparseQR{Float64,Int16}
-    @test_throws "alg = SparseArrays.GenericSparseQR()" rank(I16)
+    @test @inferred(qr(I16)) isa SparseQR{Float64,Int16} && rank(I16) === 2
+    @test I16 \ [1.0, 2.0, 1.0] ≈ [1, 1] && qr(I16; tol=0, ordering=:natural).prow isa Vector{Int16}
+    # integers and rationals are factorized in the floating-point type of dense `qr`
+    R16 = SparseMatrixCSC{Rational{Int},Int16}(I16)
+    @test qr(R16) isa SparseQR{Float64,Int16} && R16 \ [1, 2, 1] ≈ [1, 1]
+    @test qr(I16; alg=DenseSolver()) isa LinearAlgebra.QRCompactWY{Float64,Matrix{Float64}}
 end
 
 @testset "rank and a rank-deficient matrix" begin

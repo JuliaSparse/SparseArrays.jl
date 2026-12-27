@@ -227,7 +227,8 @@ end
 _builtinsolver(f, ::Type) = nothing
 _builtinsolver(::typeof(lu), ::Type{<:SparseMatrixCSC}) = GenericSparseLU()
 _builtinsolver(::typeof(cholesky), ::Type) = DenseSolver()
-_builtinsolver(f::typeof(qr), ::Type{MT}) where {MT} = eltype(MT) <: LapackQREltype ? DenseSolver() :
+# `GenericSparseQR` takes every concrete eltype; an abstract one has the `qr` of a dense copy
+_builtinsolver(f::typeof(qr), ::Type{MT}) where {MT} =
     solver_or_fallback(f, GenericSparseQR(), DenseSolver(), MT)
 _builtinsolver(::typeof(bunchkaufman), ::Type) = DenseSolver()
 # `solver` where it takes a matrix of type `MT`, and `fallback` otherwise
@@ -535,10 +536,10 @@ _unsolved(::typeof(ldlt), A::Symmetric{<:Complex}; kws...) =
 SparseArrays' solver that factorizes a dense copy of a sparse matrix by LinearAlgebra's
 method for a `Matrix`, and returns its factorization, such as a `Cholesky` of a `Matrix`: it
 computes `lu`, `cholesky`, `qr` and `bunchkaufman`, of any element type that those methods
-take. It is the default solver of `cholesky`, `qr` and `bunchkaufman` of a matrix that no
-other solver takes, and of a factorization with a pivoting strategy; `lq` of a matrix whose
-`qr` it computes is LinearAlgebra's `lq` of a dense copy. It does not compute `ldlt`, which
-LinearAlgebra has no method for.
+take. It is the default solver of `cholesky` and `bunchkaufman` of a matrix that no other
+solver takes, of `qr` of a matrix of an abstract element type, and of a factorization with a
+pivoting strategy; `lq` of a matrix whose `qr` it computes is LinearAlgebra's `lq` of a dense
+copy. It does not compute `ldlt`, which LinearAlgebra has no method for.
 
 The dense copy of an `m×n` matrix holds `m*n` entries, and the factorization takes the time
 of a dense one, so `alg = SparseArrays.DenseSolver()` suits a small matrix, or one whose

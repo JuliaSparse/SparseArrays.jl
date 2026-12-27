@@ -359,10 +359,9 @@ end
 # The factorizations written in Julia, of matrices that no other solver takes. They have
 # fewer columns than the solvers order, since the app does not bundle the libraries of
 # SuiteSparse.jl's orderings.
-# `qr`, of a matrix whose dense `qr` is not LAPACK's, here one of `Float16` with `Int16`
-# indices: its least-squares solution, the solution of minimum norm through `lq`, and the
-# rank. The matrix is not one of `BigFloat`, since LinearAlgebra's `norm` of a `BigFloat`
-# vector, which a reflector takes, does not trim.
+# `qr`, here of a matrix of `Float16` with `Int16` indices: its least-squares solution, the
+# solution of minimum norm through `lq`, and the rank. The matrix is not one of `BigFloat`,
+# since LinearAlgebra's `norm` of a `BigFloat` vector, which a reflector takes, does not trim.
 function generic_factorizations()
     close(x, y) = maximum(abs, x - y) < 0.01
     A = sparse(Int16[1, 2, 2, 3], Int16[1, 1, 2, 2], Float16[1, 1, 1, 1], 3, 2)

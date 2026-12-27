@@ -828,12 +828,13 @@ function rank(S::AbstractSparseMatrixCSC; tol = nothing, atol::Union{Real,Nothin
     _densedefault(solver) && _throwrankunsolved(S)
     return Int(rank(qr(S; tol)))
 end
-# a matrix whose `qr` is that of a dense copy
+# a matrix whose `qr` is that of a dense copy: one of an abstract eltype, or of a project
+# whose preference names `DenseSolver`
 @noinline _throwrankunsolved(S) =
     throw(ArgumentError(LazyString("no solver computes, for a ", typeof(S), ", the rank-revealing ",
         "`qr` factorization with a tolerance `tol` that `rank` of a sparse matrix takes. ",
-        "Call `rank(Matrix(S))`, or for a concrete element type ",
-        "`rank(qr(S; alg = SparseArrays.GenericSparseQR(), tol))`.")))
+        "Call `rank(Matrix(S))`", isconcretetype(eltype(S)) ? "" :
+        ", or convert the matrix to a concrete element type", ".")))
 
 # The default relative tolerance of `rank` where `solver` factorizes `A`: the rule of SPQR,
 # which factorizes every eltype that it takes in double precision. `sparseqr.jl` has the
