@@ -278,6 +278,16 @@ end
     Bre = [1.0 2; 0 1]
     @test_throws InexactError ldiv!(sparselu(sparse(ComplexF64[1 0; 0 im])), Bre)
     @test Bre == [1.0 2; 0 1]
+    # a solve checks before it writes: the output of `ldiv!` with a singular factorization, and
+    # that of the kernel with a right-hand side of another size, are left as they were
+    S = sparse([1.0 2; 2 4])
+    F = lu(S; alg = SparseArrays.GenericSparseLU(), check = false)
+    X = fill(7.0, 2)
+    @test_throws SingularException ldiv!(X, F, [1.0, 2.0])
+    @test X == [7.0, 7.0]
+    X = fill(7.0, 2, 3)
+    @test_throws DimensionMismatch SparseArrays.sparse_ldiv!(X, sparselu(sparse([4.0 1; 1 4])), ones(2, 2), identity)
+    @test all(==(7.0), X)
 end
 
 @testset "sparselu: permuted triangular matrices and runs of 1×1 blocks" begin
