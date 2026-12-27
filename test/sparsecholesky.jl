@@ -295,9 +295,14 @@ end
     @test_throws "`ldlt` computes" SparseArrays.sparse_factorize(cholesky, alg, Hermitian(opcount_sparse(sparse([4.0 1; 1 3]))))
     # an LDLᴴ factorization is positive definite where its `D` is positive
     @test isposdef(ldlt(definite(BigFloat))) && !isposdef(ldlt(Symmetric(triu(definite(Complex{BigFloat})))))
-    # Hermitian `\` and `factorize` keep the LU factorization
+    # Hermitian `\`, `factorize` and `det` take this factorization, and the LU factorization of
+    # a matrix that is not positive definite
     A = definite(BigFloat)
-    @test factorize(Hermitian(A)) isa SparseLU{BigFloat,Int} && factorize(A) isa SparseLU{BigFloat,Int}
+    @test factorize(Hermitian(A)) isa SparseCholesky{BigFloat,Int} && factorize(A) isa SparseCholesky{BigFloat,Int}
+    b = ones(16)
+    @test (A \ b)::Vector{BigFloat} ≈ Matrix(A) \ b && det(Symmetric(A)) ≈ det(Matrix(A))
+    N = indefinite(BigFloat)
+    @test factorize(N) isa SparseLU{BigFloat,Int} && N \ b ≈ Matrix(N) \ b
 end
 
 @testset "the tests of the interface that a solver's package runs" begin

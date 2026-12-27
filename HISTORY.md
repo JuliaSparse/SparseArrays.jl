@@ -61,7 +61,9 @@ Changes on `main` that no release branch has yet.
   matrix that is rectangular, factorize a dense copy of it by LinearAlgebra's dense methods
   and return their factorization, as for a `Matrix`; they threw. `ldlt` and `cholesky` of
   such a matrix are sparse factorizations written in Julia too, `ldlt` also for a complex
-  `Symmetric` matrix, and return a `SparseArrays.SparseCholesky`; they threw ([#999],
+  `Symmetric` matrix, and return a `SparseArrays.SparseCholesky`; they threw. `\`,
+  `factorize` and `det` take that `cholesky` for a Hermitian positive definite matrix of
+  floating-point numbers, as they take CHOLMOD's for a matrix that it factorizes ([#999],
   [#1299], [#1315], [#1329], [#1330], [#1361], [JuliaSparse/SuiteSparse.jl#104]).
 * **New:** Sparse `lu` takes `allowsingular`, as dense `lu` does, for every element type:
   with `allowsingular = true` a singular matrix is not an error, and

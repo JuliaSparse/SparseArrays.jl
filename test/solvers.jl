@@ -400,6 +400,27 @@ end
     @test det(Symmetric(sparse(Dc))) ≈ det(Dc)
 end
 
+# `\`, `factorize` and the determinants take the Cholesky factorization of a Hermitian matrix
+# from the solver that `cholesky` resolves to, here one that takes `Int32` indices only
+@testset "every caller takes the solver of `cholesky`" begin
+    D = [4.0 1 0; 1 3 1; 0 1 2]
+    A = sparse(MockFloat.(D))
+    b = [5.0, 5, 3]
+    @test SparseArrays.hermitian_solver(A) === SparseArrays.hermitian_solver(Symmetric(A)) ===
+        SparseArrays._defaultsolver(cholesky, typeof(Hermitian(A)))
+    @test cholesky(A) isa MockLU{Float64,Int32}
+    MOCK_LDIV_COLUMNS[] = 0
+    @test A \ b ≈ D \ b && MOCK_LDIV_COLUMNS[] == 1
+    @test Symmetric(A) \ [b b] ≈ D \ [b b] && MOCK_LDIV_COLUMNS[] == 2
+    @test factorize(A) isa MockLU{Float64,Int32} && factorize(Hermitian(A)) isa MockLU{Float64,Int32}
+    d, s = logabsdet(Symmetric(A))
+    @test (Float64(d), Float64(s)) == logabsdet(cholesky(A))
+    # an eltype that is not of floating-point numbers takes the LU factorization at once
+    @test SparseArrays.hermitian_solver(sparse(Rational{BigInt}.(D))) === nothing
+    @test !SparseArrays.own_default(cholesky, typeof(Hermitian(A)))
+    @test SparseArrays.own_default(lu, SparseMatrixCSC{BigFloat,Int})
+end
+
 @static if COMPREHENSIVE
 # The result types of the routes through the solvers are inferred, for every form of matrix
 # and right-hand side: every pair of a wrapper and a right-hand side, with the eltypes that
@@ -510,12 +531,6 @@ end
     @test SparseArrays._defaultsolver(lu, MT, MockSolver()) === MockSolver()
     @test SparseArrays._defaultsolver(lu, SparseMatrixCSC{ComplexF64,Int}, MockSolver()) ===
         SparseArrays._defaultsolver(lu, SparseMatrixCSC{ComplexF64,Int}, nothing)
-    # every solver that SparseArrays falls back on after those says that it is one of its own
-    BT = SparseMatrixCSC{BigFloat,Int}
-    @test all(SparseArrays.is_builtin_solver(SparseArrays._builtinsolver(f, T))
-              for f in (lu, cholesky, ldlt, qr, bunchkaufman),
-                  T in (MT, BT, SparseMatrixCSC{Float64,Int16}, Hermitian{BigFloat,BT},
-                        Symmetric{Complex{BigFloat},SparseMatrixCSC{Complex{BigFloat},Int}}))
     @static if COMPREHENSIVE
         for (key, name, msg) in (("lu", "GenericSparseLU", "must name a solver type with its module"),
                                  ("lu", 1, "must name a solver type with its module"),
@@ -531,17 +546,13 @@ end
         @test SparseArrays._defaultsolver(cholesky, HT, MockSolver()) === MockSolver()
         @test SparseArrays._defaultsolver(cholesky, HT, GenericSparseLU()) ===
             SparseArrays._defaultsolver(cholesky, HT, nothing)
-        # Hermitian `\`, `factorize` and the determinants keep `sparselu` for a matrix that
-        # only a solver of SparseArrays takes, unless the project names that solver
-        BT = Hermitian{BigFloat,SparseMatrixCSC{BigFloat,Int}}
-        @test SparseArrays.keeps_builtin_route(cholesky, BT, nothing)
-        @test !SparseArrays.keeps_builtin_route(cholesky, BT, SparseArrays.GenericSparseCholesky())
         # `factorize` refactorizes a `cholesky` that failed as LDLᵀ only where the solver of
-        # `cholesky` computes `ldlt` too, or returns a `SparseCholesky`, which holds either
+        # `cholesky` computes `ldlt` too; SparseArrays' own does not, and takes the LU
+        # factorization, which pivots
         H = Hermitian(sparse([1.0 2; 2 1]))
         @test SparseArrays.ldlt_refactorizes(MockSolver(), H)
         @test !SparseArrays.ldlt_refactorizes(DenseSolver(), H)
-        @test SparseArrays.ldlt_refactorizes(SparseArrays.GenericSparseCholesky(), H)
+        @test !SparseArrays.ldlt_refactorizes(SparseArrays.GenericSparseCholesky(), H)
     end
 end
 

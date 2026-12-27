@@ -61,7 +61,8 @@ compatibility; those are not constants, so new code uses
 `SuiteSparse.CHOLMOD`. SparseArrays loads it also while a `juliac` app is compiled, which
 bundles the libraries of the packages in its manifest only, so an app that calls the solvers
 adds SuiteSparse.jl to its project. If it cannot be loaded,
-`lu` and `\` of a square matrix take `sparselu`, whose blocks keep their natural order.
+`lu`, `cholesky` and `\` of a square matrix take the factorizations written in Julia, which
+keep the natural order.
 
 The tests here must pass whether or not SuiteSparse.jl is loaded. A test of a sparse `lu`,
 `qr`, `cholesky`, `ldlt` or `factorize` of a floating-point, integer or rational eltype, of

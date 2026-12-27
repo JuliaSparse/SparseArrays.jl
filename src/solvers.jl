@@ -223,9 +223,7 @@ function _defaultsolver(f::F, ::Type{MT}, preferred::Union{Nothing,SparseSolver}
     return solver === nothing ? _builtinsolver(f, MT) : solver
 end
 # The default solvers of SparseArrays, after SuiteSparse.jl's, a method for each
-# factorization; one without a method has none. A matrix whose default solver is one of
-# them, which `has_builtin_default` tells, keeps `sparselu` in `\`, `factorize` and `det`,
-# and takes `DenseSolver` for a pivoting strategy.
+# factorization; one without a method has none.
 _builtinsolver(f, ::Type) = nothing
 _builtinsolver(::typeof(lu), ::Type{<:SparseMatrixCSC}) = GenericSparseLU()
 _builtinsolver(f::typeof(ldlt), ::Type{MT}) where {MT} = solver_or_fallback(f, GenericSparseLDLt(), nothing, MT)
@@ -237,20 +235,16 @@ solver_or_fallback(f::F, solver::SparseSolver, fallback, ::Type{MT}) where {F,MT
     sparse_matrixtype(f, solver, MT) === nothing ? fallback : solver
 # whether `solver` is none of those that factorize a matrix as a sparse one
 _densedefault(solver) = solver === nothing || solver isa DenseSolver
-# Whether `solver` is one of SparseArrays' own, or none: each solver of SparseArrays adds a
-# method beside its type.
-is_builtin_solver(solver) = false
-is_builtin_solver(::Nothing) = true
-# whether `f` of a matrix of type `MT` has no default solver other than SparseArrays' own
-has_builtin_default(f::F, ::Type{MT}) where {F,MT} = is_builtin_solver(_defaultsolver(f, MT))
-# Whether a route that could take `f` of a matrix of type `MT` keeps the one that it takes
-# without a solver, as Hermitian `\`, `factorize` and the determinants keep `sparselu`
-# rather than take `cholesky`: the default solver of `f` is one of SparseArrays' own, or none,
-# and the project did not name it. A solver that the project names is taken by every caller,
-# one of SparseArrays too. `preferred` is the project's default solver of `f`, or `nothing`.
-keeps_builtin_route(f::F, ::Type{MT}) where {F,MT} = keeps_builtin_route(f, MT, _projectsolver(f))
-keeps_builtin_route(f::F, ::Type{MT}, preferred::Union{Nothing,SparseSolver}) where {F,MT} =
-    _takes(f, preferred, MT) === nothing && is_builtin_solver(_defaultsolver(f, MT, nothing))
+# Whether the default solver of `f` for a matrix of type `MT` is the one that SparseArrays
+# falls back on, `DenseSolver`, or none. Such a matrix takes `DenseSolver` for a pivoting
+# strategy, which a solver that chooses its own pivoting refuses, and the full matrix of a
+# `Symmetric` or `Hermitian` one is given `Int` indices where that changes the answer for
+# `lu`, see `lu_widens` in `solve.jl`. The route of `\`, `factorize` and the determinants does
+# not ask this: it takes the solver that `_defaultsolver` resolves to, whichever it is.
+function own_default(f::F, ::Type{MT}) where {F,MT}
+    solver = _defaultsolver(f, MT)
+    return solver === _builtinsolver(f, MT) || solver isa DenseSolver
+end
 
 # ---- The project's default solvers ----
 
@@ -507,7 +501,7 @@ lu(A::Union{AbstractSparseMatrixCSC,SparseMatrixCSCSubArray,AdjOrTrans{<:Any,<:S
    p::LinearAlgebra.PivotingStrategy; kws...) = _pivoted(lu, A, p; kws...)
 qr(A::SparseMaybeWrappedOrView, p::LinearAlgebra.PivotingStrategy; kws...) = _pivoted(qr, A, p; kws...)
 function _pivoted(f::F, A, p; kws...) where {F}
-    has_builtin_default(f, _solvertype(f, A)) || _throwpivoting(f, A)
+    own_default(f, _solvertype(f, A)) || _throwpivoting(f, A)
     return _densefactorize(f, A; pivot = p, kws...)
 end
 @noinline _throwpivoting(f, A) = throw(ArgumentError(LazyString("Pivoting strategies are not ",
@@ -563,7 +557,6 @@ true
 ```
 """
 struct DenseSolver <: SparseSolver end
-is_builtin_solver(::DenseSolver) = true
 sparse_matrixtype(::Union{typeof(lu),typeof(qr)}, ::DenseSolver, ::Type{MT}) where {MT<:SparseMatrixCSC} = MT
 sparse_matrixtype(::Union{typeof(cholesky),typeof(bunchkaufman)}, ::DenseSolver,
                   ::Type{MT}) where {MT<:HermOrSym{<:Any,<:SparseMatrixCSC}} = MT

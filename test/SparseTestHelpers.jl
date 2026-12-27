@@ -12,7 +12,7 @@ export COMPREHENSIVE, STD_ELTYPES, itypes, core_itypes, eachvalue, pairwise,
     NonCSCSparse, LegacyCSC, ConcatArray, KeysVector, AllBut, MockTropical, Variable, Expression, Meters,
     DualNumber, MockSolver, MockFactorization, MockLU, MockQR, MockWidening,
     MockSymmetricOrdering, MockColumnOrdering, MockMethodlessOrdering, MockKindlessOrdering,
-    MockSymmetricSolver, MockWorkspace, OneSided, Tagged, CustomType, UndefElt, Positive,
+    MockSymmetricSolver, MockWorkspace, MockFloat, OneSided, Tagged, CustomType, UndefElt, Positive,
     check_trisolve, check_scalar_broadcast, allocated_bytes,
     show_plain, show_contents,
     mismatch, fixture, fixturevec, fixturepair, fixturedense, fixturestrided, FIXTURE_SHAPES
@@ -374,6 +374,26 @@ function SparseArrays.sparse_lowrankdowndate!(F::MockLU{T,Ti}, C::SparseMatrixCS
     F.lu = LinearAlgebra.lu(Matrix(F.lu) - C * C')
     return F
 end
+
+# A floating-point type that the tests own, with the default solver of `cholesky` that they
+# give it: one that takes a matrix in `Float64` and with `Int32` indices only, whatever the
+# indices of the matrix, and returns a `MockLU` of the full matrix.
+struct MockFloat <: AbstractFloat
+    x::Float64
+end
+Base.Float64(a::MockFloat) = a.x
+Base.zero(::Type{MockFloat}) = MockFloat(0.0)
+Base.one(::Type{MockFloat}) = MockFloat(1.0)
+Base.:(==)(a::MockFloat, b::MockFloat) = a.x == b.x
+Base.promote_rule(::Type{MockFloat}, ::Type{Float64}) = Float64
+struct MockInt32Solver <: SparseArrays.SparseSolver end
+const MockFloatHermitian{Ti} = LinearAlgebra.Hermitian{MockFloat,SparseMatrixCSC{MockFloat,Ti}}
+SparseArrays.sparse_matrixtype(::typeof(LinearAlgebra.cholesky), ::MockInt32Solver, ::Type{<:MockFloatHermitian}) =
+    LinearAlgebra.Hermitian{Float64,SparseMatrixCSC{Float64,Int32}}
+SparseArrays.sparse_factorize(::typeof(LinearAlgebra.cholesky), ::MockInt32Solver, A; check::Bool = true) =
+    MockLU(SparseMatrixCSC(A))
+SparseArrays.sparse_solver_default(::typeof(LinearAlgebra.cholesky), ::Type{MockFloatHermitian{Ti}}) where {Ti} =
+    MockInt32Solver()
 
 # A workspace that holds the array `w`, which the aliasing checks of a solve see
 struct MockWorkspace{V<:AbstractArray}

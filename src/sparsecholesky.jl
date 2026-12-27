@@ -574,7 +574,6 @@ true
 ```
 """
 struct GenericSparseLDLt <: SparseSolver end
-is_builtin_solver(::GenericSparseLDLt) = true
 # a method for each wrapper: the eltype of their union is not one that inference folds
 sparse_matrixtype(::typeof(ldlt), ::GenericSparseLDLt,
                   ::Type{MT}) where {Tv,MT<:Hermitian{Tv,<:SparseMatrixCSC{Tv}}} =
@@ -637,10 +636,6 @@ true
 ```
 """
 struct GenericSparseCholesky <: SparseSolver end
-is_builtin_solver(::GenericSparseCholesky) = true
-# `factorize` refactorizes its `SparseCholesky` as LDLᵀ, though `GenericSparseLDLt` is the
-# solver of `ldlt`: a `SparseCholesky` holds either factorization
-ldlt_refactorizes(::GenericSparseCholesky, A) = true
 # The eltype of the Cholesky factorization of a matrix of the eltype `T`, which holds the
 # square roots of its numbers. A number type without a method of `sqrt`, which inference
 # tells, has no Cholesky factorization here.
@@ -851,6 +846,9 @@ function LinearAlgebra.logabsdet(F::SparseCholesky{Tv}) where {Tv}
     getfield(F, :is_ldlt) && return logabs, determinant_sign
     return logabs + logabs, one(Tv)
 end
+# `det` of the `Symmetric` or `Hermitian` matrix `A` from this factorization: the product of
+# the pivots, rather than the exponential of `logabsdet(F)`, see `_symherm_det` in `solve.jl`
+_symherm_det(A, F::SparseCholesky) = _symherm_real(A, det(F))
 # the product of `part` of the pivots, or of their squares for L Lᴴ
 function pivot_product(part::P, diagonal::Vector{Tv}, is_ldlt::Bool) where {P,Tv}
     determinant = part(one(Tv))
