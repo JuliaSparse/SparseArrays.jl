@@ -125,8 +125,8 @@ Where code lives:
   out-of-place versions, run the same loop, they share one kernel. An out-of-place method
   allocates its result and calls the in-place kernel rather than repeating its loop.
 - **Public methods are thin.** A public method checks and normalizes its arguments and
-  calls a private `_` helper; internal callers go to that helper, never to a public
-  signature.
+  calls an internal helper, one with a plain name that is neither exported nor `public`;
+  internal callers go to that helper, never to a public signature.
 
 How an operation dispatches:
 
@@ -172,6 +172,9 @@ How an operation dispatches:
   the function and argument types so it stays inferable, and look at the shape of the
   result before densifying an argument.
 - **Extend, don't shadow.** Qualify any definition that shares a Base or LinearAlgebra name.
+- **No new name starts with an underscore.** A function, type or constant is internal by
+  being neither exported nor `public`, and has a plain name that says what it is. Check
+  first that the name is not one of Base, LinearAlgebra or SparseArrays already.
 - **Dispatch narrowly.** Cross-file `Union` aliases live in one section of
   `SparseArrays.jl`; reuse LinearAlgebra's, and do not add one when an existing one fits.
   Prefer `Matrix`/`Vector` to `AbstractMatrix` where a wider signature would capture

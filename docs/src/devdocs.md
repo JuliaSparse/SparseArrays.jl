@@ -128,10 +128,6 @@ SparseArrays.sparse_ldiv!
 SparseArrays.sparse_ldiv
 SparseArrays.sparse_ldiv_widens
 SparseArrays.sparse_refactorize!
-SparseArrays.sparse_logabsdet
-SparseArrays.sparse_det
-SparseArrays.sparse_rank
-SparseArrays.sparse_rcond
 SparseArrays.SparseQ
 SparseArrays.sparse_qmul!
 SparseArrays.sparse_rmulq!
@@ -156,7 +152,7 @@ determinants of `F`, `F'` and `transpose(F)`:
 ```jldoctest solver
 julia> LinearAlgebra.issuccess(F::SmallLU) = issuccess(F.lu)
 
-julia> SparseArrays.sparse_logabsdet(F::SmallLU) = logabsdet(F.lu)
+julia> LinearAlgebra.logabsdet(F::SmallLU) = logabsdet(F.lu)
 
 julia> det(F') ≈ det(Matrix(A))
 true

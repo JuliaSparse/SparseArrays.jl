@@ -17,7 +17,8 @@
 #
 # 1. any solver: `sparse_matrixtype`, `sparse_factorize` and the keywords that solvers share;
 # 2. a factorization that is a `SparseArrays.SparseFactorization`: the solves that
-#    SparseArrays builds on `sparse_ldiv!`, and each optional hook that it defines;
+#    SparseArrays builds on `sparse_ldiv!`, each optional method that it defines, and that
+#    it defines none of the functions that SparseArrays serves from them;
 # 3. with `default = true`, what the docstring of `SparseArrays.sparse_solver_default` asks of
 #    a solver that is a default one, or that a project names as its default: `\`,
 #    `factorize`, `det` and `isposdef` of a sparse matrix call more than a solve.
@@ -85,11 +86,26 @@ _storage(A) = (S = A isa SparseMatrixCSC ? A : parent(A); (getcolptr(S), rowvals
 # with the pattern of `A`, and other values
 _scaled(A) = (S = copy(A); rmul!(nonzeros(S), 2); S)
 
-# whether `F` has a method of the hook `h` of its own, at argument `pos`, besides the method
-# for any `SparseFactorization`
+# whether `F`, the argument `pos`, has a method of `h` of its own: one that does not take any
+# `SparseFactorization` in its place, as those of SparseArrays and LinearAlgebra do
 function _hashook(h, types::Type{<:Tuple}, pos::Int = 1)
     hasmethod(h, types) || return false
-    return Base.unwrap_unionall(which(h, types).sig).parameters[pos + 1] !== SparseFactorization
+    anyF = ntuple(i -> i == pos ? SparseFactorization : fieldtype(types, i), fieldcount(types))
+    return !(Tuple{typeof(h),anyF...} <: which(h, types).sig)
+end
+
+# The functions that SparseArrays serves for `F`, `F'` and `transpose(F)` from the kernels of
+# a solver, with arrays of any kind and eltype, and of which `F` has a method of its own.
+# Such a method serves `F` with those arrays alone, and leaves the rest to throw: a solver
+# defines the kernel, `sparse_ldiv!`, `sparse_refactorize!` or `sparse_lowrankupdate!`.
+function bypassed(F::SparseFactorization{T}) where {T}
+    TF, V, M, S = typeof(F), Vector{T}, Matrix{T}, SparseMatrixCSC{T,Int}
+    calls = ((\, 1, (TF, V)), (\, 1, (TF, M)), (\, 1, (TF, S)), (/, 2, (M, TF)),
+             (ldiv!, 1, (TF, M)), (ldiv!, 2, (V, TF, V)), (ldiv!, 2, (M, TF, M)), (rdiv!, 2, (M, TF)),
+             (lu!, 1, (TF, S)), (cholesky!, 1, (TF, S)), (ldlt!, 1, (TF, S)),
+             (lowrankupdate!, 1, (TF, V)), (lowrankdowndate!, 1, (TF, V)),
+             (lowrankupdate, 1, (TF, V)), (lowrankdowndate, 1, (TF, V)))
+    return unique!(Symbol[nameof(g) for (g, pos, types) in calls if _hashook(g, Tuple{types...}, pos)])
 end
 
 """
@@ -182,7 +198,7 @@ end
     test_factorization(F::SparseArrays.SparseFactorization, A; exact = false)
 
 Test that `F`, the factorization of the matrix `A`, solves as SparseArrays builds on its
-`SparseArrays.sparse_ldiv!`, and each optional hook of the interface that it defines, in a
+`SparseArrays.sparse_ldiv!`, and each optional method of the interface that it defines, in a
 `@testset`. [`test_solver`](@ref) runs these on the factorization of its solver, and
 describes `exact`.
 """
@@ -248,13 +264,28 @@ function _test_factorization(F::SparseFactorization{T}, A::AbstractMatrix, exact
         x = F \ convert(Vector{widen(T)}, b)
         @test x isa Vector{widen(T)} && x ≈ D \ b
     end
-    if m == n && _hashook(SparseArrays.sparse_logabsdet, Tuple{typeof(F)})
+    # the solves, the refactorizations and the low-rank updates of `F` are the methods of
+    # SparseArrays, which call the kernels of the solver: it defines none of them for `F`
+    @test bypassed(F) == Symbol[]
+    # the determinants, for a solver that defines `logabsdet` of `F`, which is of a square
+    # matrix only: `det` and `logdet` of `F` are then LinearAlgebra's, unless it defines
+    # `det` too, and those of `F'` and `transpose(F)` are SparseArrays'
+    if !_hashook(logabsdet, Tuple{typeof(F)})
+        # `det` alone would leave `logdet` and `logabsdet` to throw
+        @test !_hashook(det, Tuple{typeof(F)})
+    elseif m == n
         @test det(F) ≈ det(D)
         @test det(F') ≈ det(D')
-        @test all(logabsdet(F) .≈ logabsdet(D))
+        @test all(logabsdet(F) .≈ logabsdet(D)) && logabsdet(F)[1] isa Real
+    else
+        @test_throws DimensionMismatch logabsdet(F)
     end
-    _hashook(SparseArrays.sparse_rank, Tuple{typeof(F)}) && @test rank(F) === rank(D)
-    _hashook(SparseArrays.sparse_rcond, Tuple{typeof(F)}) && @test 0 <= SparseArrays.rcond(F) <= 1
+    # the rank is an `Int`, and the solver's estimate is of `F`, `F'` and `transpose(F)`;
+    # `sparse_rank` is the name that SparseArrays keeps for the SuiteSparse.jl that Julia ships
+    (_hashook(rank, Tuple{typeof(F)}) || _hashook(SparseArrays.sparse_rank, Tuple{typeof(F)})) &&
+        @test rank(F) === rank(F') === rank(D)
+    _hashook(SparseArrays.rcond, Tuple{typeof(F)}) &&
+        @test 0 <= SparseArrays.rcond(F) == SparseArrays.rcond(F') <= 1
     # low-rank updates leave `F` as it was, and a downdate undoes an update; a solver throws
     # an `ArgumentError` for a factorization that it cannot update, such as a complex one
     C = SparseMatrixCSC{T,SparseArrays.indtype(sparse(A))}(sparse(reshape(b, m, 1)))
