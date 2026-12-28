@@ -404,13 +404,15 @@ function _test_default(alg, f, ::Type{T}, ::Type{Ti}) where {T,Ti}
         @test issuccess(F) && isposdef(F)
         @test first(logabsdet(F)) ≈ first(logabsdet(Matrix(A)))
         # a matrix that is not positive definite fails without an error, and is then
-        # refactorized as LDLᵀ, as `factorize` does
+        # refactorized as LDLᵀ, as `factorize` does where the solver computes `ldlt` too
         N = Hermitian(_indefinite(T, Ti))
         G = cholesky(N; alg, check = false)
         @test !issuccess(G) && !isposdef(G)
-        @test ldlt!(G, N; check = false) === G
-        b = convert(Vector{T}, 1:size(N, 1))
-        issuccess(G) && @test G \ b ≈ Matrix(N) \ b
+        if sparse_matrixtype(ldlt, alg, typeof(N)) !== nothing
+            @test ldlt!(G, N; check = false) === G
+            b = convert(Vector{T}, 1:size(N, 1))
+            issuccess(G) && @test G \ b ≈ Matrix(N) \ b
+        end
     elseif f === ldlt
         N = Hermitian(_indefinite(T, Ti))
         @test issuccess(ldlt(N; alg, check = false)) isa Bool

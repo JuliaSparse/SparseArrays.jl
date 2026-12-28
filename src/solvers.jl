@@ -109,7 +109,9 @@ The keywords are those of the call, without `alg`. A solver may take any, and gi
 it shares with others the same name and meaning:
 
 * `check::Bool = true`, for `lu`, `cholesky`, `ldlt` and `bunchkaufman`: whether to throw
-  when the factorization fails. With `check = false`, `issuccess(F)` tells.
+  when the factorization fails. With `check = false`, `issuccess(F)` tells. The exception
+  names, as its field `info`, the row or column of `A` at which the factorization failed,
+  not a position in the solver's own order of them, or zero where the solver does not tell.
 * `allowsingular::Bool = false`, for `lu`, as for dense `lu`: whether a singular matrix
   whose factors are finite, with zeros on the diagonal of `U`, is a success. Then
   `check = true` does not throw for it, and `issuccess(F; allowsingular = true)` is `true`.
@@ -248,7 +250,9 @@ solve, as they do with a solver that a project names:
   `lu` also for one that failed, which gives a zero determinant as a dense one does.
 - `factorize` of a Hermitian matrix that is not positive definite refactorizes its
   `cholesky` factorization `F` as LDLᵀ with `ldlt!(F, A; check = false)`, which for a
-  [`SparseArrays.SparseFactorization`](@ref) calls [`SparseArrays.sparse_refactorize!`](@ref).
+  [`SparseArrays.SparseFactorization`](@ref) calls [`SparseArrays.sparse_refactorize!`](@ref),
+  where the solver of `cholesky` computes `ldlt` of the matrix too. With a solver that does
+  not, it takes the `lu` factorization, as `\\` does.
 - `\\` solves with `F`, `F'` and, for `lu`, `transpose(F)`. That of `qr` gives the
   least-squares solution for a tall matrix, and that of its adjoint the minimum-norm solution
   for a wide one, as `lq` does.
@@ -289,6 +293,7 @@ end
 # them, which `has_builtin_default` tells, keeps `sparselu` in `\`, `factorize` and `det`.
 _builtinsolver(f, ::Type) = nothing
 _builtinsolver(::typeof(lu), ::Type{<:SparseMatrixCSC}) = GenericSparseLU()
+_builtinsolver(f::typeof(ldlt), ::Type{MT}) where {MT} = solver_or_fallback(f, GenericSparseLDLt(), nothing, MT)
 _builtinsolver(::typeof(cholesky), ::Type) = DenseSolver()
 _builtinsolver(::typeof(qr), ::Type) = DenseSolver()
 _builtinsolver(::typeof(bunchkaufman), ::Type) = DenseSolver()
@@ -588,15 +593,9 @@ end
     "pivoting. Call `", f, "` without one, or with the solver's keywords, or factorize a dense ",
     "copy with `alg = SparseArrays.DenseSolver(), pivot = ", nameof(typeof(p)), "()`.")))
 
-# `ldlt` of a matrix that no solver takes, which LinearAlgebra does not compute of a dense one
-function _unsolved(::typeof(ldlt), A::Union{SparseMatrixCSCSubArray,AdjOrTrans}; kws...)
-    S = SparseMatrixCSC(A)
-    return ldlt(S; kws...)
-end
-_unsolved(::typeof(ldlt), A; kws...) =
-    throw(ArgumentError(lazy"no solver computes the `ldlt` factorization of a $(typeof(A)). SuiteSparse.jl has one for real and complex matrices of floating-point numbers."))
-_unsolved(::typeof(ldlt), A::Symmetric{<:Complex}; kws...) =
-    throw(ArgumentError(lazy"no solver computes the `ldlt` factorization of a $(typeof(A)), which is complex symmetric. Wrap the matrix in `Hermitian` if it is Hermitian, or use `lu`."))
+# a matrix that no solver takes, one of an abstract eltype that the values stored do not narrow
+_unsolved(f, A; kws...) =
+    throw(ArgumentError(lazy"no solver computes the `$f` factorization of a $(typeof(A)), whose element type is not concrete. Convert the matrix to a concrete element type."))
 
 
 # ---- `DenseSolver` ----
@@ -811,10 +810,11 @@ without a method throws an `ArgumentError`.
   or zero where the determinant is beyond the range of its type. A solver that computes
   the determinant another way, such as the product of the pivots, which is exact for a
   rational eltype, also defines `LinearAlgebra.det(F)`. A factorization of a rectangular
-  matrix throws a `DimensionMismatch`, as `LinearAlgebra.checksquare(F)` does. One that
-  failed, where `issuccess(F)` is `false`, returns what LinearAlgebra's factorization of
-  the same kind returns, such as `(-Inf, 0)` for a singular LU factorization, or throws as
-  it throws.
+  matrix throws a `DimensionMismatch`, as `LinearAlgebra.checksquare(F)` does. A
+  factorization that pivots, such as LU, returns a zero determinant, `(-Inf, 0)`, where it
+  failed and `issuccess(F)` is `false`: its failure means a singular matrix. One that does
+  not pivot, such as Cholesky or LDLᵀ, throws its failure, which tells nothing of the
+  determinant.
 * `LinearAlgebra.rank(F)` returns as an `Int` the numerical rank of `A`, as the solver found
   it with the tolerance given to the factorization, such as the keyword `tol` of `qr`, and
   takes no keyword. A factorization that reveals the rank, such as a QR factorization

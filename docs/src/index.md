@@ -775,13 +775,15 @@ every matrix where SuiteSparse.jl is not loaded, the solvers of SparseArrays com
 |:--------------|:---------------|:-------------|
 | `lu` | UMFPACK | [`GenericSparseLU`](@ref SparseArrays.GenericSparseLU): sparse, in the element type of the matrix |
 | `cholesky` | CHOLMOD | `DenseSolver`: a dense factorization of a dense copy |
-| `ldlt` | CHOLMOD | none: it throws |
+| `ldlt` | CHOLMOD | [`GenericSparseLDLt`](@ref SparseArrays.GenericSparseLDLt): sparse, for any element type with division, also for a complex symmetric matrix |
 | `qr`, and `lq` through it | SPQR | `DenseSolver` |
 | `bunchkaufman` | none | `DenseSolver`, for every matrix |
 
 [`SparseArrays.DenseSolver`](@ref) factorizes a dense copy, which holds `m*n` entries for
 an `m×n` matrix. `rank` needs a `qr` that reveals the rank, so it throws where SPQR does
-not take the matrix.
+not take the matrix. The sparse solvers of SparseArrays reduce the fill of their factors
+with a fill-reducing ordering: AMD and COLAMD of SuiteSparse.jl, and where it is not loaded
+minimum degree orderings written in Julia.
 
 ```jldoctest
 julia> A = sparse([4.0 1 0; 1 3 1; 0 1 2]);
@@ -938,6 +940,7 @@ SparseArrays.FixedSparseVector
 
 ```@docs
 SparseArrays.GenericSparseLU
+SparseArrays.GenericSparseLDLt
 SparseArrays.DenseSolver
 SparseArrays.rcond
 SparseArrays.sparse_workspace
@@ -962,6 +965,7 @@ SparseArrays.lq(::SparseArrays.SparseMatrixCSC)
 Base.inv(::SparseArrays.AbstractSparseMatrixCSC)
 SparseArrays.sparselu
 SparseArrays.SparseLU
+SparseArrays.SparseCholesky
 ```
 
 ## [Noteworthy External Sparse Packages](@id man-sparse-external)
