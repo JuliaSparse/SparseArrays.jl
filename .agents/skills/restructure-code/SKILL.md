@@ -33,7 +33,9 @@ the trace turns up are listed separately and get their own PRs.
 
 - **Layout and moves.** Move whole top-level definitions, each with the comments above
   it, into sections that follow the dispatch, within a file or into the file that is the
-  function's home, and list each file's sections at the top. Change no line of code. Do
+  function's home, and list each file's sections at the top. Files of one kind, such as the
+  implementations of one interface, have the same sections in the same order. Change no line
+  of code. Do
   it with a script that parses the files into top-level items, places each by a rule on
   its signature, fails on an unmatched item or an unused rule, and checks that every
   non-blank line appears as often as before across the files. Put the script in the PR

@@ -178,10 +178,20 @@ const SparseOrTri{Tv,Ti} = Union{SparseMatrixCSCOrView{Tv,Ti}, SparseTriangular{
 const SparseMatrixCSCSymmHerm{Tv,Ti} = HermOrSym{Tv,<:SparseMatrixCSCOrView{Tv,Ti}}
 
 # Any form of sparse matrix that `lu`, `cholesky`, `ldlt`, `qr` and `bunchkaufman` hand to
-# a solver: a view, an adjoint or transpose, or a `Symmetric` or `Hermitian` wrapper, and
-# those with the matrix itself
-const SparseWrappedOrView{Tv} = Union{SparseMatrixCSCSubArray{Tv}, AdjOrTrans{Tv,<:SparseMatrixCSCOrSubArray},
-                                      HermOrSym{Tv,<:SparseMatrixCSCOrSubArray}}
+# a solver: a view, an adjoint or transpose, or a `Symmetric` or `Hermitian` wrapper, one of
+# the forms below that nest these, and those with the matrix itself. A triangle is solved
+# with directly, and has methods of its own.
+const SparseAdjOrTransOrView{Tv} = AdjOrTrans{Tv,<:SparseMatrixCSCOrSubArray}
+const SparseSymmHerm{Tv} = HermOrSym{Tv,<:Union{SparseMatrixCSCOrSubArray,SparseAdjOrTransOrView}}
+# A view or a transpose of a wrapper, such as the `Transpose` that the transpose of a complex
+# Hermitian matrix is, and the adjoint of that, which `B / transpose(A)` solves with
+const SparseNestedView{Tv} = SubArray{Tv,2,<:Union{SparseAdjOrTransOrView,SparseSymmHerm}}
+const SparseNestedAdjOrTrans{Tv} = AdjOrTrans{Tv,<:Union{SparseAdjOrTransOrView,SparseSymmHerm,SparseNestedView}}
+const SparseNestedWrapper{Tv} = Union{SparseNestedView{Tv}, SparseNestedAdjOrTrans{Tv}, AdjOrTrans{Tv,<:SparseNestedAdjOrTrans}}
+const SparseUpperHessenberg{Tv} = UpperHessenberg{Tv,<:SparseMatrixCSCOrSubArray}
+const SparseHessenberg{Tv} = Union{SparseUpperHessenberg{Tv}, AdjOrTrans{Tv,<:SparseUpperHessenberg}}
+const SparseWrappedOrView{Tv} = Union{SparseMatrixCSCSubArray{Tv}, SparseAdjOrTransOrView{Tv}, SparseSymmHerm{Tv},
+                                      SparseNestedWrapper{Tv}, SparseHessenberg{Tv}}
 const SparseMaybeWrappedOrView{Tv} = Union{AbstractSparseMatrixCSC{Tv}, SparseWrappedOrView{Tv}}
 
 # the lazy conjugate that the adjoint of a transpose, or the transpose of an adjoint, leaves

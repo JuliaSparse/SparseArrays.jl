@@ -27,9 +27,9 @@ const _DM_VERTICAL = 2
 # in the index type of `A`, which holds its entries and dimensions
 function _rowpattern(A::SparseMatrixCSCOrView{<:Any,Ti}) where {Ti}
     m, n = size(A)
-    rv = rowvals(A)
+    rv = getrowval(A)
     rowptr = zeros(Ti, m + 1)
-    @inbounds for j in 1:n, k in nzrange(A, j)
+    @inbounds for j in 1:n, k in getnzrange(A, j)
         rowptr[rv[k] + 1] += 1
     end
     rowptr[1] = 1
@@ -38,7 +38,7 @@ function _rowpattern(A::SparseMatrixCSCOrView{<:Any,Ti}) where {Ti}
     end
     next = rowptr[1:m]
     colind = Vector{Ti}(undef, rowptr[m + 1] - 1)
-    @inbounds for j in 1:n, k in nzrange(A, j)
+    @inbounds for j in 1:n, k in getnzrange(A, j)
         i = rv[k]
         colind[next[i]] = j
         next[i] += 1
@@ -55,7 +55,7 @@ end
 function _hopcroftkarp!(A::SparseMatrixCSCOrView, unmatched::Vector{Int}, rowmatch::Vector{Int},
                         colmatch::Vector{Int}, dist::Vector{Int}, ptr::Vector{Int},
                         queue::Vector{Int}, path::Vector{Int}, rowstack::Vector{Int})
-    rv = rowvals(A)
+    rv = getrowval(A)
     tail = 0
     @inbounds for c in unmatched
         dist[c] = 0
@@ -69,7 +69,7 @@ function _hopcroftkarp!(A::SparseMatrixCSCOrView, unmatched::Vector{Int}, rowmat
         head += 1
         d = dist[col]
         d >= limit && break
-        for k in nzrange(A, col)
+        for k in getnzrange(A, col)
             c = rowmatch[rv[k]]
             if c == 0
                 limit = d
@@ -87,11 +87,11 @@ function _hopcroftkarp!(A::SparseMatrixCSCOrView, unmatched::Vector{Int}, rowmat
     @inbounds for root in unmatched
         depth = 1
         path[1] = root
-        ptr[root] = first(nzrange(A, root))
+        ptr[root] = first(getnzrange(A, root))
         while depth > 0
             col = path[depth]
             d = dist[col]
-            stop = last(nzrange(A, col))
+            stop = last(getnzrange(A, col))
             k = ptr[col]
             row = 0
             next = 0
@@ -123,7 +123,7 @@ function _hopcroftkarp!(A::SparseMatrixCSCOrView, unmatched::Vector{Int}, rowmat
             elseif next != 0
                 depth += 1
                 path[depth] = next
-                ptr[next] = first(nzrange(A, next))
+                ptr[next] = first(getnzrange(A, next))
             else
                 dist[col] = -1
                 depth -= 1
@@ -148,13 +148,13 @@ end
 # O(sqrt(n) * nnz) time in the worst case.
 function _maxmatching(A::SparseMatrixCSCOrView)
     m, n = size(A)
-    rv = rowvals(A)
+    rv = getrowval(A)
     rowmatch = zeros(Int, m)
     colmatch = zeros(Int, n)
     unmatched = Int[]
     # a stored diagonal entry is matched first, which keeps what symmetry the pattern has
     @inbounds for j in 1:min(m, n)
-        r = nzrange(A, j)
+        r = getnzrange(A, j)
         k = searchsortedfirst(rv, j, first(r), last(r), Forward)
         if k <= last(r) && rv[k] == j
             rowmatch[j] = j
@@ -163,7 +163,7 @@ function _maxmatching(A::SparseMatrixCSCOrView)
     end
     @inbounds for j in 1:n
         colmatch[j] == 0 || continue
-        r = nzrange(A, j)
+        r = getnzrange(A, j)
         k = first(r)
         while k <= last(r) && rowmatch[rv[k]] != 0
             k += 1
@@ -225,7 +225,7 @@ function _strongblocks!(rowblock::Vector{Int}, colblock::Vector{Int}, A::SparseM
                         rowmatch::Vector{Int}, colmatch::Vector{Int}, rowpart::Vector{Int},
                         colpart::Vector{Int}, nb::Int)
     n = size(A, 2)
-    rv = rowvals(A)
+    rv = getrowval(A)
     # the column a row leads to, 0 outside the square part: one load per entry instead of two
     target = Vector{Int}(undef, length(rowmatch))
     @inbounds for i in eachindex(target)
@@ -246,12 +246,12 @@ function _strongblocks!(rowblock::Vector{Int}, colblock::Vector{Int}, A::SparseM
         (colpart[root] == _DM_SQUARE && index[root] == 0) || continue
         count += 1
         index[root] = low[root] = count
-        ptr[root] = first(nzrange(A, root))
+        ptr[root] = first(getnzrange(A, root))
         open[nopen += 1] = root
         path[npath += 1] = root
         while npath > 0
             c = path[npath]
-            stop = last(nzrange(A, c))
+            stop = last(getnzrange(A, c))
             k = ptr[c]
             lowc = low[c]
             descended = false
@@ -263,7 +263,7 @@ function _strongblocks!(rowblock::Vector{Int}, colblock::Vector{Int}, A::SparseM
                 if iw == 0
                     count += 1
                     index[w] = low[w] = count
-                    ptr[w] = first(nzrange(A, w))
+                    ptr[w] = first(getnzrange(A, w))
                     open[nopen += 1] = w
                     path[npath += 1] = w
                     descended = true
@@ -351,7 +351,7 @@ end
 # `nh`, `ns` and `nv` the number of horizontal, square and vertical blocks, in that order.
 function _btfperm(A::SparseMatrixCSCOrView)
     m, n = size(A)
-    rv = rowvals(A)
+    rv = getrowval(A)
     rowmatch, colmatch = _maxmatching(A)
     rowpart = fill(_DM_SQUARE, m)
     colpart = fill(_DM_SQUARE, n)
@@ -368,7 +368,7 @@ function _btfperm(A::SparseMatrixCSCOrView)
     anyhorizontal = !isempty(work)
     @inbounds while !isempty(work)
         j = pop!(work)
-        for k in nzrange(A, j)
+        for k in getnzrange(A, j)
             i = rv[k]
             rowpart[i] == _DM_SQUARE || continue
             rowpart[i] = _DM_HORIZONTAL
@@ -391,9 +391,9 @@ function _btfperm(A::SparseMatrixCSCOrView)
     if anyhorizontal || anyvertical
         colptr = Vector{Int}(undef, n + 1)
         @inbounds for j in 1:n
-            colptr[j] = first(nzrange(A, j))
+            colptr[j] = first(getnzrange(A, j))
         end
-        colptr[n + 1] = n == 0 ? 1 : last(nzrange(A, n)) + 1
+        colptr[n + 1] = n == 0 ? 1 : last(getnzrange(A, n)) + 1
         rowptr, colind = _rowpattern(A)
         @inbounds while !isempty(work)
             i = pop!(work)

@@ -46,6 +46,12 @@ the values a test runs over, the guard goes on the values, not around a copy of 
   the test relies on (positive definite, full rank, an off-diagonal entry) is guaranteed,
   and assert the property when the test depends on it. Randomness stays, seeded, only
   where it is the point: random constructors, sorting and permutation, a stress loop.
+- **Cover the forms of the operands, not random values.** What breaks in this package is
+  dispatch: a view, an adjoint of a view, the transpose of a complex Hermitian matrix, a
+  triangle, a fixed pattern or another package's array type that reaches no method, the wrong
+  one, or a generic one. Walk the shared tables of forms for each operand of a function, in
+  comprehensive mode, with one representative form in standard mode, rather than list a few
+  in each testset. Add a form that is missing to the table, so that every suite gains it.
 - **A testset owns its inputs.** Build them inside the testset. Arrays in module-level
   variables can be written by any testset, so what a later one sees depends on order,
   which also changes when a testset is guarded.
@@ -54,6 +60,8 @@ the values a test runs over, the guard goes on the values, not around a copy of 
 
 ## Compile time
 
+- Lay a suite out in sections with a list of them at the top, in the order of the source file
+  it tests, so that a missing case shows as a missing entry of its section.
 - Prefer a subset to a full Cartesian grid, which is worth its compile time only over two
   short dimensions. Cover every value of every dimension, or every pair of values across
   dimensions, and add the corner cases by name: empty, stored zeros, a missing diagonal,
@@ -79,6 +87,9 @@ the values a test runs over, the guard goes on the values, not around a copy of 
 - Do not add an assertion that an existing loop already makes for the same kernel path.
 - A method that exists only for speed needs a test proving it is dispatched to, such as an
   operation count, not only a comparison with dense, which passes on the fallback too.
+- A generic dense fallback gives the right values too. Prove that a form does not take one by
+  what it costs: on a matrix with few entries in each column, bound the allocation of the call
+  well below that of a dense copy.
 - After an expected throw, assert that the destination is unchanged.
 - No wall-clock assertions. An allocation bound proves constancy, not zero.
 - Match `@test_throws` messages loosely, because Base rewords errors.

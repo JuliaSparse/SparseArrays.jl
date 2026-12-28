@@ -9,17 +9,18 @@ module SparseTestHelpers
 export COMPREHENSIVE, STD_ELTYPES, itypes, core_itypes, eachvalue, pairwise,
     same_pattern, exact_equal, WrappedSparseVector, OpCount, mulcount, eqcount,
     opcount_sparse, CountedReads, hasunionlocal, quaternion_type, SimpleSMatrix,
-    NonCSCSparse, LegacyCSC, ConcatArray, KeysVector, AllBut, MockTropical, Variable, Expression, Meters,
+    NonCSCSparse, LegacyCSC, ForeignCSC, ConcatArray, KeysVector, AllBut, MockTropical, Variable, Expression, Meters,
     DualNumber, MockSolver, MockFactorization, MockLU, MockQR, MockWidening,
     MockSymmetricOrdering, MockColumnOrdering,
     MockSymmetricSolver, MockWorkspace, OneSided, Tagged, CustomType, UndefElt, Positive,
     check_trisolve, check_scalar_broadcast, allocated_bytes, MockVersionSolver,
     show_plain, show_contents,
     mismatch, fixture, fixturevec, fixturepair, fixturedense, fixturestrided, FIXTURE_SHAPES,
-    mockfactorization
+    mockfactorization, sparseforms, rhsforms, failingforms
 
 using Test
-using LinearAlgebra: LinearAlgebra
+using LinearAlgebra: LinearAlgebra, Diagonal, Hermitian, LowerTriangular, Symmetric, Tridiagonal,
+    UnitLowerTriangular, UnitUpperTriangular, UpperHessenberg, UpperTriangular
 using SparseArrays: SparseArrays, SparseMatrixCSC, SparseVector, AbstractSparseMatrix,
     AbstractSparseMatrixCSC, AbstractSparseVector, FixedSparseCSC, FixedSparseVector,
     getcolptr, getrowval, getnzval, rowvals, nonzeros, nonzeroinds
@@ -232,6 +233,21 @@ SparseArrays.getcolptr(S::LegacyCSC) = getcolptr(S.A)
 SparseArrays.rowvals(S::LegacyCSC) = getrowval(S.A)
 SparseArrays.nonzeros(S::LegacyCSC) = getnzval(S.A)
 
+# A CSC matrix type from another package, with the accessors that a subtype implements.
+# `ForeignCSC(S, wrap)` stores the arrays that `wrap` makes of those of `S`.
+struct ForeignCSC{Tv,Ti,I<:AbstractVector{Ti},V<:AbstractVector{Tv}} <: AbstractSparseMatrixCSC{Tv,Ti}
+    size::Tuple{Int,Int}
+    colptr::I
+    rowval::I
+    nzval::V
+end
+ForeignCSC(S::SparseMatrixCSC, wrap = identity) =
+    ForeignCSC(size(S), wrap(getcolptr(S)), wrap(getrowval(S)), wrap(getnzval(S)))
+Base.size(S::ForeignCSC) = S.size
+SparseArrays.getcolptr(S::ForeignCSC) = S.colptr
+SparseArrays.getrowval(S::ForeignCSC) = S.rowval
+SparseArrays.getnzval(S::ForeignCSC) = S.nzval
+
 # An array type from another package that owns the `vcat`/`hcat`/`hvcat` of its own
 # arrays with anything.
 struct ConcatArray{T,N} <: AbstractArray{T,N}
@@ -260,6 +276,97 @@ Base.parent(k::KeysVector) = k.parent
 struct AllBut; i::Int; end
 Base.to_indices(A, inds, I::Tuple{AllBut,Vararg}) =
     (setdiff(inds[1], I[1].i), to_indices(A, Base.tail(inds), Base.tail(I))...)
+
+# The forms of operand that a function of a sparse matrix takes, by name. A suite walks them
+# all with `failingforms`, rather than a selection of its own, so that a form that a function
+# does not take, or takes for another matrix, shows, and a new form is added in one place.
+#
+# `sparseforms(S)`: the square `S` in every type of matrix that stores one of its own, every
+# view, and every wrapper of LinearAlgebra, one and two levels deep. Not all of them stand
+# for `S`: a triangle, or `Symmetric(S)`, is another matrix, which `Matrix` gives. With
+# `hermitian = true`, for a Hermitian `S`, only those that are Hermitian matrices too.
+function sparseforms(S::SparseMatrixCSC{Tv}; hermitian::Bool = false) where {Tv}
+    n = size(S, 2)
+    adj, tra = copy(S'), copy(transpose(S))
+    forms = Pair{String,AbstractMatrix{Tv}}[
+        "SparseMatrixCSC" => S, "Int32 indices" => SparseMatrixCSC{Tv,Int32}(S),
+        "fixed" => SparseArrays.fixed(copy(S)), "another CSC type" => ForeignCSC(S),
+        "another CSC type, of views" => ForeignCSC(S, x -> view(x, :)),
+        # views
+        "view of columns" => view(S, :, 1:n), "view of listed columns" => view(S, :, collect(1:n)),
+        "view of rows" => view(S, 1:n, :), "view of listed rows" => view(S, collect(1:n), :),
+        "view of a fixed matrix" => view(SparseArrays.fixed(copy(S)), :, 1:n),
+        # adjoints and transposes
+        "adjoint" => adj', "transpose" => transpose(tra), "adjoint of a view" => view(adj, :, 1:n)',
+        "transpose of a view of rows" => transpose(view(tra, 1:n, :)),
+        "adjoint of a fixed matrix" => SparseArrays.fixed(copy(adj))',
+        "transpose of an adjoint" => transpose(S'), "view of an adjoint" => view(adj', 1:n, 1:n),
+        # `Hermitian`, and what it wraps and is wrapped in
+        "Hermitian" => Hermitian(S), "Hermitian, lower" => Hermitian(S, :L),
+        "Hermitian of a view" => Hermitian(view(S, :, 1:n)),
+        "Hermitian of a fixed matrix" => Hermitian(SparseArrays.fixed(copy(S)), :L),
+        "Hermitian of an adjoint" => Hermitian(adj'), "Hermitian of a transpose" => Hermitian(transpose(tra), :L),
+        "transpose of a Hermitian" => transpose(Hermitian(S)), "view of a Hermitian" => view(Hermitian(S), 1:n, 1:n)]
+    # a complex `Symmetric` matrix is not Hermitian
+    hermitian && !(Tv <: Real) || append!(forms, [
+        "Symmetric" => Symmetric(S), "Symmetric, lower" => Symmetric(S, :L),
+        "Symmetric of a view" => Symmetric(view(S, :, 1:n)), "Symmetric of an adjoint" => Symmetric(adj'),
+        "adjoint of a Symmetric" => Symmetric(S)', "view of a Symmetric" => view(Symmetric(S, :L), 1:n, 1:n)])
+    hermitian || append!(forms, [
+        "UpperTriangular" => UpperTriangular(S), "LowerTriangular" => LowerTriangular(S),
+        "UnitUpperTriangular" => UnitUpperTriangular(S), "UnitLowerTriangular" => UnitLowerTriangular(S),
+        "UpperTriangular of a view" => UpperTriangular(view(S, :, 1:n)),
+        "UpperTriangular of an adjoint" => UpperTriangular(adj'), "UpperHessenberg" => UpperHessenberg(S)])
+    return forms
+end
+
+# `rhsforms(B)`: the `n×2` dense matrix `B` as every form of right-hand side of a solve or
+# operand of a product with `n` rows: `dense` ones, for which the result is dense, and
+# `sparse` ones, for which that of a solve is sparse.
+function rhsforms(B::Matrix{T}) where {T}
+    n = size(B, 1)
+    padded = zeros(T, 2n, 2)
+    padded[1:n, :] = B
+    spaced = zeros(T, 2n, 4)
+    spaced[1:2:end, 1:2:end] = B
+    S = SparseMatrixCSC(B)
+    W = [S S S][:, 1:n]     # square, for the wrappers
+    dense = Pair{String,AbstractVecOrMat}[
+        "Vector" => B[:, 1], "Matrix" => B, "Matrix of integers" => [i + j for i in 1:n, j in 1:2],
+        "range" => 1:n, "BitVector" => isodd.(1:n),
+        "strided view" => view(padded, 1:n, :), "view that is not contiguous" => view(spaced, 1:2:2n, 1:2:4),
+        "view of a column" => view(B, :, 1), "view of listed columns" => view(B, :, [2, 1]),
+        "view of reversed columns" => view(B, :, 2:-1:1), "adjoint" => copy(B')',
+        "transpose" => transpose(copy(transpose(B))), "reshaped" => reshape(view(B, :, :), n, :),
+        "Symmetric" => Symmetric(Matrix(W)), "UpperTriangular" => UpperTriangular(Matrix(W)), "Diagonal" => Diagonal(B[:, 1]),
+        "Tridiagonal" => Tridiagonal(B[2:n, 1], B[:, 1], B[2:n, 2])]
+    sparse = Pair{String,AbstractVecOrMat}[
+        "SparseVector" => S[:, 1], "view of a sparse column" => view(S, :, 1), "view of a SparseVector" => view(S[:, 1], 1:n),
+        "fixed SparseVector" => SparseArrays.fixed(S[:, 1]), "SparseMatrixCSC" => S,
+        "Int32 indices" => SparseMatrixCSC{T,Int32}(S), "fixed" => SparseArrays.fixed(copy(S)),
+        "another CSC type" => ForeignCSC(S),
+        "another CSC type, of views" => ForeignCSC(S, x -> view(x, :)),
+        "view of sparse columns" => view(S, :, [2, 1]), "view of sparse rows" => view(S, 1:n, :),
+        "sparse adjoint" => copy(S')', "sparse transpose" => transpose(copy(transpose(S))),
+        "adjoint of a sparse view" => view(copy(S'), :, 1:n)', "sparse Symmetric" => Symmetric(W),
+        "sparse Hermitian" => Hermitian(W, :L), "sparse UpperTriangular" => UpperTriangular(W),
+        "sparse UnitLowerTriangular" => UnitLowerTriangular(W), "sparse UpperHessenberg" => UpperHessenberg(W)]
+    return (; dense, sparse)
+end
+
+# the names of the `forms` for which `check` is not true, or throws, with what it throws
+function failingforms(check, forms)
+    failing = String[]
+    for (name, A) in forms
+        result = try
+            check(A)
+        catch e
+            sprint(showerror, e; context = :limit => true)
+        end
+        result === true || push!(failing, result === false ? name : string(name, ": ", result))
+    end
+    return failing
+end
 
 # A semiring eltype whose `zero` is not the additive identity of its field.
 struct MockTropical{T} <: Number
@@ -362,10 +469,14 @@ MockLU(A::SparseMatrixCSC{T,Ti}) where {T,Ti} =
     (F = LinearAlgebra.lu(Matrix(A)); MockLU{T,Ti,typeof(F)}(F))
 Base.size(F::MockLU) = size(F.lu)
 LinearAlgebra.aliasparts(F::MockLU) = LinearAlgebra.aliasparts(F.lu)
+# the columns of the right-hand side of the last solve with a `MockLU`
+const MOCK_LDIV_COLUMNS = Ref(0)
+export MOCK_LDIV_COLUMNS
 function SparseArrays.sparse_ldiv!(X::StridedVecOrMat{T}, F::MockLU{T}, B::StridedVecOrMat{T}, op) where {T}
     size(X) == size(B) && (X === B || !Base.mightalias(X, B)) &&
         all(Y -> (size(Y, 1) <= 1 || stride(Y, 1) == 1) &&
             (size(Y, 2) <= 1 || stride(Y, 2) >= size(Y, 1)), (X, B)) || error("not the arrays promised")
+    MOCK_LDIV_COLUMNS[] = size(B, 2)
     X === B || copyto!(X, B)
     return LinearAlgebra.ldiv!(op(F.lu), X)
 end

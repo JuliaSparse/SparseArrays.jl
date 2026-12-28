@@ -33,7 +33,7 @@ Changes on `main` that no release branch has yet.
   `F \ B`. A CHOLMOD solve returns the eltype that a dense factorization gives, such as
   `Float64` for a `Float32` factorization and a `Float64` right-hand side, which gave
   `Float32`, and a `qr` solve of a `BigFloat` right-hand side returns `BigFloat`, which gave
-  `Float64` ([#1244], [#1257], [#1259], [#1260], [#1283], [#1306]).
+  `Float64` ([#1244], [#1257], [#1259], [#1260], [#1283], [#1306], [#1361]).
 * **Faster:** The package image holds native code for `show`, `\`, products, broadcast,
   concatenation and `sprand` of sparse `Float64` and `ComplexF64` arrays, so their first
   call compiles less ([#1103]).
@@ -60,7 +60,7 @@ Changes on `main` that no release branch has yet.
   takes, such as one of `BigFloat` or of dual numbers, and `factorize` and `\` of such a
   matrix that is rectangular, factorize a dense copy of it by LinearAlgebra's dense methods
   and return their factorization, as for a `Matrix`; they threw ([#999], [#1299], [#1315],
-  [JuliaSparse/SuiteSparse.jl#104]).
+  [#1361], [JuliaSparse/SuiteSparse.jl#104]).
 * **New:** Sparse `lu` takes `allowsingular`, as dense `lu` does, for every element type:
   with `allowsingular = true` a singular matrix is not an error, and
   `issuccess(F; allowsingular = true)` is `true` for it. A keyword that the solver of `lu`,
@@ -68,8 +68,17 @@ Changes on `main` that no release branch has yet.
   takes, instead of a `MethodError` ([#1289], [JuliaSparse/SuiteSparse.jl#101]).
 * **Changed:** `\` and `/` with a sparse matrix, or a factorization of one from `lu`,
   `cholesky` or `qr`, and a sparse right-hand side return a sparse solution instead of a
-  dense one, and a `Symmetric` or `Hermitian` sparse matrix no longer throws there ([#999],
-  [#1263], [#1283]).
+  dense one, and a `Symmetric` or `Hermitian` sparse matrix no longer throws there. `\` and
+  `factorize` of a view of a sparse matrix give what they give for the matrix it equals: a
+  rectangular view no longer throws, a `Float32` view is solved in `Float32`, and
+  `factorize` returns a sparse factorization for a banded view too. So do these and the
+  factorizations for a wrapper of a wrapper, such as `transpose(Hermitian(A))` or
+  `Symmetric(A')`, and for an `UpperHessenberg` one, which went to generic dense methods or
+  threw ([#999], [#1263],
+  [#1283], [#1361]).
+* A matrix of any `AbstractSparseMatrixCSC` type that defines the three storage accessors
+  works in every factorization and solve, without a copy where it stores `Vector`s. `Matrix`,
+  `btfperm`, `sprank` and `\` with a sparse right-hand side threw a `MethodError` ([#1361]).
 * **Changed:** `det`, `logdet` and `logabsdet` of a sparse matrix of `Float16`, `Float32` or
   their complex types return the eltype of the matrix, as for a dense one. They returned
   double precision unless the matrix was triangular ([#1271]).
@@ -78,14 +87,16 @@ Changes on `main` that no release branch has yet.
   `sparselu` an ordering as `ordering`. A project chooses the default solver of each
   factorization with a preference of SparseArrays, which `\`, `factorize` and the
   determinants take too. `SparseArrays.GenericSparseLU`, which
-  computes `sparselu`, is the solver of `lu` for a matrix that no other solver takes, and
+  computes `sparselu`, is the solver of `lu` for a matrix that no other solver takes, with
+  the order of the columns as `q` if the caller gives one, and
   `SparseArrays.DenseSolver`, which factorizes a dense copy, that of `cholesky`, `qr` and
-  `bunchkaufman`.
+  `bunchkaufman`. `lu!` factorizes another matrix in a `SparseArrays.SparseLU`, and keeps
+  its block form, ordering and pivots for a matrix with the same pattern.
   `rank` works for the transpose of a sparse factorization,
   `SparseArrays.rcond` gives a solver's own estimate of the reciprocal condition number, and
   `SparseArrays.sparse_workspace(F)` gives the workspace with which `ldiv!` and `rdiv!` solve
   without allocating, for a factorization of any solver ([#1278], [#1279], [#1290], [#1303],
-  [#1304], [#1306], [#1307], [#1311], [#1318], [#1322]).
+  [#1304], [#1306], [#1307], [#1311], [#1318], [#1322], [#1361]).
 * **New:** `rank` of a sparse matrix takes `atol` and `rtol`, as dense `rank` does, with a
   tolerance measured on the norms of columns rather than on singular values ([#1309]).
 * **Changed:** `rank` and `cond` of a view, an adjoint or transpose, or a `Symmetric` or
@@ -1106,6 +1117,7 @@ Released with Julia v1.0.0 on 2018-08-08. SuiteSparse 4.4.5.
 [#1316]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1316
 [#1318]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1318
 [#1322]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1322
+[#1361]: https://github.com/JuliaSparse/SparseArrays.jl/pull/1361
 [JuliaLang/julia#24980]: https://github.com/JuliaLang/julia/pull/24980
 [JuliaLang/julia#28242]: https://github.com/JuliaLang/julia/pull/28242
 [JuliaLang/julia#28469]: https://github.com/JuliaLang/julia/pull/28469

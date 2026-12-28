@@ -124,8 +124,13 @@ Where code lives:
 
 - **One home per function.** A function lives in the file for its area, together with
   its relatives: the in-place and out-of-place forms, the vector and matrix methods, and
-  the methods on views and on adjoint and transpose wrappers. A file lists its sections,
-  in dispatch order, at the top.
+  the methods on views and on adjoint and transpose wrappers.
+- **One layout per file.** A file opens as `matmul.jl` does: what it holds, the names of
+  its kernels and what they mean, and `# Sections, in order:` with a line `# - Title` for
+  each, in dispatch order. Each section begins with `# ---- Title ----`. The files of the
+  factorizations have one order: the factorization, the solver, its analysis and orderings,
+  the numeric factorization, refactorization, products with `Q`, solves, determinant. The
+  test suites of the factorizations are laid out in the same way.
 - **One loop per algorithm.** When the vector and matrix versions, or the in-place and
   out-of-place versions, run the same loop, they share one kernel. An out-of-place method
   allocates its result and calls the in-place kernel rather than repeating its loop.
@@ -144,6 +149,11 @@ How an operation dispatches:
 - **The long tail goes through a copy.** A rare operand form is copied once, in O(nnz),
   into the form an existing kernel takes. A dedicated kernel stays only where a
   measurement shows it beats the copy on the common cases.
+- **No generic dense fallbacks.** No form of a sparse operand reaches LinearAlgebra's methods
+  for any matrix, which index it one element at a time or factorize a dense copy, for the
+  same result. A form without a method of its own joins the union of those that are copied
+  (`SparseCopiedForm` in `solve.jl`). A dense copy is made only where the caller asks, with
+  `alg = SparseArrays.DenseSolver()`.
 - **One operation, one set of semantics.** Every route of an operation gives the same
   stored zeros, index type, results for special values and coefficients, and errors.
   When two routes disagree, send both to one kernel rather than patching each.
@@ -167,8 +177,13 @@ How an operation dispatches:
 - **Never infer structure from `nnz`.** Stored zeros are the recurring trap; walk the column.
 - **Use the storage accessors** (`getnzval`, `getrowval`, `getcolptr`, `nzrange`, `parent`;
   `nonzeros`, `nonzeroinds`), never fields, never indexed `setindex!` into a pattern you
-  already know, never `findnz` to materialize.
-- **Follow dense semantics** where sparse behaviour is in doubt: shapes, promotion,
+  already know, never `findnz` to materialize. A kernel, a solver's too, takes any
+  `AbstractSparseMatrixCSC` and reads it through `getcolptr`, `getrowval` and `getnzval`, the
+  only accessors that a subtype has to define: it may have no `rowvals` or `nonzeros`, and the
+  arrays need not be `Vector`s.
+- **Follow dense semantics**: the correct result, which agrees with that of the dense array,
+  comes before the one that an older release gave, and a change to it is listed in the
+  history. That holds for shapes, promotion,
   aliasing, NaN and signed zeros. Products and solves follow the dense factor: sparse
   times dense is dense, sparse times a banded structured type stays sparse, and a solve
   with a sparse matrix returns sparse for a sparse right-hand side and dense for a dense
@@ -209,6 +224,10 @@ How an operation dispatches:
   `@compiler_options optimize=0`. It holds the guard `COMPREHENSIVE`, the type sets,
   the fixtures, the comparison `mismatch`, the grid helpers, and every type a test
   defines.
+- `sparseforms`, `rhsforms` and `failingforms` of that module are the tables of every wrapper,
+  view and array type that an operand comes in, and the check that walks them. The suite of a
+  function that takes sparse operands walks them for each argument, and for the solves the
+  allocation too, as a dense fallback gives the right values.
 - `issues.jl` is the issue suite. `ambiguous.jl` and `aqua.jl` run only when named, and load Aqua through
   `with_aqua` so a failure leaves Base CI's worker usable.
 - Placement: triangular products and solves in `triangular.jl`; all concatenation in

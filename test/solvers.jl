@@ -1,16 +1,31 @@
 # This file is a part of Julia. License is MIT: https://julialang.org/license
 
 module SolverTests
+# The interface that solvers plug into, with solvers and factorizations of the tests' own, and
+# what every sparse factorization shares through it: the solves, the determinants, `Q`, and
+# the forms of matrix and right-hand side that they take.
+#
+# Sections, in order:
+# - The matrix that a solver is handed
+# - The default solver
+# - Solving with a factorization
+# - Forms of the operands
+# - The tests of the interface
 
 using Test
 using SparseArrays
 using SparseArrays: DenseSolver, GenericSparseLU, SparseLU, fixed, sparse_matrixtype, sparse_solver_default, sparselu
 using LinearAlgebra
 include("testhelpers.jl")
+
 # the tests that a package runs on its own solver, which define a module
 isdefined(Main, :SolverInterfaceTests) ||
     Base.include(Main, joinpath(@__DIR__, "SolverInterfaceTests.jl"))
+
 using Main.SolverInterfaceTests
+
+
+# ---- The matrix that a solver is handed ----
 
 # SuiteSparse.jl has methods of its own for a `SparseMatrixCSC` and for some wrappers of one,
 # which do not take `alg`. Every matrix here is one that they leave to SparseArrays.
@@ -69,24 +84,24 @@ using Main.SolverInterfaceTests
         @test lu(A32; alg=MockSolver()).A isa SparseMatrixCSC{Float64,Int32}
         # an abstract eltype is narrowed to the values stored
         Aany = SparseMatrixCSC{Any,Int}(A)
-        @test lu(Aany; alg=MockSolver()).A isa S
+        @test lu(Aany; alg=MockSolver()).A isa S && qr(Aany; alg=MockSolver()).A isa S
+        @test cholesky(Aany; alg=MockSolver()).A isa Hermitian{Float64,S}
+        @test det(Symmetric(SparseMatrixCSC{Real,Int}(A))) ≈ det(D)
         # the solver reads the matrix of the caller where that has the type it takes
         B = SparseMatrixCSC{BigFloat,Int}(A)
         @test SparseArrays._solvermatrix(typeof(B), B) === B
     end
-end
-
-@testset "default solvers by tier" begin
-    S = SparseMatrixCSC{Float64,Int}
-    M = SparseMatrixCSC{Meters,Int}
-    # the solver of a library is the default for every matrix that it takes, after the solver
-    # of the package that defines the eltype, which the library's also takes, and before
-    # SparseArrays' own, which this factorization has none of
-    @test @inferred(SparseArrays._defaultsolver(mockfactorization, S)) === MockSolver()
-    @test @inferred(SparseArrays._defaultsolver(mockfactorization, M)) === MockSymmetricSolver()
-    @test @inferred(SparseArrays._defaultsolver(mockfactorization, SparseMatrixCSC{ComplexF64,Int})) === nothing
-    # the project's solver comes before both
-    @test SparseArrays._defaultsolver(mockfactorization, M, MockSolver()) === MockSolver()
+    # a matrix of another CSC type is not copied either: a solver gets a `SparseMatrixCSC` that
+    # shares its arrays if they are `Vector`s, and otherwise, if it reads the matrix through
+    # its accessors, the matrix as it is
+    C, V = ForeignCSC(A), ForeignCSC(A, x -> view(x, :))
+    MT = sparse_matrixtype(lu, GenericSparseLU(), typeof(A))
+    @test (@inferred SparseArrays._solvermatrix(MT, V)) === V
+    for T in (MT, typeof(A))
+        M = @inferred SparseArrays._solvermatrix(T, C)
+        @test M isa SparseMatrixCSC && M == A && SparseArrays.getnzval(M) === SparseArrays.getnzval(C)
+    end
+    @test lu(V; alg=MockSolver()).A isa S
 end
 
 @testset "a matrix that the solver does not take" begin
@@ -117,8 +132,17 @@ end
     @test F isa QR{BigFloat,Matrix{BigFloat}} && F.R == qr(D[:, 1:2]).R
     F = @inferred lq(A[1:2, :])
     @test F isa LQ{BigFloat,Matrix{BigFloat}} && F.L == lq(D[1:2, :]).L
-    F = @inferred lu(A, RowMaximum())
+    F = @inferred lu(A; alg=DenseSolver(), pivot=RowMaximum())
     @test F isa LU{BigFloat,Matrix{BigFloat}} && F.factors == lu(D, RowMaximum()).factors
+    # a positional pivoting strategy does not make a dense copy that was not asked for
+    @test_throws "factorize a dense copy with `alg = SparseArrays.DenseSolver(), pivot = RowMaximum()`" lu(A, RowMaximum())
+    # a view is factorized, and solved with, as the matrix it stands for; LinearAlgebra's
+    # method would ask for the `qr` with column pivoting
+    V = view(A, :, 1:2)
+    @test factorize(V) isa QR{BigFloat,Matrix{BigFloat}} && V \ D[:, 3] ≈ D[:, 1:2] \ D[:, 3]
+    # the transpose of a tall complex matrix is solved with that `qr`, which has an adjoint only
+    C = sparse(Complex{BigFloat}[1 im; 2 1; 0 3im])
+    @test (transpose(C) \ [1, 2im])::Vector{Complex{BigFloat}} ≈ transpose(Matrix(C)) \ [1, 2im]
     # an index type that no solver takes, in which the LQ factorization of the sparse matrix
     # itself could not be solved with
     W = SparseMatrixCSC{Float64,Int16}(sparse([1.0 0 2; 0 3 4]))
@@ -136,13 +160,13 @@ end
         @test_throws "DenseSolver does not compute the `ldlt`" ldlt(S; alg=DenseSolver())
         @test_throws "computes without keywords, not `tol`" qr(S; alg=DenseSolver(), tol=0.1)
         @test_throws "`DenseSolver` takes the keywords `check`, `pivot` and `tol`" cholesky(A; tol=0.1, shift=1)
-        @test cholesky(A, RowMaximum(); tol=0.0) isa CholeskyPivoted{BigFloat,Matrix{BigFloat}}
+        @test cholesky(A; alg=DenseSolver(), pivot=RowMaximum(), tol=0.0) isa CholeskyPivoted{BigFloat,Matrix{BigFloat}}
         R = sparse(BigFloat[1 2; 2 4])
-        @test !issuccess(lu(R, RowMaximum(); check=false))
+        @test !issuccess(lu(R; alg=DenseSolver(), pivot=RowMaximum(), check=false))
         # pivoting strategies, the wrappers that LinearAlgebra's copies keep, and its errors
-        F = @inferred cholesky(A, RowMaximum())
+        F = @inferred cholesky(A; alg=DenseSolver(), pivot=RowMaximum())
         @test F isa CholeskyPivoted{BigFloat,Matrix{BigFloat}} && F.p == cholesky(D, RowMaximum()).p
-        F = @inferred qr(A[:, 1:2], ColumnNorm())
+        F = @inferred qr(A[:, 1:2]; alg=DenseSolver(), pivot=ColumnNorm())
         @test F isa QRPivoted{BigFloat,Matrix{BigFloat}} && F.R == qr(D[:, 1:2], ColumnNorm()).R
         @test cholesky(Hermitian(A, :L)).L == cholesky(Hermitian(D, :L)).L
         @test isposdef(A) && !isposdef(-A)
@@ -169,6 +193,112 @@ end
     @test_throws ArgumentError lu(A; alg=MockVersionSolver{0:v-1}())
 end
 
+
+# ---- The default solver ----
+
+@testset "default solvers by tier" begin
+    S = SparseMatrixCSC{Float64,Int}
+    M = SparseMatrixCSC{Meters,Int}
+    # the solver of a library is the default for every matrix that it takes, after the solver
+    # of the package that defines the eltype, which the library's also takes, and before
+    # SparseArrays' own, which this factorization has none of
+    @test @inferred(SparseArrays._defaultsolver(mockfactorization, S)) === MockSolver()
+    @test @inferred(SparseArrays._defaultsolver(mockfactorization, M)) === MockSymmetricSolver()
+    @test @inferred(SparseArrays._defaultsolver(mockfactorization, SparseMatrixCSC{ComplexF64,Int})) === nothing
+    # the project's solver comes before both
+    @test SparseArrays._defaultsolver(mockfactorization, M, MockSolver()) === MockSolver()
+end
+
+# The preferences are read as SparseArrays is precompiled, so these test the reading of one
+# without compiling SparseArrays again for it.
+@testset "a project's default solver" begin
+    prefs(p...) = Dict{String,Any}(p...)
+    @test SparseArrays._parsesolver(lu, prefs()) === nothing
+    @test SparseArrays._parsesolver(lu, prefs("lu" => "SparseArrays.GenericSparseLU")) === GenericSparseLU()
+    # another package's solver is found among the loaded packages when it is first used
+    s = SparseArrays._parsesolver(lu, prefs("lu" => "NotLoaded.Solver"))
+    @test_throws "NotLoaded is not loaded" SparseArrays._resolve(lu, s)
+    s = SparseArrays._NamedSolver("SparseArrays.GenericSparseLU", [:SparseArrays, :GenericSparseLU], nothing)
+    @test SparseArrays._resolve(lu, s) === GenericSparseLU()
+    # it is the default only for the matrices it takes
+    @test SparseArrays._takes(lu, GenericSparseLU(), SparseMatrixCSC{Float64,Int}) === GenericSparseLU()
+    @test SparseArrays._takes(lu, GenericSparseLU(), SparseMatrixCSC{Any,Int}) === nothing
+    # it comes before the default solvers, for every caller, and another matrix keeps its own
+    MT = SparseMatrixCSC{Float64,Int}
+    @test SparseArrays._defaultsolver(lu, MT, MockSolver()) === MockSolver()
+    @test SparseArrays._defaultsolver(lu, SparseMatrixCSC{ComplexF64,Int}, MockSolver()) ===
+        SparseArrays._defaultsolver(lu, SparseMatrixCSC{ComplexF64,Int}, nothing)
+    @static if COMPREHENSIVE
+        for (key, name, msg) in (("lu", "GenericSparseLU", "must name a solver type with its module"),
+                                 ("lu", 1, "must name a solver type with its module"),
+                                 ("lu", "SparseArrays.NoSolver", "has no NoSolver"),
+                                 ("lu", "SparseArrays.SparseLU", "is not a solver"),
+                                 ("cholesky", "SparseArrays.GenericSparseLU", "does not compute the `cholesky`"))
+            f = key == "lu" ? lu : cholesky
+            @test_throws msg SparseArrays._parsesolver(f, prefs(key => name))
+        end
+        s = SparseArrays._NamedSolver("SparseArrays.GenericSparseLU", [:SparseArrays, :GenericSparseLU], nothing)
+        @test_throws "does not compute the `qr`" SparseArrays._resolve(qr, s)
+        HT = Hermitian{Float64,MT}
+        @test SparseArrays._defaultsolver(cholesky, HT, MockSolver()) === MockSolver()
+        @test SparseArrays._defaultsolver(cholesky, HT, GenericSparseLU()) ===
+            SparseArrays._defaultsolver(cholesky, HT, nothing)
+    end
+end
+
+@testset "Symmetric and Hermitian matrices without a default solver" begin
+    D = big.([4.0 1 0; 1 3 1; 0 1 5])
+    b = [1.0, 2, 3]
+    for A in (Hermitian(sparse(D)), Symmetric(view(sparse(D), :, 1:3), :L), Hermitian(fixed(sparse(D))))
+        @test @inferred(A \ b) ≈ D \ b
+        @test A \ [b b] ≈ D \ [b b]
+        @test @inferred(det(A)) ≈ det(D)
+        @test logabsdet(A)[1] ≈ logabsdet(D)[1]
+    end
+    Dc = D + [0 2im 0; 2im 0 0; 0 0 0]
+    @test Symmetric(sparse(Dc)) \ b ≈ Dc \ b
+    @test det(Symmetric(sparse(Dc))) ≈ det(Dc)
+end
+
+@testset "GenericSparseLU" begin
+    A = sparse([2//1 0 1; 4 1 0; 0 0 5])
+    F = @inferred lu(A; alg=GenericSparseLU(), tol=1)
+    @test F isa SparseLU{Rational{Int},Int} && F.p == sparselu(A; tol=1).p
+    @test F.L * F.U == A[F.p, F.q]
+    singular = sparse([1 1; 1 1])
+    @test_throws SingularException lu(singular; alg=GenericSparseLU())
+    # with `check = false`, a singular matrix keeps a zero pivot
+    G = lu(singular; alg=GenericSparseLU(), check=false)
+    @test !issuccess(G) && issuccess(G; allowsingular=true) && iszero(det(G))
+    @test_throws SingularException G \ [1, 2]
+    # a structurally singular matrix fails even where rounding leaves its pivots nonzero
+    S = sparse([0.6 0.7 0.1; 0.2 0 0; 0.7 0 0])
+    @test_throws SingularException(3) lu(S; alg=GenericSparseLU())
+    @test !issuccess(lu(S; alg=GenericSparseLU(), check=false))
+    # a keyword of another solver
+    @test_throws "takes the keywords `check`" lu(A; alg=GenericSparseLU(), control=zeros(20))
+    # the error that every solver throws for a keyword that it does not take
+    @test_throws "`MockSolver` takes the keywords `check` and `tol` of `lu`, not `q`" SparseArrays.throw_solver_keywords(
+        lu, MockSolver(), (; q=1), (:check, :tol))
+    @static if COMPREHENSIVE
+        # a structurally singular matrix, factored as one block, names the same unmatched
+        # column whether `lu` or a solve throws
+        S = sparse([0//1 0 0; 1 -1 1; 0 0 1])
+        G = lu(S; alg=GenericSparseLU(), allowsingular=true)
+        @test !issuccess(G) && G.L * G.U == S[G.p, G.q]
+        @test_throws SingularException(1) lu(S; alg=GenericSparseLU())
+        @test_throws SingularException(1) G \ [1, 2, 3]
+        # the sign of a singular determinant is a positive zero, as for a dense `LU`
+        Z = sparse(Complex{Rational{Int}}[-1 0; 0 0])
+        @test logdet(lu(Z; alg=GenericSparseLU(), check=false)) === log(complex(0.0))
+        @test lu(A; alg=GenericSparseLU(), allowsingular=false, tol=1).p == F.p
+    end
+    @test_throws ArgumentError cholesky(view(A, :, 1:3); alg=GenericSparseLU())
+end
+
+
+# ---- Solving with a factorization ----
+
 @testset "a factorization that solves through sparse_ldiv!" begin
     D = [4.0 1 0; 2 3 1; 0 1 5]
     F = MockLU(sparse(D))
@@ -189,6 +319,20 @@ end
         x = G \ sparse(b)
         @test x isa SparseVector{Float64,Int} && x ≈ M \ b
         @test sparse(B') / G isa SparseMatrixCSC && sparse(B') / G ≈ B' / M
+    end
+    @static if COMPREHENSIVE
+        # a sparse operand in a wrapper is solved as its sparse copy is, which stores no `-0.0`
+        Fd = MockLU(sparse([-1.0 0 0; 0 2 0; 0 0 4]))
+        Sy = Symmetric(sparse([0.0 0 4; 0 0 0; 4 0 8]))
+        Xr = sparse(Sy) / Fd
+        @test nnz(Xr) == 3 && exact_equal(Sy / Fd, Xr) && exact_equal(Fd \ Sy, Fd \ sparse(Sy))
+        # a sparse output is written at once, with the entries that `copyto!` stores one at a
+        # time: the ones it held, and a `-0.0`
+        P = sparse([1.0 0 0; 0 0 0; 0 0 2.0])
+        Z = [0.0 -0.0 3.0; 0.0 4.0 0.0; 0.0 0.0 0.0]
+        @test exact_equal(SparseArrays.copysolution!(copy(P), Z), copyto!(copy(P), Z))
+        @test exact_equal(parent(SparseArrays.copysolution!(copy(P)', Z)), parent(copyto!(copy(P)', Z)))
+        @test rdiv!(sparse(Sy), Fd)::SparseMatrixCSC{Float64,Int} == Xr
     end
     @test transpose(F)' === F && size(F', 1) == 3 && size(F, 3) == 1
     # the determinants of `F`, `F'` and `transpose(F)`, from `logabsdet` of `F`
@@ -245,6 +389,16 @@ end
         X = fill(7.0, 3)
         @test_throws "workspace must not share memory" ldiv!(X, F', c; workspace = MockWorkspace(F.lu.factors))
         @test X == fill(7.0, 3)
+        # an output that cannot hold any solution, such as a structured matrix or a sparse
+        # one with a fixed pattern, is refused before it is written
+        Dg = Diagonal(fill(7.0, 3))
+        @test_throws ArgumentError ldiv!(F, Dg)
+        @test_throws ArgumentError rdiv!(Dg, F)
+        Xf = SparseArrays.FixedSparseCSC(sparse([7.0 0; 0 0; 0 7.0]))
+        @test_throws ArgumentError ldiv!(Xf, F, B)
+        @test Dg == Diagonal(fill(7.0, 3)) && nonzeros(Xf) == [7.0, 7.0]
+        # a view of a matrix through a vector of indices holds any
+        @test ldiv!(view(zeros(3, 3), :, [3, 1]), F, B) ≈ D \ B
     end
     # columns that overlap or run backwards are solved in a copy
     X = zeros(3, 2)
@@ -254,10 +408,32 @@ end
     X = F \ S
     @test X isa SparseMatrixCSC{Float64,Int} && X ≈ D \ Matrix(S) && nnz(X) == count(!iszero, D \ Matrix(S))
     @static if COMPREHENSIVE
+        # a complex one takes the same blocks, the real and imaginary parts side by side: the
+        # last block holds 6 columns of each
+        Sc = S + im * sparse([2, 1], [3, 66], [5.0, 7.0], 3, 70)
+        X = F \ Sc
+        @test X isa SparseMatrixCSC{ComplexF64,Int} && X ≈ D \ Matrix(Sc) && MOCK_LDIV_COLUMNS[] == 12
         Dc = D + [0 im 0; 0 0 0; 2im 0 0]
         Fc = MockLU(sparse(Dc))
         @test Fc' \ B ≈ Dc' \ B
         @test transpose(Fc) \ B ≈ transpose(Dc) \ B
+        # `transpose(F')` and `adjoint(transpose(F))` are `conj(F)`, for every solve
+        Bc = B .+ im
+        for G in (transpose(Fc'), adjoint(transpose(Fc)))
+            @test G \ Bc ≈ conj(Dc) \ Bc && Bc' / G ≈ Bc' / conj(Dc)
+            @test ldiv!(G, copy(Bc)) ≈ conj(Dc) \ Bc && ldiv!(similar(Bc), G, Bc) ≈ conj(Dc) \ Bc
+            X = G \ sparse(Bc)
+            @test X isa SparseMatrixCSC{ComplexF64,Int} && X ≈ conj(Dc) \ Bc
+            # a sparse operand in a wrapper or a view of rows is solved sparse, as with `F`
+            H = Hermitian(SparseMatrixCSC{ComplexF64,Int32}(sparse(Dc)))
+            X = G \ H
+            @test X isa SparseMatrixCSC{ComplexF64,Int32} && X ≈ conj(Dc) \ Matrix(H)
+            X = view(sparse(Dc), 2:3, :) / G
+            @test X isa SparseMatrixCSC{ComplexF64,Int} && X ≈ Dc[2:3, :] / conj(Dc)
+            @test_throws "has 2 columns" view(sparse(Dc), 2:3, 1:2) / G
+        end
+        # and no factorization is wrapped a third time
+        @test transpose(Fc')' === transpose(Fc) && transpose(transpose(Fc)') === Fc'
     end
     # a factorization with `sparse_ldiv_widens` solves in the eltype of a wider right-hand
     # side, which it is handed as it is rather than rounded to its own eltype
@@ -272,15 +448,6 @@ end
         W32 = MockWidening(sparse(Float32.(D)))
         @test (W32 \ c)::Vector{Float64} == D \ c
     end
-end
-
-@testset "the solution of `\\` has the eltype of the factorization's arithmetic" begin
-    A = sparse(Rational{Int}[4 1 0; 2 3 1; 0 1 5])
-    b = Rational{Int}[1, 0, 2]
-    # a factorization in exact arithmetic gives the exact solution of dense `\`, and one in
-    # floating point a floating-point solution
-    @test SparseArrays._sparse_solversolve(identity, MockLU(A), A, b)::Vector{Rational{Int}} == Matrix(A) \ b
-    @test SparseArrays._sparse_solversolve(identity, MockLU(float(A)), A, b) isa Vector{Float64}
 end
 
 @testset "a rectangular factorization that solves through sparse_ldiv!" begin
@@ -304,11 +471,38 @@ end
         # the least-squares solution for each of more columns than a dense block holds
         S = sparse([1, 4, 2], [1, 66, 70], [1.0, 2.0, 3.0], 4, 70)
         @test F \ S isa SparseMatrixCSC{Float64,Int} && F \ S ≈ D \ Matrix(S)
+        # `conj(F)` of a rectangular complex factorization, from the right too
+        Dz = D + im * [0 1 0; 0 0 2; 1 0 0; 0 0 0]
+        R = reshape(1.0:8.0, 2, 4) .- im
+        for G in (transpose(MockQR(sparse(Dz))'), adjoint(transpose(MockQR(sparse(Dz)))))
+            @test G \ R[1, :] ≈ conj(Dz) \ R[1, :] && R[:, 1:3] / G ≈ R[:, 1:3] / conj(Dz)
+        end
     end
     # a factorization in `Float32` solves for a `Float64` right-hand side in `Float64`
     F32 = MockQR(sparse(Float32.(D)))
     b = [1.0, 2, 3, 4]
     @test F32 \ b == MockQR{Float64,Int}(Float32.(D)) \ b
+end
+
+@testset "the solution of `\\` has the eltype of the factorization's arithmetic" begin
+    A = sparse(Rational{Int}[4 1 0; 2 3 1; 0 1 5])
+    b = Rational{Int}[1, 0, 2]
+    # a factorization in exact arithmetic gives the exact solution of dense `\`, and one in
+    # floating point a floating-point solution
+    @test SparseArrays._sparse_solversolve(identity, MockLU(A), A, b)::Vector{Rational{Int}} == Matrix(A) \ b
+    @test SparseArrays._sparse_solversolve(identity, MockLU(float(A)), A, b) isa Vector{Float64}
+end
+
+@testset "refactorizing" begin
+    D = [4.0 1 0; 2 3 1; 0 1 5]
+    F = MockLU(sparse(D))
+    b = [1.0, 2, 3]
+    for A in (sparse(2D), fixed(sparse(2D)), view(sparse(2D), :, 1:3), sparse(2D')')
+        @test lu!(F, A) === F
+        @test F \ b ≈ 2D \ b
+    end
+    @test_throws "cannot be refactorized by `cholesky!`" cholesky!(F, sparse(D + D'))
+    @test_throws "cannot be refactorized by `ldlt!`" ldlt!(F, Hermitian(fixed(sparse(D + D'))))
 end
 
 @testset "the Q of a QR and an LQ factorization, through sparse_qmul!" begin
@@ -350,30 +544,29 @@ end
     @test C == Complex{Int}[1 0; 2 0; 0 1; 0 0]
 end
 
-@testset "refactorizing" begin
-    D = [4.0 1 0; 2 3 1; 0 1 5]
-    F = MockLU(sparse(D))
-    b = [1.0, 2, 3]
-    for A in (sparse(2D), fixed(sparse(2D)), view(sparse(2D), :, 1:3), sparse(2D')')
-        @test lu!(F, A) === F
-        @test F \ b ≈ 2D \ b
-    end
-    @test_throws "cannot be refactorized by `cholesky!`" cholesky!(F, sparse(D + D'))
-    @test_throws "cannot be refactorized by `ldlt!`" ldlt!(F, Hermitian(fixed(sparse(D + D'))))
-end
 
-@testset "Symmetric and Hermitian matrices without a default solver" begin
-    D = big.([4.0 1 0; 1 3 1; 0 1 5])
-    b = [1.0, 2, 3]
-    for A in (Hermitian(sparse(D)), Symmetric(view(sparse(D), :, 1:3), :L), Hermitian(fixed(sparse(D))))
-        @test @inferred(A \ b) ≈ D \ b
-        @test A \ [b b] ≈ D \ [b b]
-        @test @inferred(det(A)) ≈ det(D)
-        @test logabsdet(A)[1] ≈ logabsdet(D)[1]
+# ---- Forms of the operands ----
+
+@static if COMPREHENSIVE
+# Every form of right-hand side with every form of a factorization, and with its `Q`. The
+# result is that of the dense arrays, and sparse for a sparse right-hand side of a solve.
+@testset "every form of a right-hand side" begin
+    S = sparse(ComplexF64[9 1+im 0 2; 4 8 3 0; 0 5-im 7 1; 2 0 2im 6])
+    D = Matrix(S)
+    rhs = rhsforms(ComplexF64[1 0; 3im 1; -1 2; 4 0])
+    F, Q, Qd = MockLU(S), MockQR(S).Q, qr(D).Q
+    for (G, M) in ((F, D), (F', D'), (transpose(F), transpose(D)), (transpose(F'), conj(D)))
+        @test isempty(failingforms(B -> (X = G \ B; !issparse(X) && X ≈ M \ Array(B)), rhs.dense))
+        @test isempty(failingforms(B -> (X = G \ B; X isa Union{SparseMatrixCSC,SparseVector} && X ≈ M \ Array(B)), rhs.sparse))
+        @test isempty(failingforms(B -> (X = B' / G; !issparse(X) && X ≈ Array(B') / M), rhs.dense))
+        @test isempty(failingforms(B -> (X = B' / G; issparse(X) && X ≈ Array(B') / M), rhs.sparse))
+        # into a given output
+        @test isempty(failingforms(B -> ldiv!(zeros(ComplexF64, size(B)), G, B) ≈ M \ Array(B), [rhs.dense; rhs.sparse]))
     end
-    Dc = D + [0 2im 0; 2im 0 0; 0 0 0]
-    @test Symmetric(sparse(Dc)) \ b ≈ Dc \ b
-    @test det(Symmetric(sparse(Dc))) ≈ det(Dc)
+    for (q, qd) in ((Q, Qd), (Q', Qd'))
+        @test isempty(failingforms(B -> q * B ≈ qd * Array(B) && B' * q ≈ Array(B') * qd, [rhs.dense; rhs.sparse]))
+    end
+end
 end
 
 @static if COMPREHENSIVE
@@ -411,41 +604,8 @@ end
 end
 end
 
-@testset "GenericSparseLU" begin
-    A = sparse([2//1 0 1; 4 1 0; 0 0 5])
-    F = @inferred lu(A; alg=GenericSparseLU(), tol=1)
-    @test F isa SparseLU{Rational{Int},Int} && F.p == sparselu(A; tol=1).p
-    @test F.L * F.U == A[F.p, F.q]
-    singular = sparse([1 1; 1 1])
-    @test_throws SingularException lu(singular; alg=GenericSparseLU())
-    # with `check = false`, a singular matrix keeps a zero pivot
-    G = lu(singular; alg=GenericSparseLU(), check=false)
-    @test !issuccess(G) && issuccess(G; allowsingular=true) && iszero(det(G))
-    @test_throws SingularException G \ [1, 2]
-    # a structurally singular matrix fails even where rounding leaves its pivots nonzero
-    S = sparse([0.6 0.7 0.1; 0.2 0 0; 0.7 0 0])
-    @test_throws SingularException(3) lu(S; alg=GenericSparseLU())
-    @test !issuccess(lu(S; alg=GenericSparseLU(), check=false))
-    # a keyword of another solver
-    @test_throws "takes the keywords `check`" lu(A; alg=GenericSparseLU(), q=1:3)
-    # the error that every solver throws for a keyword that it does not take
-    @test_throws "`MockSolver` takes the keywords `check` and `tol` of `lu`, not `q`" SparseArrays.throw_solver_keywords(
-        lu, MockSolver(), (; q=1), (:check, :tol))
-    @static if COMPREHENSIVE
-        # a structurally singular matrix, factored as one block, names the same unmatched
-        # column whether `lu` or a solve throws
-        S = sparse([0//1 0 0; 1 -1 1; 0 0 1])
-        G = lu(S; alg=GenericSparseLU(), allowsingular=true)
-        @test !issuccess(G) && G.L * G.U == S[G.p, G.q]
-        @test_throws SingularException(1) lu(S; alg=GenericSparseLU())
-        @test_throws SingularException(1) G \ [1, 2, 3]
-        # the sign of a singular determinant is a positive zero, as for a dense `LU`
-        Z = sparse(Complex{Rational{Int}}[-1 0; 0 0])
-        @test logdet(lu(Z; alg=GenericSparseLU(), check=false)) === log(complex(0.0))
-        @test lu(A; alg=GenericSparseLU(), allowsingular=false, tol=1).p == F.p
-    end
-    @test_throws ArgumentError cholesky(view(A, :, 1:3); alg=GenericSparseLU())
-end
+
+# ---- The tests of the interface ----
 
 # They test what the testsets above already do, so they run in comprehensive mode only.
 @static if COMPREHENSIVE
@@ -458,42 +618,4 @@ end
     test_factorization(MockQR(sparse(D)), D; exact=true)
 end
 end
-
-# The preferences are read as SparseArrays is precompiled, so these test the reading of one
-# without compiling SparseArrays again for it.
-@testset "a project's default solver" begin
-    prefs(p...) = Dict{String,Any}(p...)
-    @test SparseArrays._parsesolver(lu, prefs()) === nothing
-    @test SparseArrays._parsesolver(lu, prefs("lu" => "SparseArrays.GenericSparseLU")) === GenericSparseLU()
-    # another package's solver is found among the loaded packages when it is first used
-    s = SparseArrays._parsesolver(lu, prefs("lu" => "NotLoaded.Solver"))
-    @test_throws "NotLoaded is not loaded" SparseArrays._resolve(lu, s)
-    s = SparseArrays._NamedSolver("SparseArrays.GenericSparseLU", [:SparseArrays, :GenericSparseLU], nothing)
-    @test SparseArrays._resolve(lu, s) === GenericSparseLU()
-    # it is the default only for the matrices it takes
-    @test SparseArrays._takes(lu, GenericSparseLU(), SparseMatrixCSC{Float64,Int}) === GenericSparseLU()
-    @test SparseArrays._takes(lu, GenericSparseLU(), SparseMatrixCSC{Any,Int}) === nothing
-    # it comes before the default solvers, for every caller, and another matrix keeps its own
-    MT = SparseMatrixCSC{Float64,Int}
-    @test SparseArrays._defaultsolver(lu, MT, MockSolver()) === MockSolver()
-    @test SparseArrays._defaultsolver(lu, SparseMatrixCSC{ComplexF64,Int}, MockSolver()) ===
-        SparseArrays._defaultsolver(lu, SparseMatrixCSC{ComplexF64,Int}, nothing)
-    @static if COMPREHENSIVE
-        for (key, name, msg) in (("lu", "GenericSparseLU", "must name a solver type with its module"),
-                                 ("lu", 1, "must name a solver type with its module"),
-                                 ("lu", "SparseArrays.NoSolver", "has no NoSolver"),
-                                 ("lu", "SparseArrays.SparseLU", "is not a solver"),
-                                 ("cholesky", "SparseArrays.GenericSparseLU", "does not compute the `cholesky`"))
-            f = key == "lu" ? lu : cholesky
-            @test_throws msg SparseArrays._parsesolver(f, prefs(key => name))
-        end
-        s = SparseArrays._NamedSolver("SparseArrays.GenericSparseLU", [:SparseArrays, :GenericSparseLU], nothing)
-        @test_throws "does not compute the `qr`" SparseArrays._resolve(qr, s)
-        HT = Hermitian{Float64,MT}
-        @test SparseArrays._defaultsolver(cholesky, HT, MockSolver()) === MockSolver()
-        @test SparseArrays._defaultsolver(cholesky, HT, GenericSparseLU()) ===
-            SparseArrays._defaultsolver(cholesky, HT, nothing)
-    end
-end
-
 end # module

@@ -1,10 +1,10 @@
 # This file is a part of Julia. License is MIT: https://julialang.org/license
 
-# converting Symmetric/Hermitian/Triangular/SubArray of SparseMatrixCSC
+# converting Symmetric/Hermitian/Triangular/UpperHessenberg/SubArray of SparseMatrixCSC
 # and Transpose/Adjoint of Triangular of SparseMatrixCSC to SparseMatrixCSC
 for wr in (Symmetric, Hermitian, Transpose, Adjoint,
            UpperTriangular, LowerTriangular, UnitUpperTriangular, UnitLowerTriangular,
-           SubArray)
+           UpperHessenberg, SubArray)
 
     @eval SparseMatrixCSC(A::$wr) = _sparsem(A)
     @eval SparseMatrixCSC{Tv}(A::$wr{Tv}) where Tv = _sparsem(A)
@@ -35,7 +35,7 @@ depth(::Type{T}) where T<:AbstractArray = 0
 
 for wr in (Symmetric, Hermitian,
            LowerTriangular, UnitLowerTriangular, UpperTriangular, UnitUpperTriangular,
-           Transpose, Adjoint, SubArray,
+           UpperHessenberg, Transpose, Adjoint, SubArray,
            Diagonal, Bidiagonal, Tridiagonal, SymTridiagonal)
 
     pl = wr === SubArray ? :($wr{<:Any,<:Any,T}) : :($wr{<:Any,T})
@@ -48,7 +48,7 @@ _sparsewrap(A::Symmetric) = Symmetric(_sparsem(parent(A)), A.uplo == 'U' ? :U : 
 _sparsewrap(A::Hermitian) = Hermitian(_sparsem(parent(A)), A.uplo == 'U' ? :U : :L)
 _sparsewrap(A::SubArray) = SubArray(_sparsem(parent(A)), A.indices)
 for ty in ( LowerTriangular, UnitLowerTriangular,
-            UpperTriangular, UnitUpperTriangular,
+            UpperTriangular, UnitUpperTriangular, UpperHessenberg,
             Transpose, Adjoint)
 
     @eval _sparsewrap(A::$ty) = $ty(_sparsem(parent(A)))
@@ -203,6 +203,9 @@ function _sparsem(A::SparseTriangular{Tv}) where Tv
     SparseMatrixCSC(m, n, newcolptr, newrowval, newnzval)
 end
 
+# an upper Hessenberg matrix, which has one diagonal below the main one
+_sparsem(A::UpperHessenberg{<:Any,<:SparseMatrixCSCOrView}) = triu(_sparsem(parent(A)), -1)
+
 # 8 cases: (Transpose|Adjoint){Tv,[Unit](Upper|Lower)Triangular}
 function _sparsem(taA::AdjOrTrans{Tv,<:SparseTriangular}) where {Tv}
 
@@ -329,7 +332,7 @@ function _sparse_copyto!(dest::AbstractArray, src::SparseMatrixCSCOrView)
     _checkbuffers(parent(src))
     (dest === src || isempty(src)) && return dest
     _sourcealiases(dest, src) && return _sparse_copyto!(dest, _unaliasedsource(src))
-    isrc = _dense_copy_prelude!(dest, src, () -> zero(eltype(src)), identity, nonzeros(src))
+    isrc = _dense_copy_prelude!(dest, src, () -> zero(eltype(src)), identity, view(getnzval(src), _storedinds(src)))
     @inbounds for col in axes(src, 2), ptr in getnzrange(src, col)
         dest[isrc[getrowval(src)[ptr], col]] = getnzval(src)[ptr]
     end
