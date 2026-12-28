@@ -893,6 +893,7 @@ end
 
 # a view, an adjoint or transpose, or a `Symmetric` or `Hermitian` wrapper, through one copy
 cond(A::SparseWrappedOrView, p::Real=2) = cond(SparseMatrixCSC(A), p)
+cond(A::Union{SparseTriangular,SparseAdjOrTransTriangular}, p::Real=2) = cond(SparseMatrixCSC(A), p)
 
 # `factorize` throws for a singular LU or Hermitian factorization, but leaves a triangular
 # or diagonal one to the solve

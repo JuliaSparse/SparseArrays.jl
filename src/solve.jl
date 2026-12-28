@@ -326,6 +326,10 @@ end
 _solve_factor(F) = F
 _solve_factor(D::Diagonal) = Diagonal(Vector(diag(D)))
 _sparse_solve(op, F, B) = \(op(_solve_factor(F)), B)
+# LinearAlgebra's QR factorization, of the dense copy of a matrix that no solver takes, has an
+# adjoint but, for a complex matrix, no transpose: transpose(A) \ B is conj(A' \ conj(B))
+_sparse_solve(::typeof(transpose), F::Union{QR{<:Complex},LinearAlgebra.QRCompactWY{<:Complex}}, B) =
+    conj!(adjoint(F) \ conj(B))
 # The eltype that dense `\` gives, or `nothing` for an abstract eltype, which has no `one` and
 # whose solution is returned as the solver gives it
 _ldiv_eltype(A, B) = isconcretetype(eltype(A)) && isconcretetype(eltype(B)) ?
@@ -390,7 +394,33 @@ _sparse_wide_ldiv(op, A, B) = _sparse_solversolve(identity, qr(op(_qr_matrix(A, 
 \(xA::AdjOrTrans{<:Any,<:AbstractSparseMatrixCSC}, B::AbstractVecOrMat) =
     _sparsematrix_ldiv(wrapperop(xA), parent(xA), B)
 
-\(A::Transpose{<:Complex,<:Hermitian{<:Complex,<:AbstractSparseMatrixCSC}}, B::VecOrMat) = copy(A) \ B
+# A view, the adjoint or transpose of one, and a wrapper of a wrapper are copied once, in
+# O(nnz), into the matrix they stand for, and solved with, factorized and asked for their
+# determinant as that matrix. No other form of sparse matrix may reach LinearAlgebra's methods
+# for any matrix, which index it one element at a time, factorize a dense copy, or ask `qr` of
+# a rectangular one for column pivoting, which a sparse `qr` does not take.
+const SparseCopiedForm = Union{SparseMatrixCSCSubArray, AdjOrTrans{<:Any,<:SparseMatrixCSCSubArray}, SparseNestedWrapper}
+unwrappedcopy(A) = SparseMatrixCSC(A)
+unwrappedcopy(A::AdjOrTrans{<:Any,<:SparseMatrixCSCSubArray}) = wrapperop(A)(SparseMatrixCSC(parent(A)))
+
+for Form in (:SparseCopiedForm, :SparseHessenberg)
+    @eval \(A::$Form, B::AbstractVecOrMat) = unwrappedcopy(A) \ B
+    @eval factorize(A::$Form) = factorize(unwrappedcopy(A))
+    for f in (:det, :logdet, :logabsdet, :isposdef)
+        @eval LinearAlgebra.$f(A::$Form) = $f(unwrappedcopy(A))
+    end
+end
+# LinearAlgebra's `B / A` is `(A' \ B')'`, one of the methods above, except for a Hessenberg
+# matrix, which it solves with from the right directly, and for a row vector over an adjoint or
+# transpose, where it takes `conj(parent(A))`, a dense array for a view or a wrapper
+/(B::AbstractMatrix, A::SparseHessenberg) = B / unwrappedcopy(A)
+for u in (:AdjointAbsVec, :TransposeAbsVec)
+    @eval /(b::LinearAlgebra.$u, A::SparseHessenberg) = b / unwrappedcopy(A)
+    for w in (:Adjoint, :Transpose)
+        @eval /(b::LinearAlgebra.$u, A::$w{<:Any,<:Union{SparseMatrixCSCSubArray,SparseAdjOrTransOrView,SparseSymmHerm,SparseNestedView}}) =
+            b / SparseMatrixCSC(A)
+    end
+end
 
 # `\` for a Hermitian matrix that a solver factorizes by `cholesky`, and whose `\` methods
 # call this: the Cholesky factorization when `A` is positive definite, and otherwise the LU
@@ -408,9 +438,9 @@ end
 # the LU where it is not triangular, as `\` of a sparse matrix that is not Hermitian.
 # The right-hand sides are the strided ones, with a method for vectors and one for matrices,
 # as in LinearAlgebra; any other, such as a range, keeps LinearAlgebra's method.
-\(A::HermOrSym{<:Any,<:SparseMatrixCSCOrSubArray}, B::StridedVector) =
+\(A::SparseSymmHerm, B::StridedVector) =
     _symherm_ldiv(_symherm_csc(A, eltype(A)), B)
-\(A::HermOrSym{<:Any,<:SparseMatrixCSCOrSubArray}, B::Union{StridedMatrix,AdjOrTrans{<:Any,<:StridedVecOrMat}}) =
+\(A::SparseSymmHerm, B::Union{StridedMatrix,AdjOrTrans{<:Any,<:StridedVecOrMat}}) =
     _symherm_ldiv(_symherm_csc(A, eltype(A)), B)
 # The solution is in floating point on every route, as it always has been, including the
 # exact solve of a triangular or diagonal matrix of rationals, which `\` of the same
@@ -442,11 +472,11 @@ end
 _keepsindtype(::Type{<:HermOrSym{<:Any,<:AbstractSparseMatrixCSC{<:Any,Ti}}}, ::Type{Ti}) where {Ti} = true
 _keepsindtype(::Any, ::Type) = false
 
-# `A` as the same wrapper of a `SparseMatrixCSC{T}`, which shares the buffers of a
-# `SparseMatrixCSC` or a fixed pattern of one, and is a copy of any other parent
+# `A` as the same wrapper of a `SparseMatrixCSC{T}`, which shares the buffers of
+# its parent where `sharedcsc` does, and is a copy of any other parent
 _symherm_csc(A::HermOrSym, ::Type{T}, ::Type{Ti} = _solverindtype(A)) where {T,Ti} =
     _symherm_wrap(A, convert(SparseMatrixCSC{T,Ti}, _cscparent(parent(A))))
-_cscparent(P::AbstractSparseMatrixCSC) = _unsafe_unfix(P)
+_cscparent(P::AbstractSparseMatrixCSC) = sharedcsc(P)
 _cscparent(P) = SparseMatrixCSC(P)
 _symherm_wrap(A::Symmetric, P) = Symmetric(P, sym_uplo(A.uplo))
 _symherm_wrap(A::Hermitian, P) = Hermitian(P, sym_uplo(A.uplo))
@@ -457,7 +487,7 @@ _symherm_wrap(A::Hermitian, P) = Hermitian(P, sym_uplo(A.uplo))
 # Whether the stored values of `A` are finite. The sparse kernels skip the parts of `A` that
 # `B` does not reach, where a dense solve can turn an Inf or a NaN of `A` into a NaN of the
 # solution, or throw; a matrix with one is solved as with a dense `B`, for the same result.
-_allfinite(A::AbstractSparseMatrixCSC) = _allfinite(view(nonzeros(A), 1:nnz(A)))
+_allfinite(A::AbstractSparseMatrixCSC) = _allfinite(view(getnzval(A), 1:nnz(A)))
 # a view of columns stores its values in its parent; a value outside the view gives the same
 # result on both routes
 _allfinite(A::SparseMatrixCSCView) = _allfinite(parent(A))
@@ -538,17 +568,8 @@ for xformtype in (:Adjoint, :Transpose)
         return _rhs_shape(_sparse_rhs_solve(copy(A), _rhs_matrix(B)), B)
     end
 end
-# a view of columns, a `Symmetric` or `Hermitian` wrapper, and the adjoint or transpose of
-# one are copied once, in O(nnz), into the matrix they stand for
-\(A::SparseMatrixCSCColumnSubset, B::SparseSolveRHS) = SparseMatrixCSC(A) \ B
-\(A::AdjOrTrans{<:Any,<:SparseMatrixCSCColumnSubset}, B::SparseSolveRHS) =
-    wrapperop(A)(SparseMatrixCSC(parent(A))) \ B
-\(A::HermOrSym{<:Any,<:SparseMatrixCSCOrColumnSubset}, B::SparseSolveRHS) = sparse(A) \ B
-# LinearAlgebra's `B / A` solves with `adjoint(A)`, which wraps a complex `transpose(A)` twice
-const _SparseNestedWrapper = Union{SparseMatrixCSCLazyConj,
-    AdjOrTrans{<:Any,<:HermOrSym{<:Any,<:SparseMatrixCSCOrColumnSubset}},
-    AdjOrTrans{<:Any,<:AdjOrTrans{<:Any,<:HermOrSym{<:Any,<:SparseMatrixCSCOrColumnSubset}}}}
-\(A::_SparseNestedWrapper, B::SparseSolveRHS) = wrapperop(A)(sparse(parent(A))) \ B
+# a `Symmetric` or `Hermitian` matrix is solved as the full one, whichever triangle it names
+\(A::SparseSymmHerm, B::SparseSolveRHS) = SparseMatrixCSC(A) \ B
 
 _tri_eltype(A::UnitUpperOrUnitLowerTriangular, B) =
     LinearAlgebra._inner_type_promotion(\, eltype(A), eltype(B))
@@ -620,7 +641,7 @@ function _storedeltype(A::AbstractSparseMatrixCSC)
     T = eltype(A)
     isconcretetype(T) && return T
     V = Union{}
-    nz = nonzeros(A)
+    nz = getnzval(A)
     for j in axes(A, 2), k in nzrange(A, j)
         V = promote_type(V, typeof(nz[k]))
     end
@@ -647,7 +668,7 @@ end
 # which neither CHOLMOD nor the block triangular form of `sparselu` takes. A diagonal matrix
 # gives the `Diagonal` that LinearAlgebra's method gives, built here so that its other
 # branches, which `--trim` would compile, are not reached.
-function factorize(A::HermOrSym{<:Any,<:SparseMatrixCSCOrSubArray})
+function factorize(A::SparseSymmHerm)
     isdiag(A) && return Diagonal(convert(AbstractMatrix{float(eltype(A))}, A))
     S = _symherm_csc(A, eltype(A))
     return _cholesky_solves(S) ? _hermitian_factorize(S) : _symherm_factorize(S)
@@ -676,8 +697,8 @@ _symherm_factorize(A::HermOrSym{<:Any,<:AbstractSparseMatrixCSC}) = lu(_symherm_
 # result is inferred and its type does not depend on the stored values. `logdet` follows
 # `logabsdet`.
 const _NarrowFloat = Union{Float16, Float32, ComplexF16, ComplexF32}
-const _NarrowSparseMatrix = Union{SparseMatrixCSCOrSubArray{<:_NarrowFloat},
-                                  AdjOrTrans{<:_NarrowFloat,<:SparseMatrixCSCOrSubArray}}
+const _NarrowSparseMatrix = Union{AbstractSparseMatrixCSC{<:_NarrowFloat},
+                                  AdjOrTrans{<:_NarrowFloat,<:AbstractSparseMatrixCSC}}
 function LinearAlgebra.det(A::_NarrowSparseMatrix)
     (istriu(A) || istril(A)) && return det(UpperTriangular(A))
     return convert(eltype(A), det(lu(A; check = false)))
@@ -700,22 +721,26 @@ end
 # factorization of the full matrix; a complex symmetric matrix, which is not Hermitian, takes
 # the LU factorization. Without one, it is the LU factorization of the full matrix by
 # `sparselu`, whose `det` is the product of its pivots, as that of LinearAlgebra's `LU`. A
-# matrix of an abstract eltype keeps LinearAlgebra's factorization.
+# matrix of an abstract eltype is narrowed to that of the values stored.
 for (f, g) in ((:det, :_symherm_det), (:logdet, :_symherm_logdet), (:logabsdet, :_symherm_logabsdet))
     @eval begin
-        LinearAlgebra.$f(A::RealHermSymComplexHerm{<:Real,<:SparseMatrixCSCOrSubArray}) = _symherm_bysolver($g, $f, A)
-        LinearAlgebra.$f(A::Symmetric{<:Complex,<:SparseMatrixCSCOrSubArray}) = _symherm_bysolver($g, $f, A)
+        LinearAlgebra.$f(A::RealHermSymComplexHerm{<:Real,<:Union{SparseMatrixCSCOrSubArray,SparseAdjOrTransOrView}}) = _symherm_bysolver($g, $f, A)
+        LinearAlgebra.$f(A::Symmetric{<:Complex,<:Union{SparseMatrixCSCOrSubArray,SparseAdjOrTransOrView}}) = _symherm_bysolver($g, $f, A)
     end
 end
 function _symherm_bysolver(g::G, f::F, A) where {G,F}
     _lu_solves(eltype(A), _solverindtype(A)) && return g(_symherm_csc(A, float(eltype(A))))
     # an index type that the default solver does not take is widened to `Int`
     _lu_solves(eltype(A), Int) && return g(_symherm_csc(A, float(eltype(A)), Int))
-    # Without one, LinearAlgebra's methods of the LU factorization that `\` takes, or for an
-    # abstract eltype of LinearAlgebra's factorization, with the real part for a Hermitian matrix
+    # without one, LinearAlgebra's methods of the LU factorization that `\` takes, with the real
+    # part for a Hermitian matrix
     eltype(A) <: Number && isconcretetype(eltype(A)) &&
         return _symherm_real(A, f(_symherm_lu(_symherm_csc(A, float(eltype(A))))))
-    return _symherm_real(A, f(LinearAlgebra._factorize(A; check = false)))
+    # of an abstract eltype, that of the values stored
+    T = _solvereltype(A)
+    isconcretetype(T) && T !== eltype(A) && return f(_symherm_csc(A, T))
+    S = SparseMatrixCSC(A)
+    return _symherm_real(A, f(lu(S; check = false)))
 end
 # Whether `lu` has a default solver other than `GenericSparseLU` for a matrix of `float(T)` with
 # indices of type `Ti`. The
@@ -776,20 +801,13 @@ end
 # The keywords, such as a workspace, go to `ldiv!`.
 function _rdiv_factorization!(B::AbstractMatrix, G::Factorization; kws...)
     if B isa Adjoint
-        _ldiv_unwrapped!(adjoint(G), parent(B); kws...)
+        ldiv!(adjoint(G), parent(B); kws...)
     elseif B isa Transpose
-        _ldiv_unwrapped!(transpose(G), parent(B); kws...)
+        ldiv!(transpose(G), parent(B); kws...)
     elseif G isa AdjointFactorization
-        _ldiv_unwrapped!(parent(G), adjoint(B); kws...)
+        ldiv!(parent(G), adjoint(B); kws...)
     else
-        _ldiv_unwrapped!(transpose(G), transpose(B); kws...)
+        ldiv!(transpose(G), transpose(B); kws...)
     end
     return B
 end
-# `adjoint(transpose(F))` and `transpose(adjoint(F))` of a complex `F` are `conj(F)`, which no
-# solver takes: `conj(F) * Y = P` is `F * conj(Y) = conj(P)`, solved in a copy so that a solve
-# that throws leaves `P` untouched.
-_ldiv_unwrapped!(H::Union{AdjointFactorization{<:Any,<:TransposeFactorization},
-                          TransposeFactorization{<:Any,<:AdjointFactorization}}, P; kws...) =
-    copyto!(P, conj!(ldiv!(parent(parent(H)), conj(P); kws...)))
-_ldiv_unwrapped!(H, P; kws...) = ldiv!(H, P; kws...)

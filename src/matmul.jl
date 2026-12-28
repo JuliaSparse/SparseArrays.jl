@@ -185,7 +185,7 @@ end
 _trimul_factor(A::Union{SparseMatrixCSCOrColumnSubset,AdjOrTrans{<:Any,<:SparseMatrixCSCOrColumnSubset},
                         HermOrSym{<:Any,<:SparseMatrixCSCOrColumnSubset}}) =
     LinearAlgebra.wrapper_char(A), LinearAlgebra._unwrap(A)
-_trimul_factor(A::UpperHessenberg) = 'N', _sparsehessenberg(A)
+_trimul_factor(A::UpperHessenberg) = 'N', SparseMatrixCSC(A)
 _trimul_factor(A) = 'N', convert(SparseMatrixCSC, A)
 
 # LinearAlgebra materializes the second of two symmetric/Hermitian factors, elementwise
@@ -858,10 +858,8 @@ end
 *(A::BiTriSym, B::QuasiSparseMatrix) = _bandedmul(A, B)
 _bandedmul(A, B) = LinearAlgebra.postop_proc(*, _bandedfactor(A) * _bandedfactor(B), A, B)
 _bandedfactor(A::AbstractSparseMatrixCSC) = A
-_bandedfactor(A::UpperHessenberg) = _sparsehessenberg(A)
+_bandedfactor(A::UpperHessenberg) = SparseMatrixCSC(A)
 _bandedfactor(A) = convert(SparseMatrixCSC, A)
-# the generic conversion of an `UpperHessenberg` visits every entry
-_sparsehessenberg(A::UpperHessenberg) = triu(convert(SparseMatrixCSC, parent(A)), -1)
 
 function *(A::Diagonal, b::AbstractSparseVector)
     if size(A, 2) != length(b)

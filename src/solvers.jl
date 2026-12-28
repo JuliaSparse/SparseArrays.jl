@@ -64,7 +64,12 @@ solver that works in double precision takes a matrix of integers. The answer dep
 inferred, and an app that calls it can be trimmed.
 
 A matrix that is already of the type returned is handed over as it is, without a copy, and
-any other is copied whole, its values too. So a solver that copies the indices anyway, to
+so is one of another [`SparseArrays.AbstractSparseMatrixCSC`](@ref) type whose accessors
+return a `Vector` each, as a `SparseMatrixCSC` that shares them. Any other is copied whole,
+its values too. A solver that reads the matrix only through [`SparseArrays.getcolptr`](@ref),
+[`getrowval`](@ref) and [`getnzval`](@ref) can return `AbstractSparseMatrixCSC{Tv,Ti}` in
+place of `SparseMatrixCSC{Tv,Ti}`, also in a wrapper: it is then handed one with any other
+arrays as it is, and compiled for its type. So a solver that copies the indices anyway, to
 another width or to count from zero, returns the index type of `MT` and narrows as it
 copies.
 
@@ -76,8 +81,8 @@ The result is the same wrapper, with the element and index types that the solver
 `lu` and `qr` of a `Symmetric` or `Hermitian` matrix ask first for that wrapper, as for
 `ldlt`, so that a solver can make use of the symmetry, and with `nothing` for the
 `SparseMatrixCSC` of the full matrix. A method that returns `MT` for any `MT` is then handed
-the wrapper. `lu` of one of an abstract eltype asks only for the full matrix, whose values
-give the eltype.
+the wrapper. `lu` of one of an abstract eltype asks only for the full matrix. The element type
+of `MT` is never abstract where the values stored promote to a concrete one, which it then is.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
@@ -266,8 +271,7 @@ function _defaultsolver(f::F, ::Type{MT}, preferred::Union{Nothing,SparseSolver}
 end
 # The default solvers of SparseArrays, after SuiteSparse.jl's: `GenericSparseLU` for `lu`,
 # and `DenseSolver` for `cholesky`, `qr` and `bunchkaufman`; `ldlt` has none. A matrix that
-# `GenericSparseLU` is the default for takes `sparselu` in `\`, `factorize` and `det`, and
-# one that either is the default for takes `DenseSolver` for a pivoting strategy.
+# `GenericSparseLU` is the default for takes `sparselu` in `\`, `factorize` and `det`.
 _builtinsolver(f, ::Type) = nothing
 _builtinsolver(::typeof(lu), ::Type{<:SparseMatrixCSC}) = GenericSparseLU()
 _builtinsolver(::Union{typeof(cholesky),typeof(qr),typeof(bunchkaufman)}, ::Type) = DenseSolver()
@@ -395,8 +399,7 @@ end
 # ---- From any form of sparse matrix to the one a solver takes ----
 
 # the type that `sparse_matrixtype` and `_defaultsolver` are asked about, for `A`
-_solvertype(f, A) = _solvertype(f, A, eltype(A), _solverindtype(A))
-_solvertype(f::typeof(lu), A) = _solvertype(f, A, _solvereltype(A), _solverindtype(A))
+_solvertype(f, A) = _solvertype(f, A, _solvereltype(A), _solverindtype(A))
 _solvertype(::Union{typeof(lu),typeof(qr)}, A, ::Type{Tv}, ::Type{Ti}) where {Tv,Ti} =
     SparseMatrixCSC{Tv,Ti}
 # a complex `Symmetric` matrix has an `ldlt` and a `bunchkaufman` of its own; its `cholesky`
@@ -407,18 +410,23 @@ _solvertype(::Union{typeof(ldlt),typeof(bunchkaufman)}, A,
     A isa Symmetric && !(Tv <: Real) ? Symmetric{Tv,SparseMatrixCSC{Tv,Ti}} :
                                        Hermitian{Tv,SparseMatrixCSC{Tv,Ti}}
 
-# for `lu`, an abstract eltype is narrowed to the values stored, as LinearAlgebra's `lu`
-# does; the other factorizations go by the eltype, as LinearAlgebra's do
+# an abstract eltype is narrowed to the type that the values stored promote to
 _solvereltype(A::AbstractSparseMatrixCSC) = _storedeltype(A)
 _solvereltype(A) = isconcretetype(eltype(A)) ? eltype(A) : _storedeltype(SparseMatrixCSC(A))
 
 _solverindtype(A) = indtype(A)
-_solverindtype(A::Union{AdjOrTrans,HermOrSym,SubArray}) = _solverindtype(parent(A))
+_solverindtype(A::Union{AdjOrTrans,HermOrSym,UpperHessenberg,SubArray}) = _solverindtype(parent(A))
 
 # `A` as the matrix of type `MT` that a solver takes, without a copy where `A` is one, or a
-# wrapper or a fixed pattern of one
+# wrapper or a fixed pattern of one. `MT` may be `AbstractSparseMatrixCSC{Tv,Ti}`, of a solver
+# that reads the matrix through its accessors only. It too gets a `SparseMatrixCSC` where one
+# can share the arrays of `A`, so that it is not compiled again for the type of `A`.
+_solvermatrix(::Type{AbstractSparseMatrixCSC{Tv,Ti}}, A::AbstractSparseMatrixCSC{Tv,Ti}) where {Tv,Ti} =
+    sharedcsc(A, identity)
+_solvermatrix(::Type{AbstractSparseMatrixCSC{Tv,Ti}}, A) where {Tv,Ti} =
+    _solvermatrix(SparseMatrixCSC{Tv,Ti}, A)
 _solvermatrix(::Type{MT}, A::AbstractSparseMatrixCSC) where {MT<:SparseMatrixCSC} =
-    convert(MT, _unsafe_unfix(A))
+    convert(MT, sharedcsc(A))
 _solvermatrix(::Type{MT}, A) where {MT<:SparseMatrixCSC} = convert(MT, SparseMatrixCSC(A))
 _solvermatrix(::Type{<:Symmetric{<:Any,MT}}, A::Symmetric) where {MT} =
     Symmetric(_solvermatrix(MT, parent(A)), Symbol(A.uplo))
@@ -431,6 +439,19 @@ function _solvermatrix(::Type{<:Hermitian{<:Any,MT}}, A) where {MT}
     ishermitian(S) || _thrownothermitian(A)
     return Hermitian(S, :L)
 end
+# `A` as a `SparseMatrixCSC` to read only: one that shares the arrays of `A` where its
+# accessors return a `Vector` each, and otherwise `other(A)`, by default a copy
+sharedcsc(A::SparseMatrixCSC, other = SparseMatrixCSC) = A
+sharedcsc(A::FixedSparseCSC, other = SparseMatrixCSC) = _unsafe_unfix(A)
+function sharedcsc(A::AbstractSparseMatrixCSC{Tv,Ti}, other::F = SparseMatrixCSC) where {Tv,Ti,F}
+    colptr, rowval, nzval = getcolptr(A), getrowval(A), getnzval(A)
+    colptr isa Vector{Ti} && rowval isa Vector{Ti} && nzval isa Vector{Tv} || return other(A)
+    return SparseMatrixCSC{Tv,Ti}(size(A)..., colptr, rowval, nzval)
+end
+# the type for a solver that takes a matrix of the type `MT` in any CSC storage
+anycsctype(::Type{<:SparseMatrixCSC{Tv,Ti}}) where {Tv,Ti} = AbstractSparseMatrixCSC{Tv,Ti}
+anycsctype(::Type{<:Hermitian{Tv,<:SparseMatrixCSC{Tv,Ti}}}) where {Tv,Ti} = Hermitian{Tv,AbstractSparseMatrixCSC{Tv,Ti}}
+anycsctype(::Type{<:Symmetric{Tv,<:SparseMatrixCSC{Tv,Ti}}}) where {Tv,Ti} = Symmetric{Tv,AbstractSparseMatrixCSC{Tv,Ti}}
 # which of `Symmetric` and `Hermitian` to wrap a matrix in is chosen by its type, so that
 # the result is inferred: a complex symmetric matrix that is not wrapped is not taken as one
 @noinline _thrownothermitian(A) = throw(ArgumentError(
@@ -476,11 +497,16 @@ function lu(A::SparseWrappedOrView; kws...)
 end
 # a solver may take a `Symmetric` or `Hermitian` matrix as it is, see `_matrixtype`. One of
 # an abstract eltype is copied to the full matrix once, whose values give the eltype.
-function lu(A::HermOrSym{<:Any,<:SparseMatrixCSCOrSubArray};
+function lu(A::SparseSymmHerm;
             alg::Union{Nothing,SparseSolver} = nothing, kws...)
     isconcretetype(eltype(A)) && return _solverfactorize(lu, alg, A; kws...)
     S = SparseMatrixCSC(A)
     return lu(S; alg, kws...)
+end
+# a triangle is factorized as the matrix it is, as a solver chooses the order of its pivots
+function lu(A::Union{SparseTriangular,SparseAdjOrTransTriangular}; kws...)
+    S = SparseMatrixCSC(A)
+    return lu(S; kws...)
 end
 cholesky(A::SparseMaybeWrappedOrView; alg::Union{Nothing,SparseSolver} = nothing, kws...) =
     _solverfactorize(cholesky, alg, A; kws...)
@@ -503,24 +529,23 @@ qr(A::SparseMaybeWrappedOrView; alg::Union{Nothing,SparseSolver} = nothing, kws.
     _solverfactorize(qr, alg, A; kws...)
 
 # A positional pivoting strategy. The solvers choose their own pivoting, so `NoPivot` for
-# `cholesky` is the same as none, and another strategy is an error where a default solver takes
-# the matrix; otherwise `DenseSolver` takes it, as its keyword `pivot`, to LinearAlgebra's
-# methods.
+# `cholesky` is the same as none, and another strategy is an error: a dense copy of the matrix,
+# which `DenseSolver` factorizes with one as its keyword `pivot`, is made only where it is asked
+# for, or where `DenseSolver` is the default without a strategy too.
 cholesky(A::SparseMaybeWrappedOrView, ::NoPivot; kws...) = cholesky(A; kws...)
 cholesky(A::SparseMaybeWrappedOrView{Float16}, ::NoPivot; kws...) = cholesky(A; kws...)
 cholesky(A::SparseMaybeWrappedOrView, p::RowMaximum; kws...) = _pivoted(cholesky, A, p; kws...)
 cholesky(A::SparseMaybeWrappedOrView{Float16}, p::RowMaximum; kws...) = _pivoted(cholesky, A, p; kws...)
-# LinearAlgebra's `lu` factorizes a copy of a `Symmetric` or `Hermitian` matrix
-lu(A::Union{AbstractSparseMatrixCSC,SparseMatrixCSCSubArray,AdjOrTrans{<:Any,<:SparseMatrixCSCOrSubArray}},
-   p::LinearAlgebra.PivotingStrategy; kws...) = _pivoted(lu, A, p; kws...)
+lu(A::SparseMaybeWrappedOrView, p::LinearAlgebra.PivotingStrategy; kws...) = _pivoted(lu, A, p; kws...)
 qr(A::SparseMaybeWrappedOrView, p::LinearAlgebra.PivotingStrategy; kws...) = _pivoted(qr, A, p; kws...)
 function _pivoted(f::F, A, p; kws...) where {F}
-    _genericdefault(f, _solvertype(f, A)) || _throwpivoting(f, A)
+    _densedefault(_defaultsolver(f, _solvertype(f, A))) || _throwpivoting(f, A, p)
     return _densefactorize(f, A; pivot = p, kws...)
 end
-@noinline _throwpivoting(f, A) = throw(ArgumentError(LazyString("Pivoting strategies are not ",
+@noinline _throwpivoting(f, A, p) = throw(ArgumentError(LazyString("Pivoting strategies are not ",
     "supported by the sparse `", f, "` of a ", typeof(A), ", whose solver chooses its own ",
-    "pivoting. Call `", f, "` without one, or with the solver's keywords.")))
+    "pivoting. Call `", f, "` without one, or with the solver's keywords, or factorize a dense ",
+    "copy with `alg = SparseArrays.DenseSolver(), pivot = ", nameof(typeof(p)), "()`.")))
 
 # `ldlt` of a matrix that no solver takes, which LinearAlgebra does not compute of a dense one
 function _unsolved(::typeof(ldlt), A::Union{SparseMatrixCSCSubArray,AdjOrTrans}; kws...)
@@ -541,10 +566,14 @@ _unsolved(::typeof(ldlt), A::Symmetric{<:Complex}; kws...) =
 SparseArrays' solver that factorizes a dense copy of a sparse matrix by LinearAlgebra's
 method for a `Matrix`, and returns its factorization, such as a `Cholesky` of a `Matrix`: it
 computes `lu`, `cholesky`, `qr` and `bunchkaufman`, of any element type that those methods
-take. It is the default solver of `cholesky`, `qr` and `bunchkaufman` for a
-matrix that no other solver takes, such as one of `BigFloat`, of dual numbers or with `Int16`
-indices, and `lq` of such a matrix is LinearAlgebra's `lq` of a dense copy. It does not
-compute `ldlt`, which LinearAlgebra has no method for.
+take. It is the default solver of `cholesky`, `qr` and `bunchkaufman` of a matrix that no
+other solver takes, and `lq` of a matrix whose `qr` it computes is LinearAlgebra's `lq` of a
+dense copy. It does not compute `ldlt`, which LinearAlgebra has no method for.
+
+No other matrix is copied to a dense one unless `alg` asks for it. A pivoting strategy, as in
+`qr(A, ColumnNorm())`, which the sparse solvers do not take, is an error for a matrix that
+one of them factorizes, and `qr(A; alg = SparseArrays.DenseSolver(), pivot = ColumnNorm())`
+factorizes the dense copy.
 
 The dense copy of an `m×n` matrix holds `m*n` entries, and the factorization takes the time
 of a dense one, so `alg = SparseArrays.DenseSolver()` suits a small matrix, or one whose
@@ -778,8 +807,9 @@ LAPACK, an `Array` or a view of one: their columns have unit stride, and each st
 least as many elements after the one before as the array has rows. A right-hand side or an
 output of any other kind, such as an array on a device, is copied to an `Array` for the
 call. For a square `A` they are either the same array, to solve in place, or do not overlap;
-for a rectangular one they do not overlap. The keywords are those of the user's call of
-`ldiv!` or `rdiv!`, such as `workspace`, the one that
+for a rectangular one they do not overlap. A method writes `X` only: a `B` that is not `X`
+can be the array of the caller of `\\` or `ldiv!`, and is left as it is. The keywords are
+those of the user's call of `ldiv!` or `rdiv!`, such as `workspace`, the one that
 [`SparseArrays.sparse_workspace`](@ref) gives for `F`, which is passed only when it is not
 `nothing`. The output of that call shares no memory with `F` or with them, as
 `LinearAlgebra.deepmightalias` tells, so `F` and a workspace define
@@ -820,7 +850,8 @@ and of the right-hand side promote to: `B` arrives converted to both, and `X` is
 of `B`, whatever the index type of `F`. `X` stores the nonzero entries of the solution only.
 
 The method for any factorization solves a block of columns at a time with `sparse_ldiv!`,
-with each block made dense, for an `S` that is the eltype of `F`, and makes the whole
+with each block made dense, where the arrays that `sparse_ldiv!` is handed have the eltype
+`S`, or its real part for a complex right-hand side of a real `F`, and makes the whole
 right-hand side dense for any other `S`. A solver that can solve with a sparse right-hand side
 without making it dense defines a method for its factorization, which may be for some `op`
 or `S` only.
@@ -828,7 +859,18 @@ or `S` only.
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
 """
-function sparse_ldiv(F::SparseFactorization{T}, B::SparseMatrixCSC{T,Ti}, op::Op) where {T,Ti,Op}
+function sparse_ldiv(F::SparseFactorization, B::SparseMatrixCSC{S,Ti}, op::Op) where {S,Ti,Op}
+    # the factorization and the eltype of the arrays it is handed, as for a dense right-hand side
+    G = _ldivfactor(F, S)
+    R = _ldiveltype(G, S)
+    R === S || (R <: Real && S === Complex{R}) || return _sparse_solution(op(F) \ Matrix(B), S, Ti)
+    return ldiv_in_blocks(G, B, op, R)
+end
+# The solve a block of columns at a time, so that the dense right-hand side and solution take
+# m and n times the width of a block, not of `B`, in arrays of eltype `R`: the eltype `S` of
+# the solution, or its real part, with the real parts of a block of `c` columns in the first
+# `c` columns and the imaginary parts in the next, as `_solverldiv!` lays them out.
+function ldiv_in_blocks(F::SparseFactorization, B::SparseMatrixCSC{S,Ti}, op::Op, ::Type{R}) where {S,Ti,Op,R}
     m, n = op === identity ? size(F) : reverse(size(F))
     size(B, 1) == m ||
         throw(DimensionMismatch(lazy"the factorization solves for $m rows, but the right-hand side has $(size(B, 1))"))
@@ -836,33 +878,35 @@ function sparse_ldiv(F::SparseFactorization{T}, B::SparseMatrixCSC{T,Ti}, op::Op
     colptr = Vector{Ti}(undef, k + 1)
     colptr[1] = 1
     rowval = Ti[]
-    nzval = T[]
+    nzval = S[]
     nz = 0
-    # a block of columns at a time, so that the dense right-hand side and solution take
-    # m and n times the width of a block, not of `B`
     w = max(1, min(k, _SPARSE_LDIV_BLOCK))
-    Y = Matrix{T}(undef, m, w)
-    X = m == n ? Y : Matrix{T}(undef, n, w)
-    Bp = getcolptr(B); Bi = rowvals(B); Bx = nonzeros(B)
+    Y = Matrix{R}(undef, m, blockcolumns(R, S, w))
+    X = m == n ? Y : Matrix{R}(undef, n, blockcolumns(R, S, w))
+    Bp = getcolptr(B); Bi = getrowval(B); Bx = getnzval(B)
     # one workspace for every block
     wskw = _workspacekw(sparse_workspace(F))
     for j0 in 1:w:k
         c = min(w, k - j0 + 1)
-        Yc = view(Y, :, 1:c)
-        fill!(Yc, zero(T))
+        cols = 1:blockcolumns(R, S, c)
+        Yc = view(Y, :, cols)
+        fill!(Yc, zero(R))
         for jj in 1:c, p in Bp[j0 + jj - 1]:(Bp[j0 + jj] - 1)
-            Yc[Bi[p], jj] = Bx[p]
+            setblockentry!(Yc, Bx[p], Bi[p], jj, c)
         end
-        Xc = m == n ? Yc : view(X, :, 1:c)
+        Xc = m == n ? Yc : view(X, :, cols)
         sparse_ldiv!(Xc, F, Yc, op; wskw...)
         # the entries of the block are counted, so that the solution grows once for each
-        nzc = count(!iszero, Xc)
+        nzc = 0
+        for jj in 1:c, i in 1:n
+            nzc += !iszero(blockentry(S, Xc, i, jj, c))
+        end
         nzc < typemax(Ti) - nz || _throw_solution_overflow(Ti)
         resize!(rowval, nz + nzc)
         resize!(nzval, nz + nzc)
         for jj in 1:c
             for i in 1:n
-                x = Xc[i, jj]
+                x = blockentry(S, Xc, i, jj, c)
                 if !iszero(x)
                     nz += 1
                     rowval[nz] = i
@@ -872,12 +916,19 @@ function sparse_ldiv(F::SparseFactorization{T}, B::SparseMatrixCSC{T,Ti}, op::Op
             colptr[j0 + jj] = nz + 1
         end
     end
-    return SparseMatrixCSC{T,Ti}(n, k, colptr, rowval, nzval)
+    return SparseMatrixCSC{S,Ti}(n, k, colptr, rowval, nzval)
 end
-# a solution of another eltype through the dense solve
-sparse_ldiv(F::SparseFactorization, B::SparseMatrixCSC{S,Ti}, op::Op) where {S,Ti,Op} =
-    _sparse_solution(op(F) \ Matrix(B), S, Ti)
 const _SPARSE_LDIV_BLOCK = 64
+# the columns that a block of `c` right-hand sides of eltype `S` takes in arrays of eltype
+# `R`, and its entry `(i, jj)`, written and read
+@inline blockcolumns(::Type{S}, ::Type{S}, c::Int) where {S} = c
+@inline blockcolumns(::Type{R}, ::Type{Complex{R}}, c::Int) where {R<:Real} = 2c
+@inline setblockentry!(Y::AbstractMatrix{S}, v::S, i, jj::Int, c::Int) where {S} = (Y[i, jj] = v; nothing)
+@inline setblockentry!(Y::AbstractMatrix{R}, v::Complex{R}, i, jj::Int, c::Int) where {R<:Real} =
+    (Y[i, jj] = real(v); Y[i, c + jj] = imag(v); nothing)
+@inline blockentry(::Type{S}, X::AbstractMatrix{S}, i::Int, jj::Int, c::Int) where {S} = X[i, jj]
+@inline blockentry(::Type{Complex{R}}, X::AbstractMatrix{R}, i::Int, jj::Int, c::Int) where {R<:Real} =
+    complex(X[i, jj], X[i, c + jj])
 
 # `F \ B` for a sparse `B`, through `sparse_ldiv`, or for an abstract eltype through the dense
 # solve, as for any factorization
@@ -893,6 +944,12 @@ end
 Base.transpose(F::SparseFactorization) = TransposeFactorization(F)
 # as LinearAlgebra unwraps `transpose(F')` of a real `F`
 Base.adjoint(F::TransposeFactorization{<:Real,<:SparseFactorization}) = parent(F)
+# no factorization is wrapped more than twice: the adjoint of `transpose(F')` of a complex `F`
+# is `transpose(F)`, and the transpose of `adjoint(transpose(F))` is `F'`
+Base.adjoint(F::TransposeFactorization{T,<:AdjointFactorization{T,<:SparseFactorization}}) where {T<:Complex} =
+    transpose(parent(parent(F)))
+Base.transpose(F::AdjointFactorization{T,<:TransposeFactorization{T,<:SparseFactorization}}) where {T<:Complex} =
+    adjoint(parent(parent(F)))
 Base.size(F::SparseFactorizationOrWrapped, d::Integer) = d <= 2 ? size(F)[d] : 1
 # the copy of an adjoint or a transpose wraps `copy` of the factorization, which a solver defines
 Base.copy(F::AdjointFactorization{<:Any,<:SparseFactorization}) = AdjointFactorization(copy(parent(F)))
@@ -948,15 +1005,56 @@ function _solverldiv!(X::AbstractVecOrMat, F::SparseFactorizationOrWrapped, B::A
         sparse_ldiv!(Z, G, Y, op; kws...)
         W = complex.(view(Z, :, 1:k), view(Z, :, k+1:2k))
         _checkconvertible(eltype(X), W)
-        copyto!(X, W)
+        copysolution!(X, W)
     else
         # B is converted, and the solution checked to convert, before X is written
         Y = copyto!(Array{T}(undef, size(B)), B)
         Z = m == n ? Y : Array{T}(undef, sizeX)
         sparse_ldiv!(Z, G, Y, op; kws...)
         _checkconvertible(eltype(X), Z)
-        copyto!(X, Z)
+        copysolution!(X, Z)
     end
+    return X
+end
+# The dense solution `Z` into the output `X`, as `copyto!(X, Z)` writes it. For a sparse
+# matrix, or the adjoint or transpose of one, as `rdiv!` solves into, `copyto!` stores one
+# entry at a time, each moving the entries stored after it: these store the same entries
+# at once.
+copysolution!(X, Z) = copyto!(X, Z)
+copysolution!(X::SparseMatrixCSC, Z::AbstractMatrix) = storedense!(X, Z)
+copysolution!(X::AdjOrTrans{<:Any,<:SparseMatrixCSC}, Z::AbstractMatrix) =
+    (storedense!(parent(X), wrapperop(X)(Z)); X)
+# `X[i, j] = Z[i, j]` for every entry of a `Z` whose entries convert, in one pass: an entry
+# that `X` stores keeps its place, and another is stored unless it is the implicit zero, as
+# `setindex!` decides. `X` is written once the entries are counted.
+function storedense!(X::SparseMatrixCSC{Tv,Ti}, Z::AbstractMatrix) where {Tv,Ti}
+    m, n = size(X)
+    size(Z) == (m, n) ||
+        throw(DimensionMismatch(lazy"the output has size $(size(X)), but the solution has size $(size(Z))"))
+    colptr = getcolptr(X); rowval = getrowval(X); nzval = nonzeros(X)
+    newptr = Vector{Int}(undef, n + 1)
+    newrowval = Ti[]
+    newnzval = Tv[]
+    sizehint!(newrowval, length(rowval))
+    sizehint!(newnzval, length(rowval))
+    for j in 1:n
+        newptr[j] = length(newrowval) + 1
+        k, kend = Int(colptr[j]), Int(colptr[j + 1]) - 1
+        for i in 1:m
+            v = convert(Tv, Z[i, j])
+            stored = k <= kend && rowval[k] == i
+            stored && (k += 1)
+            if stored || !_isimplicitzero(v, Tv)
+                push!(newrowval, i)
+                push!(newnzval, v)
+            end
+        end
+    end
+    newptr[n + 1] = length(newrowval) + 1
+    _checknnzfits(Ti, length(newrowval))
+    copyto!(colptr, newptr)
+    copyto!(resize!(rowval, length(newrowval)), newrowval)
+    copyto!(resize!(nzval, length(newnzval)), newnzval)
     return X
 end
 
@@ -1010,16 +1108,21 @@ function _solverdiv(F::SparseFactorizationOrWrapped, B::AbstractVecOrMat)
     S = promote_op(\, eltype(F), eltype(B))
     G = _ldivfactor(F, S)
     X = similar(B, S, B isa AbstractVector ? (size(G, 2),) : (size(G, 2), size(B, 2)))
+    # a sparse `B` that is no `SparseSolveRHS`, such as a `Symmetric` one or a view of rows,
+    # is solved as its sparse copy is, a block of columns at a time
+    X isa Union{SparseMatrixCSC,SparseVector} && _sparse_rhs_eltypes(F, B) &&
+        return convert(typeof(X), _solversparsediv(F, sparse(B)))
     return ldiv!(X, G, B)
 end
 function _solverrdiv(B::AbstractMatrix, F::SparseFactorizationOrWrapped)
     require_one_based_indexing(B)
     S = promote_op(/, eltype(B), eltype(F))
     G = _ldivfactor(F, S)
-    m, n = size(G)
-    size(B, 2) == n ||
-        throw(DimensionMismatch(lazy"the right-hand side has $(size(B, 2)) columns, but the factorization is $m×$n"))
-    X = similar(B, S, (size(B, 1), m))
+    checkrdivcolumns(B, G)
+    X = similar(B, S, (size(B, 1), size(G, 1)))
+    # a sparse `B` that is no `SparseRDivLHS`, as in `_solverdiv`
+    X isa SparseMatrixCSC && _sparse_rhs_eltypes(F, B) &&
+        return convert(typeof(X), _factorization_rdiv(sparse(B), F))
     # X * G == B is G' * X' == B', or with transposes where that unwraps `G`, as `rdiv!` solves it
     if G isa AdjointFactorization
         ldiv!(adjoint(X), parent(G), _columns(adjoint(B)))
@@ -1028,20 +1131,35 @@ function _solverrdiv(B::AbstractMatrix, F::SparseFactorizationOrWrapped)
     end
     return X
 end
+checkrdivcolumns(B, F) = size(B, 2) == size(F, 2) ||
+    throw(DimensionMismatch(lazy"the right-hand side has $(size(B, 2)) columns, but the factorization is $(size(F, 1))×$(size(F, 2))"))
 # the adjoint or transpose of a row vector unwraps to a vector, which is one column here
 _columns(B::AbstractVector) = reshape(B, :, 1)
 _columns(B::AbstractMatrix) = B
 
+# The outputs of `ldiv!` and `rdiv!`: arrays that can hold any solution, so that a call with
+# another, such as a structured matrix or a sparse matrix with a fixed pattern, throws before
+# it writes, as the products with `Q` do. They are the arrays that store every entry and the
+# sparse matrices and vectors, and the views, reshapes, adjoints and transposes of those.
+holdsany(::Union{DenseArray,SparseMatrixCSC,SparseVector}) = true
+holdsany(X::Union{SubArray,Base.ReshapedArray,Base.ReinterpretArray,PermutedDimsArray,AdjOrTrans}) =
+    holdsany(parent(X))
+holdsany(X) = false
+checksolveoutput(X) = holdsany(X) ? nothing : throw_solveoutput(X)
+@noinline throw_solveoutput(X) =
+    throw(ArgumentError(lazy"a solve cannot write its solution to a $(typeof(X)), which may not store every entry of it; solve into an `Array` or a `SparseMatrixCSC`, or with `\` or `/`"))
+
 ldiv!(F::SparseFactorizationOrWrapped, B::AbstractVecOrMat; kws...) =
-    (checksquare(F); _solverldiv!(B, F, B; kws...))
+    (checksquare(F); checksolveoutput(B); _solverldiv!(B, F, B; kws...))
 # for a vector and for a matrix, as specific as LinearAlgebra's methods for any factorization
 ldiv!(X::AbstractVector, F::SparseFactorizationOrWrapped, B::AbstractVector; kws...) =
-    _solverldiv!(X, F, B; kws...)
+    (checksolveoutput(X); _solverldiv!(X, F, B; kws...))
 ldiv!(X::AbstractMatrix, F::SparseFactorizationOrWrapped, B::AbstractMatrix; kws...) =
-    _solverldiv!(X, F, B; kws...)
+    (checksolveoutput(X); _solverldiv!(X, F, B; kws...))
 ldiv!(X::AbstractVecOrMat, F::SparseFactorizationOrWrapped, B::AbstractVecOrMat; kws...) =
-    _solverldiv!(X, F, B; kws...)
-rdiv!(B::AbstractMatrix, F::SparseFactorizationOrWrapped; kws...) = _rdiv_factorization!(B, F; kws...)
+    (checksolveoutput(X); _solverldiv!(X, F, B; kws...))
+rdiv!(B::AbstractMatrix, F::SparseFactorizationOrWrapped; kws...) =
+    (checksolveoutput(B); _rdiv_factorization!(B, F; kws...))
 # `\` and `/` for each form of factorization, as specific as LinearAlgebra's methods for it,
 # for a complex right-hand side of a real factorization among them
 for W in (:(SparseFactorization{T}), :(AdjointFactorization{T,<:SparseFactorization}),
@@ -1063,6 +1181,53 @@ end
 /(B::Transpose{Complex{T},Vector{Complex{T}}}, F::TransposeFactorization{T,<:SparseFactorization}) where {T<:BlasReal} =
     _solverrdiv(B, F)
 
+# `transpose(F')` and `adjoint(transpose(F))` of a complex factorization are `conj(F)`, which
+# no solver takes, and which `factorize` returns for the transpose of a wide complex matrix:
+# `conj(F) * X = B` is `F * conj(X) = conj(B)`. A solve with one conjugates a copy of its
+# right-hand side, solves with `F`, and conjugates the solution, here and nowhere else. In
+# place it solves in that copy, so that a solve that throws leaves `B` untouched. `\` and `/`
+# are for a complex eltype, which LinearAlgebra's methods for a real one cannot meet.
+for W in (:(AdjointFactorization{T,<:TransposeFactorization{T,<:SparseFactorization}}),
+          :(TransposeFactorization{T,<:AdjointFactorization{T,<:SparseFactorization}}))
+    @eval begin
+        \(F::$W, B::AbstractVecOrMat) where {T<:Complex} = conjldiv(parent(parent(F)), B)
+        /(B::AbstractMatrix, F::$W) where {T<:Complex} = conjrdiv(B, parent(parent(F)))
+        ldiv!(F::$W, B::AbstractVecOrMat; kws...) where {T} =
+            copyto!(B, conjsolution!(ldiv!(parent(parent(F)), conj(B); kws...)))
+        # for a vector and for a matrix, as for `F` itself
+        ldiv!(X::AbstractVector, F::$W, B::AbstractVector; kws...) where {T} =
+            conjsolution!(ldiv!(X, parent(parent(F)), conj(B); kws...))
+        ldiv!(X::AbstractMatrix, F::$W, B::AbstractMatrix; kws...) where {T} =
+            conjsolution!(ldiv!(X, parent(parent(F)), conj(B); kws...))
+        ldiv!(X::AbstractVecOrMat, F::$W, B::AbstractVecOrMat; kws...) where {T} =
+            conjsolution!(ldiv!(X, parent(parent(F)), conj(B); kws...))
+    end
+end
+# `conj(F) \ B` and `B / conj(F)`. A sparse `B` that `\` and `/` with `F` solve as its sparse
+# copy, such as a `Symmetric` one or a view of rows, is solved as that copy here too, and the
+# solution has the type they return: `conj` of such a `B` may be a dense matrix.
+function conjldiv(F, B::AbstractVecOrMat)
+    if !(B isa SparseSolveRHS) && _sparse_rhs_eltypes(F, B)
+        X = similar(B, promote_op(\, eltype(F), eltype(B)), map(zero, size(B)))
+        X isa Union{SparseMatrixCSC,SparseVector} &&
+            return convert(typeof(X), conjsolution!(F \ conj(sparse(B))))
+    end
+    return conjsolution!(F \ conj(B))
+end
+function conjrdiv(B::AbstractMatrix, F)
+    if !(B isa SparseRDivLHS) && _sparse_rhs_eltypes(F, B)
+        X = similar(B, promote_op(/, eltype(B), eltype(F)), (0, 0))
+        if X isa SparseMatrixCSC
+            checkrdivcolumns(B, F)
+            return convert(typeof(X), conjsolution!(conj(sparse(B)) / F))
+        end
+    end
+    return conjsolution!(conj(B) / F)
+end
+# the conjugate of a solution in place, which for a sparse one is that of its stored entries
+conjsolution!(X::Union{SparseMatrixCSC,SparseVector}) = (map!(conj, nonzeros(X), nonzeros(X)); X)
+conjsolution!(X) = map!(conj, X, X)
+
 
 # ---- Workspaces ----
 
@@ -1078,7 +1243,9 @@ the same type, element type and index type, growing on its first solve with a la
 
 A solve with a dense `X` and `B` of the element type of `F`, whose columns have unit stride,
 then allocates nothing for most solvers. Another `X` or `B` is solved through a copy, which
-allocates, and where the solution has a wider element type than `F`, such as `Float64` for a
+allocates. So is the `B` of `rdiv!`, whose rows are the right-hand sides, unless it is the
+adjoint or the transpose of such a matrix, as in `rdiv!(X', F; workspace)`. Where the
+solution has a wider element type than `F`, such as `Float64` for a
 `Float32` factorization, `F` is converted to it and the workspace is not used, unless `F`
 solves in a wider element type itself, as `SparseArrays.sparse_ldiv_widens` tells.
 
@@ -1573,12 +1740,18 @@ sparse_refactorize!(f, F::SparseFactorization, A; kws...) =
     throw(ArgumentError(lazy"a $(typeof(F)) cannot be refactorized by `$(f)!` with a $(typeof(A)). Compute a new factorization with `$f`."))
 
 _solverrefactorize!(f::Fn, F, A; kws...) where {Fn} =
-    sparse_refactorize!(f, F, _solvermatrix(_solvertype(f, A), A); kws...)
+    sparse_refactorize!(f, F, _solvermatrix(refactorizetype(F, _solvertype(f, A)), A); kws...)
+# the type that `F` is refactorized with a matrix of the type `MT` in
+refactorizetype(::SparseFactorization, ::Type{MT}) where {MT} = MT
 
 lu!(F::SparseFactorization, A::SparseMaybeWrappedOrView; kws...) = _solverrefactorize!(lu, F, A; kws...)
 cholesky!(F::SparseFactorization, A::SparseMaybeWrappedOrView; kws...) =
     _solverrefactorize!(cholesky, F, A; kws...)
 ldlt!(F::SparseFactorization, A::SparseMaybeWrappedOrView; kws...) = _solverrefactorize!(ldlt, F, A; kws...)
+# a matrix in any other form, such as a triangle, is refactorized as the sparse matrix it is
+for f! in (:lu!, :cholesky!, :ldlt!)
+    @eval $f!(F::SparseFactorization, A::AbstractMatrix; kws...) = $f!(F, SparseMatrixCSC(A); kws...)
+end
 
 # A factorization that is not a `SparseFactorization` has its own methods of `cholesky!` and
 # `ldlt!`, for a `SparseMatrixCSC`. A fixed-pattern matrix reaches them as the plain matrix
