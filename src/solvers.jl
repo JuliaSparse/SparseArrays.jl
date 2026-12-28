@@ -8,10 +8,10 @@
 # that the solver asks for, so that a solver defines `sparse_matrixtype` and
 # `sparse_factorize` and no method of a LinearAlgebra function for a sparse matrix.
 #
-# Where no other solver takes a matrix, SparseArrays' own do: `GenericSparseLU` computes `lu`
-# in Julia (see `sparselu.jl`), and `DenseSolver` computes `cholesky`, `qr`, `lq` and
-# `bunchkaufman` of a dense copy of it by LinearAlgebra's methods. No solver computes its
-# `ldlt`, which throws.
+# Where no other solver takes a matrix, SparseArrays' own do: `_builtinsolver` names the one
+# of each factorization, which is a factorization written in Julia or `DenseSolver`, the
+# factorization of a dense copy of the matrix by LinearAlgebra's methods. A factorization
+# that has neither throws.
 #
 # Sections, in order:
 # - The interface
@@ -113,9 +113,24 @@ it shares with others the same name and meaning:
 * `allowsingular::Bool = false`, for `lu`, as for dense `lu`: whether a singular matrix
   whose factors are finite, with zeros on the diagonal of `U`, is a success. Then
   `check = true` does not throw for it, and `issuccess(F; allowsingular = true)` is `true`.
-* `q`, for `lu`, and `perm`, for `cholesky` and `ldlt`: a permutation vector, the
-  fill-reducing order of the columns to use instead of the solver's own. A solver that
-  also pivots on columns starts from it, and may return another.
+* `q`, for `lu`, and `perm`, for `cholesky`, `ldlt` and `bunchkaufman`: a permutation
+  vector, the fill-reducing order of the columns to use instead of the solver's own. A
+  solver that also pivots on columns starts from it, and may return another.
+* `ordering = :auto`: the way to find a fill-reducing order of the columns. `:auto` is the
+  solver's choice, which may be to leave a small matrix as it is, and `:natural` none: the
+  solver keeps the columns in their order, and moves one only for another reason, as a
+  solver that pivots on columns does. `:amd`, for `cholesky`, `ldlt`, `bunchkaufman` and
+  `lu`, is an approximate minimum degree ordering of a symmetric pattern, and `:colamd`,
+  for `lu` and `qr`, one of the columns of any pattern; the one that a factorization does
+  not take is an `ArgumentError`, as any other value is. A solver may tie an ordering to
+  the way it chooses its pivots, and take another where the one named does not apply to
+  the matrix. The solvers of SparseArrays take AMD and COLAMD from SuiteSparse.jl, as
+  [`SparseArrays.default_ordering`](@ref) gives them. Where it is not loaded, `:auto`,
+  `:amd` and `:colamd` are the minimum degree orderings of SparseArrays itself. A solver
+  may take other values too, as those of SparseArrays take a
+  [`SparseArrays.SparseOrdering`](@ref): an ordering object is taken by the solvers written
+  in Julia, and the solver of a library takes the orderings of its library. It is not given
+  together with `q` or `perm`.
 * `rook::Bool`, for `bunchkaufman`, given as `true` only: rook pivoting, which
   `bunchkaufman(A, true)` asks for. As for a dense matrix, the call takes `rook` only as
   that positional argument.
@@ -269,17 +284,25 @@ function _defaultsolver(f::F, ::Type{MT}, preferred::Union{Nothing,SparseSolver}
     solver = _takes(f, sparse_solver_default(f), MT)
     return solver === nothing ? _builtinsolver(f, MT) : solver
 end
-# The default solvers of SparseArrays, after SuiteSparse.jl's: `GenericSparseLU` for `lu`,
-# and `DenseSolver` for `cholesky`, `qr` and `bunchkaufman`; `ldlt` has none. A matrix that
-# `GenericSparseLU` is the default for takes `sparselu` in `\`, `factorize` and `det`.
+# The default solvers of SparseArrays, after SuiteSparse.jl's, a method for each
+# factorization; one without a method has none. A matrix whose default solver is one of
+# them, which `has_builtin_default` tells, keeps `sparselu` in `\`, `factorize` and `det`.
 _builtinsolver(f, ::Type) = nothing
 _builtinsolver(::typeof(lu), ::Type{<:SparseMatrixCSC}) = GenericSparseLU()
-_builtinsolver(::Union{typeof(cholesky),typeof(qr),typeof(bunchkaufman)}, ::Type) = DenseSolver()
+_builtinsolver(::typeof(cholesky), ::Type) = DenseSolver()
+_builtinsolver(::typeof(qr), ::Type) = DenseSolver()
+_builtinsolver(::typeof(bunchkaufman), ::Type) = DenseSolver()
+# `solver` where it takes a matrix of type `MT`, and `fallback` otherwise
+solver_or_fallback(f::F, solver::SparseSolver, fallback, ::Type{MT}) where {F,MT} =
+    sparse_matrixtype(f, solver, MT) === nothing ? fallback : solver
 # whether `solver` is none of those that factorize a matrix as a sparse one
 _densedefault(solver) = solver === nothing || solver isa DenseSolver
+# Whether `solver` is one of SparseArrays' own, or none: each solver of SparseArrays adds a
+# method beside its type.
+is_builtin_solver(solver) = false
+is_builtin_solver(::Nothing) = true
 # whether `f` of a matrix of type `MT` has no default solver other than SparseArrays' own
-_genericdefault(f::F, ::Type{MT}) where {F,MT} =
-    (s = _defaultsolver(f, MT); _densedefault(s) || s isa GenericSparseLU)
+has_builtin_default(f::F, ::Type{MT}) where {F,MT} = is_builtin_solver(_defaultsolver(f, MT))
 
 # ---- The project's default solvers ----
 
@@ -366,22 +389,31 @@ function _checkcomputes(f, solver::SparseSolver, name)
     return solver
 end
 
-# The preferences, read as SparseArrays is precompiled. An unknown key is a warning, so that a
-# project shared with a later Julia can name a factorization that this one does not know; a
-# value that names no solver is an error.
+# The preferences, read as SparseArrays is precompiled. A value that names no solver is an
+# error.
 function _projectsolvers()
     uuid = Base.PkgId(@__MODULE__).uuid
     prefs = Base.get_preferences(uuid)
     if Base.generating_output()
         foreach(key -> Base.record_compiletime_preference(uuid, key), _SOLVER_PREFERENCES)
     end
-    for key in keys(prefs)
-        key in _SOLVER_PREFERENCES ||
-            @warn "SparseArrays has no preference $key; its preferences are $(join(_SOLVER_PREFERENCES, ", ")), each the name of a solver."
-    end
     return (lu = _parsesolver(lu, prefs), cholesky = _parsesolver(cholesky, prefs),
             ldlt = _parsesolver(ldlt, prefs), qr = _parsesolver(qr, prefs),
             bunchkaufman = _parsesolver(bunchkaufman, prefs))
+end
+# An unknown key, such as a misspelt one, is a warning, so that a project shared with a later
+# Julia can name a factorization that this one does not know. Julia compiles SparseArrays
+# again only for a key that it knows, so the keys are checked each time SparseArrays is
+# loaded, when the cache of a session before the key was written would hide a warning given
+# as SparseArrays is precompiled.
+function checkpreferences(prefs::Dict{String,Any} = Base.get_preferences(Base.PkgId(@__MODULE__).uuid))
+    unknown = sort!(filter!(!in(_SOLVER_PREFERENCES), collect(keys(prefs))))
+    isempty(unknown) && return
+    @warn LazyString("SparseArrays ignores the ", length(unknown) == 1 ? "preference " : "preferences ",
+        join(("`" * key * "`" for key in unknown), ", ", " and "), " of this project, which it does not have. ",
+        "Its preferences are ", join(("`" * key * "`" for key in _SOLVER_PREFERENCES), ", ", " and "),
+        ", each the name of a solver.")
+    return
 end
 function _parsesolver(f, prefs::Dict{String,Any})
     key = string(f)
@@ -528,6 +560,15 @@ end
 qr(A::SparseMaybeWrappedOrView; alg::Union{Nothing,SparseSolver} = nothing, kws...) =
     _solverfactorize(qr, alg, A; kws...)
 
+# A solver is the keyword `alg`. As an argument it would reach LinearAlgebra's methods of `lu`
+# and `qr` for any matrix, which copy the matrix and then throw a `MethodError` of `lu!` or `qr!`.
+for f in (:lu, :cholesky, :ldlt, :qr, :bunchkaufman)
+    @eval $f(A::SparseMaybeWrappedOrView, alg::SparseSolver; kws...) = throwpositionalsolver($f, alg)
+end
+@noinline throwpositionalsolver(f, alg) = throw(ArgumentError(LazyString("`", f, "` of a sparse ",
+    "matrix takes its solver as the keyword `alg`, not as an argument. Call `", f, "(A; alg = ",
+    typeof(alg), "())`.")))
+
 # A positional pivoting strategy. The solvers choose their own pivoting, so `NoPivot` for
 # `cholesky` is the same as none, and another strategy is an error: a dense copy of the matrix,
 # which `DenseSolver` factorizes with one as its keyword `pivot`, is made only where it is asked
@@ -605,6 +646,7 @@ true
 ```
 """
 struct DenseSolver <: SparseSolver end
+is_builtin_solver(::DenseSolver) = true
 sparse_matrixtype(::Union{typeof(lu),typeof(qr)}, ::DenseSolver, ::Type{MT}) where {MT<:SparseMatrixCSC} = MT
 sparse_matrixtype(::Union{typeof(cholesky),typeof(bunchkaufman)}, ::DenseSolver,
                   ::Type{MT}) where {MT<:HermOrSym{<:Any,<:SparseMatrixCSC}} = MT
@@ -1297,6 +1339,16 @@ _checkworkspace(::Nothing, F) = nothing
 end
 @noinline _throw_workspace_aliasing() =
     throw(ArgumentError("the workspace must not share memory with the output, the right-hand side or the factorization"))
+
+# The workspace of the factorizations written in Julia: one vector, which a solve in the
+# eltype `T` of the factorization permutes a column of the right-hand side into. A solve in
+# another eltype, or without a workspace, allocates its own with `_scratch`.
+struct ScratchWorkspace{T}
+    y::Vector{T}
+end
+LinearAlgebra.aliasparts(ws::ScratchWorkspace) = (ws.y,)
+_scratch(ws::ScratchWorkspace{T}, ::Type{T}, n::Int) where {T} = resize!(ws.y, n)
+_scratch(ws, ::Type{T}, n::Int) where {T} = Vector{T}(undef, n)
 
 
 # ---- Determinants ----

@@ -18,10 +18,12 @@ _suitesparse_loaded() = isdefined(@__MODULE__, :UMFPACK)
 const _SuiteSparse = Base.PkgId(Base.UUID("4607b0f0-06f3-5cda-b6b1-a6196a1729e9"), "SuiteSparse")
 
 # Called as each package is loaded. SuiteSparse.jl itself loads SparseArrays, and is then
-# already loading.
+# already loading. A session, but not the process that precompiles a package, is also told
+# of the preferences that SparseArrays does not have, see `checkpreferences` in `solvers.jl`.
 function _load_suitesparse(pkg::Base.PkgId)
     pkg == Base.PkgId(SparseArrays) || return
     invokelatest(_require_suitesparse)
+    Base.generating_output() || invokelatest(checkpreferences)
     return
 end
 

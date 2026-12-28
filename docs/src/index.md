@@ -757,9 +757,7 @@ takes it:
 1. the solver that the [project names](@ref man-sparse-default-solver), if it names one;
 2. a solver of SuiteSparse.jl, for the [element types](@ref man-sparse-eltype) that it
    takes: UMFPACK for `lu`, CHOLMOD for `cholesky` and `ldlt`, and SPQR for `qr`;
-3. a solver of SparseArrays: [`SparseArrays.GenericSparseLU`](@ref) for `lu`, and
-   [`SparseArrays.DenseSolver`](@ref) for `cholesky`, `qr` and `bunchkaufman`. `ldlt` has
-   none.
+3. a solver of SparseArrays, which the table below lists.
 
 A package that defines the element type of a matrix, such as its own number type, can give
 the solver of that matrix, which then comes after the project's and before the others.
@@ -775,14 +773,15 @@ every matrix where SuiteSparse.jl is not loaded, the solvers of SparseArrays com
 
 | Factorization | SuiteSparse.jl | SparseArrays |
 |:--------------|:---------------|:-------------|
-| `lu` | UMFPACK | `GenericSparseLU`: sparse, in the element type of the matrix |
+| `lu` | UMFPACK | [`GenericSparseLU`](@ref SparseArrays.GenericSparseLU): sparse, in the element type of the matrix |
 | `cholesky` | CHOLMOD | `DenseSolver`: a dense factorization of a dense copy |
 | `ldlt` | CHOLMOD | none: it throws |
 | `qr`, and `lq` through it | SPQR | `DenseSolver` |
 | `bunchkaufman` | none | `DenseSolver`, for every matrix |
 
-A dense copy of an `m×n` matrix holds `m*n` entries. `rank` needs a `qr` that reveals the
-rank, so it throws where SPQR does not take the matrix.
+[`SparseArrays.DenseSolver`](@ref) factorizes a dense copy, which holds `m*n` entries for
+an `m×n` matrix. `rank` needs a `qr` that reveals the rank, so it throws where SPQR does
+not take the matrix.
 
 ```jldoctest
 julia> A = sparse([4.0 1 0; 1 3 1; 0 1 2]);
@@ -820,6 +819,8 @@ The preferences can also go in a `LocalPreferences.toml` next to the `Project.to
 `[SparseArrays]`. Julia reads them only for a package that the project lists, so a project
 that does not depend on SparseArrays directly lists it under `[extras]`. SparseArrays reads
 them as it is precompiled, so changing one compiles it, and the packages that use it, again.
+A key that is none of these five, such as a misspelt one, chooses nothing, and SparseArrays
+warns of it each time it is loaded.
 
 The project's solver comes before the default ones, for the matrices it takes; any other
 matrix keeps its default solver. Every function that takes a default solver takes it:

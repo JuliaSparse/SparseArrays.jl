@@ -371,18 +371,17 @@ end
 
 # ---- Orderings ----
 
-@testset "sparselu: ordering by a function" begin
+@testset "sparselu: the keyword `ordering`" begin
     # an arrow pointing the wrong way fills in completely in its natural order; AMD and COLAMD
     # come with SuiteSparse.jl, and are tested there
     n = 40
     A = sparse([1:n; fill(1, n - 1); 2:n], [1:n; 2:n; fill(1, n - 1)], [fill(4.0, n); fill(1.0, 2n - 2)])
-    b = collect(1.0:n)
     @test nnz(sparselu(A; ordering=:natural).L) == n * (n + 1) ÷ 2
     @test_throws ArgumentError sparselu(A; ordering=:metis)
-    # a function orders each block: turning the arrow around by hand keeps the factors sparse
-    F = sparselu(A; ordering = B -> reverse(1:size(B, 2)))
-    @test nnz(F.L) == 2n - 1 && F \ b ≈ Matrix(A) \ b
-    @test_throws ArgumentError sparselu(A; ordering = B -> [1, 1])
+    # the error names the type of a value that is no ordering, and does not print a vector
+    @test_throws r"got a Vector\{Int\d+\}: a permutation" lu(A; alg = SparseArrays.GenericSparseLU(), ordering = collect(1:n))
+    # a function is not an ordering: the error says to wrap it in one
+    @test_throws "got a function: wrap it in a `SparseArrays.ColumnOrdering`" sparselu(A; ordering = B -> reverse(1:size(B, 2)))
 end
 
 @testset "sparselu: orderings through the interface" begin
@@ -393,10 +392,32 @@ end
         F = lu(A; alg = SparseArrays.GenericSparseLU(), ordering = ord)
         @test F.q == n:-1:1 && nnz(F.L) == 2n - 1 && F \ b ≈ Matrix(A) \ b
     end
-    # a failed ordering keeps the natural order
+    # an ordering that reports a failure, with `false` or still with `nothing`, keeps the
+    # natural order, and `true` is no result
+    @test sparselu(A; ordering = MockSymmetricOrdering(false, true)).q == 1:n
     @test sparselu(A; ordering = MockSymmetricOrdering(nothing, true)).q == 1:n
+    @test_throws "must return an integer, `missing`, or `false` where the ordering failed, got `true`" sparselu(A; ordering = MockSymmetricOrdering(true, true))
+    # the default orderings, those of SparseArrays itself where no package gives others, turn
+    # the arrow around, and the column one moves a column that meets every other one
+    @test nnz(sparselu(A).L) == nnz(sparselu(A; ordering = :amd).L) == 2n - 1
+    @test nnz(sparselu(A; ordering = SparseArrays.MinimumDegreeOrdering()).L) == 2n - 1
+    B = spdiagm(0 => fill(4.0, n), 1 => ones(n - 1))
+    B[:, 1] .= 1.0
+    F = sparselu(B; ordering = SparseArrays.ColumnMinimumDegreeOrdering())
+    @test nnz(sparselu(B; ordering = :natural).L) == n * (n + 1) ÷ 2 && nnz(F.L) == 2n - 1 && F \ b ≈ Matrix(B) \ b
+    # `:auto` leaves a block of fewer than 16 columns as it is, and an ordering that the
+    # caller names is taken whatever the size, as by the factorizations of a whole matrix
+    S = A[1:8, 1:8]
+    @test sparselu(S).q == 1:8 && sparselu(S; ordering = MockColumnOrdering()).q == 8:-1:1
     @test_throws "must write a permutation" sparselu(A; ordering = MockSymmetricOrdering(3n, false))
     @test_throws "must return an integer" sparselu(A; ordering = MockSymmetricOrdering(1.5, true))
+    @static if COMPREHENSIVE
+        # an ordering without a method of `ordering_permute!` throws, rather than keep the natural order
+        @test_throws MethodError sparselu(A; ordering = MockMethodlessOrdering())
+        # an ordering of neither kind is refused, as the other factorizations refuse it,
+        # rather than taken for the natural order
+        @test_throws "a `SparseArrays.SymmetricOrdering` or a `SparseArrays.ColumnOrdering`, got a" sparselu(A; ordering = MockKindlessOrdering())
+    end
 end
 
 @testset "ordering_permute!: a column ordering of a rectangular pattern" begin
@@ -657,6 +678,12 @@ end
         @test_throws ArgumentError lu!(F, C; tol = 2)
         @test_throws ArgumentError lu!(F, C; q = n:-1:1, ordering = :natural)
         @test_throws SingularException lu!(F, spzeros(n, n))
+        # an ordering that `lu` refuses, a function among them, and a matrix in which a
+        # column stores a row twice, are refused as `lu` refuses them
+        @test_throws "got a function: wrap it in a `SparseArrays.ColumnOrdering`" lu!(F, C; ordering = M -> 1:size(M, 2))
+        rows = copy(rowvals(C))
+        rows[2] = rows[1]
+        @test_throws "whose column 1 stores row $(rows[1]) twice" lu!(F, SparseMatrixCSC(n, n, SparseArrays.getcolptr(C), rows, nonzeros(C)))
         @test F \ b ≈ Matrix(C) \ b
         # `F` keeps its types: a matrix of other ones is converted
         @test lu!(F, SparseMatrixCSC{BigFloat,Int32}(C)) isa SparseLU{Float64,Int} && F \ b ≈ Matrix(C) \ b
@@ -732,7 +759,7 @@ end
     # by insertion, through the second halves of its buffers
     A = sparse(ones(60, 60) + 60I)
     scrambled = mod1.(7 .* (1:60), 60)
-    F = sparselu(A; ordering = B -> scrambled)
+    F = sparselu(A; ordering = MockGivenOrdering(scrambled))
     @test F.q == scrambled && F.L * F.U ≈ A[F.p, F.q]
     rows = [scrambled; zeros(Int, 60)]
     vals = Float64.(rows)
