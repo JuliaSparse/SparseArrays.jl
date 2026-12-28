@@ -365,6 +365,10 @@ function generic_factorizations()
     bad = 0
     F = ldlt(H)
     bad += check(F isa SparseArrays.SparseCholesky{BigFloat,Int} && near(F \ b, [1, 1, 1]))
+    # an indefinite matrix, with zeros on its diagonal
+    S = Symmetric(sparse([0.0 1 0; 1 0 2; 0 2 3]))
+    G = bunchkaufman(S)
+    bad += check(near(G \ [2.0, 7.0, 13.0], [1.0, 2.0, 3.0]) && near(det(G), -3.0))
     return bad
 end
 

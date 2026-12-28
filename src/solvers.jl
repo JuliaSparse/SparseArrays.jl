@@ -296,7 +296,7 @@ _builtinsolver(::typeof(lu), ::Type{<:SparseMatrixCSC}) = GenericSparseLU()
 _builtinsolver(f::typeof(ldlt), ::Type{MT}) where {MT} = solver_or_fallback(f, GenericSparseLDLt(), nothing, MT)
 _builtinsolver(::typeof(cholesky), ::Type) = DenseSolver()
 _builtinsolver(::typeof(qr), ::Type) = DenseSolver()
-_builtinsolver(::typeof(bunchkaufman), ::Type) = DenseSolver()
+_builtinsolver(f::typeof(bunchkaufman), ::Type{MT}) where {MT} = solver_or_fallback(f, GenericSparseBunchKaufman(), nothing, MT)
 # `solver` where it takes a matrix of type `MT`, and `fallback` otherwise
 solver_or_fallback(f::F, solver::SparseSolver, fallback, ::Type{MT}) where {F,MT} =
     sparse_matrixtype(f, solver, MT) === nothing ? fallback : solver
@@ -515,8 +515,33 @@ function _solverfactorize(f::F, alg::Union{Nothing,SparseSolver}, A; kws...) whe
     solver isa DenseSolver && return _densefactorize(f, A; kws...)
     T = _matrixtype(f, solver, A, MT)
     T === nothing && _throwunsolvable(f, solver, A)
-    return sparse_factorize(f, solver, _solvermatrix(T, A); kws...)
+    return factorize_converted(f, solver, T, A; kws...)
 end
+# `f(A)` by `solver`, which takes `A` as a matrix of type `T`
+factorize_converted(f::F, solver::SparseSolver, ::Type{T}, A; kws...) where {F,T} =
+    sparse_factorize(f, solver, _solvermatrix(T, A); kws...)
+# `bunchkaufman` of a matrix that is not wrapped goes by its values, as that of a dense one
+# does: a Hermitian matrix is handed over as its upper triangle, the form that the dense
+# factorization is in, where `cholesky` and `ldlt` get the lower one, and a complex matrix
+# that is symmetric and not Hermitian as the `Symmetric` one, where the solver takes that.
+# The two calls are for one type of factorization where the solver has one for both, as
+# `GenericSparseBunchKaufman` has, so the result is inferred.
+function factorize_converted(f::typeof(bunchkaufman), solver::SparseSolver, ::Type{T}, A;
+                             kws...) where {MT,T<:Hermitian{<:Any,MT}}
+    A isa HermOrSym && return sparse_factorize(f, solver, _solvermatrix(T, A); kws...)
+    checksquare(A)
+    S = _solvermatrix(MT, A)
+    ishermitian(S) && return sparse_factorize(f, solver, Hermitian(S, :U); kws...)
+    TS = symmetrictype(f, solver, A)
+    (TS === nothing || !issymmetric(S)) && _thrownothermitian(A)
+    return sparse_factorize(f, solver, _solvermatrix(TS, Symmetric(S, :U)); kws...)
+end
+# the type in which `solver` takes a complex symmetric matrix with the types of `A`, or
+# `nothing`: a real symmetric matrix is Hermitian
+symmetrictype(f::F, solver, A) where {F} = symmetrictype(f, solver, eltype(A), _solverindtype(A))
+symmetrictype(f::F, solver, ::Type{<:Real}, ::Type) where {F} = nothing
+symmetrictype(f::F, solver, ::Type{Tv}, ::Type{Ti}) where {F,Tv,Ti} =
+    sparse_matrixtype(f, solver, Symmetric{Tv,SparseMatrixCSC{Tv,Ti}})
 # the type that `solver` takes `A` in: for `lu` and `qr` of a `Symmetric` or `Hermitian`
 # matrix, the wrapper where the solver takes it, as for `ldlt`, and otherwise that of `MT`
 _matrixtype(f::F, solver, A, ::Type{MT}) where {F,MT} = sparse_matrixtype(f, solver, MT)
@@ -606,7 +631,7 @@ _unsolved(f, A; kws...) =
 SparseArrays' solver that factorizes a dense copy of a sparse matrix by LinearAlgebra's
 method for a `Matrix`, and returns its factorization, such as a `Cholesky` of a `Matrix`: it
 computes `lu`, `cholesky`, `qr` and `bunchkaufman`, of any element type that those methods
-take. It is the default solver of `cholesky`, `qr` and `bunchkaufman` of a matrix that no
+take. It is the default solver of `cholesky` and `qr` of a matrix that no
 other solver takes, and `lq` of a matrix whose `qr` it computes is LinearAlgebra's `lq` of a
 dense copy. It does not compute `ldlt`, which LinearAlgebra has no method for.
 
