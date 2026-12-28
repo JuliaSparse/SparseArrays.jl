@@ -14,7 +14,10 @@ module SolverTests
 
 using Test
 using SparseArrays
-using SparseArrays: DenseSolver, GenericSparseLU, SparseLU, fixed, sparse_matrixtype, sparse_solver_default, sparselu
+
+using SparseArrays: DenseSolver, GenericSparseLU, GenericSparseQR, SparseLU, fixed,
+    sparse_matrixtype, sparse_solver_default, sparselu
+
 using LinearAlgebra
 include("testhelpers.jl")
 
@@ -56,9 +59,10 @@ using Main.SolverInterfaceTests
     B = Symmetric(sparse(BigFloat.(D)))
     @test @inferred(bunchkaufman(B)) isa BunchKaufman{BigFloat,Matrix{BigFloat}}
     @test bunchkaufman(B) \ [1, 2, 3] ≈ D \ [1, 2, 3]
-    # `lq` is the adjoint of the `qr` factorization of the adjoint
+    # `lq` is the adjoint of the `qr` factorization of the adjoint, of any form of the matrix
     W = sparse(D[1:2, :])
-    for M in (W, copy(W')', transpose(copy(transpose(W))))
+    for M in (W, copy(W')', transpose(copy(transpose(W))), view(A, 1:2, :),
+              (@static COMPREHENSIVE ? (fixed(W), view(A, :, 1:2)', transpose(view(A, :, 1:2))) : ())...)
         F = parent(lq(M; alg=MockSolver(), tol=0.5))
         @test F.f === qr && F.A isa S && F.A == D[1:2, :]' && F.kws === (; tol=0.5)
     end
@@ -76,6 +80,13 @@ using Main.SolverInterfaceTests
             F = @inferred lu(w(N); alg=MockSolver())
             @test F.A isa S && F.A == R
         end
+        @test parent(lq(Symmetric(N); alg=MockSolver())).A == D
+        @test lq(Symmetric(sparse(BigFloat.(N)))) isa LinearAlgebra.AdjointFactorization{BigFloat,<:SparseArrays.SparseQR}
+        @test typeof(lq(Symmetric(SparseMatrixCSC{Real,Int}(N)))) === typeof(lq(Symmetric(float(N))))
+        # `qr` and `lq` of a triangular wrapper, which is not a form a solver takes, are those
+        # of the sparse matrix it equals
+        @test qr(UpperTriangular(N); alg=MockSolver()).A == triu(N)
+        @test parent(lq(UnitLowerTriangular(N)'; alg=MockSolver())).A == [1 7 0; 0 1 7; 0 0 1]'
         F = cholesky(Symmetric(view(N, :, 1:3)); alg=MockSolver())
         @test F.A isa Hermitian{Float64,S} && F.A == D && F.A.uplo == 'U'
         F = cholesky(Hermitian(view(copy(N'), :, 1:3), :L); alg=MockSolver())
@@ -116,11 +127,11 @@ end
     # loading a solver does not make it the default
     @test !(sparse_solver_default(lu, typeof(A)) isa MockSolver)
     # a default solver that does not take the matrix is passed over, for SparseArrays' own
-    @test SparseArrays._defaultsolver(qr, SparseMatrixCSC{Meters,Int}) === DenseSolver()
-    # a solver's keyword, where no solver takes the matrix
-    M = sparse(Meters.([1 2; 3 4; 5 6]))
-    @test_throws "computes without keywords, not `tol`" qr(M; tol=0.1)
-    @test_throws "computes without keywords, not `tol`" lq(sparse(Meters.([1 3 5; 2 4 6])); tol=0.1)
+    @test SparseArrays._defaultsolver(qr, SparseMatrixCSC{Meters,Int}) === GenericSparseQR()
+    # an eltype that stays abstract once it is that of the values stored
+    M = SparseMatrixCSC{Any,Int}(2, 2, [1, 1, 1], Int[], Any[])
+    @test_throws "no solver computes the `qr` factorization" qr(M)
+    @test_throws "no solver computes the `lq` factorization" lq(M)
 end
 
 @testset "a matrix that no solver takes is factorized as a dense copy" begin
@@ -128,23 +139,24 @@ end
     A = sparse(D)
     F = @inferred cholesky(A)
     @test F isa Cholesky{BigFloat,Matrix{BigFloat}} && F.U == cholesky(D).U
-    F = @inferred qr(A[:, 1:2])
-    @test F isa QR{BigFloat,Matrix{BigFloat}} && F.R == qr(D[:, 1:2]).R
-    F = @inferred lq(A[1:2, :])
-    @test F isa LQ{BigFloat,Matrix{BigFloat}} && F.L == lq(D[1:2, :]).L
     F = @inferred lu(A; alg=DenseSolver(), pivot=RowMaximum())
     @test F isa LU{BigFloat,Matrix{BigFloat}} && F.factors == lu(D, RowMaximum()).factors
+    # an abstract eltype is narrowed to that of the values stored, for a sparse factorization
+    R = SparseMatrixCSC{Real,Int}(A)
+    @test qr(R[:, 1:2]) isa SparseArrays.SparseQR{BigFloat,Int}
+    @test lq(R[1:2, :]) \ D[1:2, 3] ≈ D[1:2, :] \ D[1:2, 3]
     # a positional pivoting strategy does not make a dense copy that was not asked for
     @test_throws "factorize a dense copy with `alg = SparseArrays.DenseSolver(), pivot = RowMaximum()`" lu(A, RowMaximum())
     # a view is factorized, and solved with, as the matrix it stands for; LinearAlgebra's
     # method would ask for the `qr` with column pivoting
     V = view(A, :, 1:2)
-    @test factorize(V) isa QR{BigFloat,Matrix{BigFloat}} && V \ D[:, 3] ≈ D[:, 1:2] \ D[:, 3]
-    # the transpose of a tall complex matrix is solved with that `qr`, which has an adjoint only
+    @test factorize(V) isa SparseArrays.SparseQR{BigFloat,Int} && V \ D[:, 3] ≈ D[:, 1:2] \ D[:, 3]
+    # the adjoint and the transpose of a rectangular matrix, and of one of an abstract eltype
     C = sparse(Complex{BigFloat}[1 im; 2 1; 0 3im])
-    @test (transpose(C) \ [1, 2im])::Vector{Complex{BigFloat}} ≈ transpose(Matrix(C)) \ [1, 2im]
-    # an index type that no solver takes, in which the LQ factorization of the sparse matrix
-    # itself could not be solved with
+    for M in (C, SparseMatrixCSC{Complex,Int}(C)), op in (adjoint, transpose)
+        @test op(M) \ [1, 2im] ≈ op(Matrix(C)) \ [1, 2im] ≈ factorize(op(M)) \ [1, 2im]
+    end
+    # an index type that no solver of SuiteSparse.jl takes
     W = SparseMatrixCSC{Float64,Int16}(sparse([1.0 0 2; 0 3 4]))
     @test W \ [1.0, 2.0] ≈ Matrix(W) \ [1.0, 2.0]
     # `DenseSolver` is that default solver, and factorizes any matrix as `alg`
@@ -175,7 +187,6 @@ end
         @test F isa BunchKaufman{BigFloat,Matrix{BigFloat}} && F.D == bunchkaufman(Hermitian(D, :L), true).D
         X = sparse(DualNumber.(D))
         @test cholesky(X) isa Cholesky{DualNumber,Matrix{DualNumber}}
-        @test lq(X[1:2, :]) isa LQ{DualNumber,Matrix{DualNumber}}
     end
 end
 
@@ -517,6 +528,10 @@ end
     end
     @test_throws "cannot be refactorized by `cholesky!`" cholesky!(F, sparse(D + D'))
     @test_throws "cannot be refactorized by `ldlt!`" ldlt!(F, Hermitian(fixed(sparse(D + D'))))
+    # `qr!` of a factorization and a matrix is the solver's too, for any form of the matrix
+    @test_throws "cannot be refactorized by `qr!`" qr!(F, sparse(D))
+    Q = MockQR(sparse(D[:, 1:2]))
+    @test qr!(Q, sparse(2D[:, 1:2]')') === Q && Q \ b ≈ 2D[:, 1:2] \ b
 end
 
 @testset "the Q of a QR and an LQ factorization, through sparse_qmul!" begin

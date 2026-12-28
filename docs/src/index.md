@@ -776,12 +776,11 @@ every matrix where SuiteSparse.jl is not loaded, the solvers of SparseArrays com
 | `lu` | UMFPACK | [`GenericSparseLU`](@ref SparseArrays.GenericSparseLU): sparse, in the element type of the matrix |
 | `cholesky` | CHOLMOD | `DenseSolver`: a dense factorization of a dense copy |
 | `ldlt` | CHOLMOD | none: it throws |
-| `qr`, and `lq` through it | SPQR | `DenseSolver` |
+| `qr`, and `lq` through it | SPQR | [`GenericSparseQR`](@ref SparseArrays.GenericSparseQR): sparse, in the element type of the matrix, and in floating point for integers and rationals |
 | `bunchkaufman` | none | `DenseSolver`, for every matrix |
 
 [`SparseArrays.DenseSolver`](@ref) factorizes a dense copy, which holds `m*n` entries for
-an `m×n` matrix. `rank` needs a `qr` that reveals the rank, so it throws where SPQR does
-not take the matrix.
+an `m×n` matrix.
 
 ```jldoctest
 julia> A = sparse([4.0 1 0; 1 3 1; 0 1 2]);
@@ -938,6 +937,7 @@ SparseArrays.FixedSparseVector
 
 ```@docs
 SparseArrays.GenericSparseLU
+SparseArrays.GenericSparseQR
 SparseArrays.DenseSolver
 SparseArrays.rcond
 SparseArrays.sparse_workspace
@@ -958,10 +958,11 @@ SparseArrays.triu!(::SparseArrays.AbstractSparseMatrixCSC, ::Integer)
 SparseArrays.opnorm(::SparseArrays.AbstractSparseMatrixCSC, ::Real)
 SparseArrays.cond(::SparseArrays.AbstractSparseMatrixCSC, ::Real)
 SparseArrays.rank(::SparseArrays.AbstractSparseMatrixCSC)
-SparseArrays.lq(::SparseArrays.SparseMatrixCSC)
+SparseArrays.lq(::SparseArrays.SparseMaybeWrappedOrView)
 Base.inv(::SparseArrays.AbstractSparseMatrixCSC)
 SparseArrays.sparselu
 SparseArrays.SparseLU
+SparseArrays.SparseQR
 ```
 
 ## [Noteworthy External Sparse Packages](@id man-sparse-external)
