@@ -761,6 +761,9 @@ takes it:
    [`SparseArrays.DenseSolver`](@ref) for `cholesky`, `qr` and `bunchkaufman`. `ldlt` has
    none.
 
+A package that defines the element type of a matrix, such as its own number type, can give
+the solver of that matrix, which then comes after the project's and before the others.
+
 `\`, `factorize`, `lq`, `det`, `logdet`, `logabsdet`, `isposdef`, `rank` and `cond` of a
 sparse matrix compute their factorizations with the default solvers too.
 
