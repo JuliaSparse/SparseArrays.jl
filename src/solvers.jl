@@ -290,7 +290,7 @@ end
 _builtinsolver(f, ::Type) = nothing
 _builtinsolver(::typeof(lu), ::Type{<:SparseMatrixCSC}) = GenericSparseLU()
 _builtinsolver(::typeof(cholesky), ::Type) = DenseSolver()
-_builtinsolver(::typeof(qr), ::Type) = DenseSolver()
+_builtinsolver(f::typeof(qr), ::Type{MT}) where {MT} = solver_or_fallback(f, GenericSparseQR(), nothing, MT)
 _builtinsolver(::typeof(bunchkaufman), ::Type) = DenseSolver()
 # `solver` where it takes a matrix of type `MT`, and `fallback` otherwise
 solver_or_fallback(f::F, solver::SparseSolver, fallback, ::Type{MT}) where {F,MT} =
@@ -569,6 +569,18 @@ end
     "matrix takes its solver as the keyword `alg`, not as an argument. Call `", f, "(A; alg = ",
     typeof(alg), "())`.")))
 
+# A triangular wrapper of a sparse matrix is not a form that a solver takes. It is copied once,
+# in O(nnz), into the sparse matrix it equals, where LinearAlgebra's `qr` and `lq` would run
+# the dense algorithm on a sparse copy, entry by entry.
+function qr(A::Union{SparseTriangular,SparseAdjOrTransTriangular}; kws...)
+    S = sparse(A)
+    return qr(S; kws...)
+end
+function lq(A::Union{SparseTriangular,SparseAdjOrTransTriangular}; kws...)
+    S = sparse(A)
+    return lq(S; kws...)
+end
+
 # A positional pivoting strategy. The solvers choose their own pivoting, so `NoPivot` for
 # `cholesky` is the same as none, and another strategy is an error: a dense copy of the matrix,
 # which `DenseSolver` factorizes with one as its keyword `pivot`, is made only where it is asked
@@ -595,6 +607,8 @@ function _unsolved(::typeof(ldlt), A::Union{SparseMatrixCSCSubArray,AdjOrTrans};
 end
 _unsolved(::typeof(ldlt), A; kws...) =
     throw(ArgumentError(lazy"no solver computes the `ldlt` factorization of a $(typeof(A)). SuiteSparse.jl has one for real and complex matrices of floating-point numbers."))
+_unsolved(f, A; kws...) =
+    throw(ArgumentError(lazy"no solver computes the `$f` factorization of a $(typeof(A)). Convert the matrix to a concrete element type that a solver takes."))
 _unsolved(::typeof(ldlt), A::Symmetric{<:Complex}; kws...) =
     throw(ArgumentError(lazy"no solver computes the `ldlt` factorization of a $(typeof(A)), which is complex symmetric. Wrap the matrix in `Hermitian` if it is Hermitian, or use `lu`."))
 
@@ -607,7 +621,7 @@ _unsolved(::typeof(ldlt), A::Symmetric{<:Complex}; kws...) =
 SparseArrays' solver that factorizes a dense copy of a sparse matrix by LinearAlgebra's
 method for a `Matrix`, and returns its factorization, such as a `Cholesky` of a `Matrix`: it
 computes `lu`, `cholesky`, `qr` and `bunchkaufman`, of any element type that those methods
-take. It is the default solver of `cholesky`, `qr` and `bunchkaufman` of a matrix that no
+take. It is the default solver of `cholesky` and `bunchkaufman` of a matrix that no
 other solver takes, and `lq` of a matrix whose `qr` it computes is LinearAlgebra's `lq` of a
 dense copy. It does not compute `ldlt`, which LinearAlgebra has no method for.
 
@@ -710,7 +724,11 @@ _solveralternative() = _suitesparse_loaded() ?
 
 Compute the LQ factorization of a sparse matrix `A` as the adjoint of the sparse QR
 factorization of `A'`, that is `qr(A'; alg, kws...)'`. With SuiteSparse.jl, `F` is an
-`AdjointQRSparse`, and the keywords are those of its `qr`.
+`AdjointQRSparse`, and the keywords are those of its `qr`; for a matrix whose `qr`
+[`SparseArrays.GenericSparseQR`](@ref) computes, `F` is the adjoint of a
+[`SparseArrays.SparseQR`](@ref), and the keywords are those of that solver. A view, an
+adjoint, a transpose, or a `Symmetric` or `Hermitian` wrapper of a sparse matrix has the
+factorization of the sparse matrix it equals.
 
 The factorization `F` satisfies `A[F.prow, F.pcol] == F.L * F.Q`, where `F.L` is a lower
 triangular sparse matrix and `F.Q` the adjoint of the `Q` of the QR factorization, which is
@@ -733,23 +751,23 @@ julia> F \\ [1.0, 2.0] ≈ Matrix(A) \\ [1.0, 2.0]
 true
 ```
 """
-function lq(A::SparseMatrixCSC; alg::Union{Nothing,SparseSolver} = nothing, kws...)
-    _qrsolves(alg, A) || return _denselq(A; kws...)
-    return adjoint(qr(copy(adjoint(A)); alg, kws...))
+function lq(A::SparseMaybeWrappedOrView; alg::Union{Nothing,SparseSolver} = nothing, kws...)
+    solver = alg === nothing ? _defaultsolver(qr, _solvertype(qr, A)) : alg
+    solver === nothing && return _unsolved(lq, A; kws...)
+    solver isa DenseSolver && return _denselq(A; kws...)
+    return adjoint(qr(lqadjoint(A); alg, kws...))
 end
-function lq(A::Adjoint{<:Any,<:SparseMatrixCSC}; alg::Union{Nothing,SparseSolver} = nothing, kws...)
-    _qrsolves(alg, A) || return _denselq(A; kws...)
-    return adjoint(qr(parent(A); alg, kws...))
-end
-function lq(A::Transpose{<:Any,<:SparseMatrixCSC}; alg::Union{Nothing,SparseSolver} = nothing, kws...)
-    _qrsolves(alg, A) || return _denselq(A; kws...)
-    return lq(copy(A); alg, kws...)
+# `A'` as a matrix that `qr` takes: the parent of an adjoint and a matrix that is its own
+# adjoint as they are, and any other form as one copy of the adjoint of the matrix it equals
+lqadjoint(A::Adjoint{<:Any,<:SparseMatrixCSCOrSubArray}) = parent(A)
+lqadjoint(A::RealHermSymComplexHerm) = A
+lqadjoint(A::AbstractSparseMatrixCSC) = copy(adjoint(A))
+function lqadjoint(A)
+    S = SparseMatrixCSC(A)
+    return copy(adjoint(S))
 end
 
-# whether a solver other than `DenseSolver` computes the `qr` factorization of `A`;
-# otherwise `lq` is LinearAlgebra's method for a dense copy of it, as `DenseSolver` computes `qr`
-_qrsolves(alg::SparseSolver, A) = !(alg isa DenseSolver)
-_qrsolves(::Nothing, A) = !_densedefault(_defaultsolver(qr, _solvertype(qr, A)))
+# LinearAlgebra's `lq` of a dense copy, where `DenseSolver` is asked for its `qr`
 function _denselq(A; kws...)
     isempty(kws) || _throwdensekeywords(lq, A, kws)
     return LinearAlgebra.lq!(_densematrix(A, LinearAlgebra.lq_eltype(eltype(A))))
@@ -774,7 +792,7 @@ Each further method that a subtype defines gives it more:
 | [`SparseArrays.sparse_ldiv`](@ref) | the solve of a sparse right-hand side without making it dense |
 | `LinearAlgebra.Factorization{S}(F)`, or [`SparseArrays.sparse_ldiv_widens`](@ref) | solves in a wider eltype than that of `F`, below |
 | [`SparseArrays.sparse_workspace`](@ref) | `ldiv!` and `rdiv!` that solve without allocating |
-| [`SparseArrays.sparse_refactorize!`](@ref) | `lu!`, `cholesky!` and `ldlt!` |
+| [`SparseArrays.sparse_refactorize!`](@ref) | `lu!`, `cholesky!`, `ldlt!` and `qr!` |
 | `LinearAlgebra.logabsdet`, and where it helps `LinearAlgebra.det` | `det`, `logdet` and `logabsdet` of `F'` and `transpose(F)` |
 | `LinearAlgebra.rank` | `rank` of `F'` and `transpose(F)` |
 | `SparseArrays.rcond` | that of `F'` and `transpose(F)` |
@@ -792,17 +810,23 @@ conversion, unless its `sparse_ldiv!` takes arrays of any eltype, which it decla
 [`SparseArrays.sparse_ldiv_widens`](@ref).
 
 SparseArrays takes no lock around a solve, so several tasks can solve with one factorization
-at once, and then call `sparse_ldiv!`, `size` and `Factorization{S}(F)` on it at the same
-time. These only read `F`: a solve keeps its scratch space in the call, or in a workspace
+at the same time, and then call `sparse_ldiv!`, `size` and `Factorization{S}(F)` on it at
+the same time. Every method that a solve calls is written for that: it changes nothing of
+`F` that a caller can read, and keeps its scratch space in the call, or in a workspace
 passed as a keyword, which each task makes its own with
-[`SparseArrays.sparse_workspace`](@ref). `sparse_refactorize!` writes `F`, and SparseArrays
-never calls it while another task uses `F`; a user must not either.
+[`SparseArrays.sparse_workspace`](@ref). A factorization may complete itself on first use:
+the first solve that needs something derived from the factors, such as a second
+factorization, may compute it and keep it in `F` for the later ones. It is then stored
+atomically, so that another task finds none or all of it, and tasks that compute it at the
+same time store the same. `copy(F)` and `Factorization{S}(F)` need not carry it over: what
+they return computes it again on first use. `sparse_refactorize!` writes `F`, and
+SparseArrays never calls it while another task uses `F`; a user must not either.
 
 A subtype defines the functions that the table names without a link, and `size`,
 `getproperty` for its factors, `LinearAlgebra.isposdef` and `LinearAlgebra.aliasparts`, as
 any factorization does: for its own type, and not for `F'` or `transpose(F)`. Three of
-them have more to say. Each only reads `F`, so that several tasks can call it at once, and
-without a method throws an `ArgumentError`.
+them have more to say. Several tasks can call each with one `F` at the same time, as above,
+and without a method each throws an `ArgumentError`.
 
 * `LinearAlgebra.logabsdet(F)` returns `(d, s)` as `logabsdet(A)` gives them for the square
   matrix `A` that `F` factorizes: `d` is real, and `s` has the eltype `T`, or its real type
@@ -823,7 +847,7 @@ without a method throws an `ArgumentError`.
 * [`SparseArrays.rcond`](@ref)`(F)` returns the solver's own estimate of the reciprocal
   condition number of `A`.
 
-A subtype defines no method of `\\`, `/`, `ldiv!`, `rdiv!`, `lu!`, `cholesky!`, `ldlt!`, the
+A subtype defines no method of `\\`, `/`, `ldiv!`, `rdiv!`, `lu!`, `cholesky!`, `ldlt!`, `qr!`, the
 low-rank updates or a product with its `Q`. Those of SparseArrays serve `F`, `F'` and
 `transpose(F)`, with arrays of any kind and eltype, and call the methods of the table that
 have a link: a method of one of them that a subtype defined for itself would serve `F` with
@@ -867,7 +891,7 @@ is solved as its real and imaginary parts, side by side in one matrix. A factori
 takes `X` and `B` of any element type declares it with
 [`SparseArrays.sparse_ldiv_widens`](@ref), and is handed them in a wider one instead.
 
-Several tasks can call it with one `F` at the same time, so it only reads `F`, as
+Several tasks can call it with one `F` at the same time, as
 [`SparseArrays.SparseFactorization`](@ref) describes.
 
 !!! warning "Experimental"
@@ -1280,7 +1304,7 @@ The scratch space with which `ldiv!(X, F, B; workspace)`, `ldiv!(F, B; workspace
 `rdiv!(B, F; workspace)` solve without allocating, for a
 `SparseArrays.SparseFactorization` `F`, its adjoint or its transpose, or `nothing`
 for a factorization that needs none. One workspace serves `F`, `F'` and `transpose(F)`, `F`
-after it is refactorized with `lu!`, `cholesky!` or `ldlt!`, and any other factorization of
+after it is refactorized with `lu!`, `cholesky!`, `ldlt!` or `qr!`, and any other factorization of
 the same type, element type and index type, growing on its first solve with a larger one.
 
 A solve with a dense `X` and `B` of the element type of `F`, whose columns have unit stride,
@@ -1313,7 +1337,8 @@ their own: one workspace shared by two of them gives wrong results, without an e
 end
 ```
 
-A solver defines a method for its factorization, which only reads `F`, and its
+A solver defines a method for its factorization, which several tasks can call with one `F`
+at the same time, and its
 `SparseArrays.sparse_ldiv!` takes the workspace as the keyword `workspace`. Without
 a method it is `nothing`, and `sparse_ldiv!` is passed no `workspace` then.
 SparseArrays throws an `ArgumentError` for a workspace that shares memory with the output of
@@ -1400,8 +1425,9 @@ factorization, not to measure conditioning.
 `A`, which names no norm: the reciprocal condition numbers of `A` and its transpose are the
 same in the 2-norm, but in the 1-norm that of the transpose is that of `A` in the ∞-norm.
 
-A solver that computes such an estimate defines a method for its factorization, which only
-reads `F`, and says in its documentation how it estimates and in which norm. A
+A solver that computes such an estimate defines a method for its factorization, which
+several tasks can call with one `F` at the same time, and says in its documentation how it
+estimates and in which norm. A
 factorization without one throws an `ArgumentError`. `cond` of a sparse matrix does not
 call it.
 
@@ -1560,7 +1586,8 @@ imaginary parts, side by side in one matrix; `F` is converted with
 `LinearAlgebra.Factorization{S}(F)` for an operand of a wider floating-point eltype `S`; and an
 operand of any other eltype is converted to `T`.
 
-Several tasks can call it with one `F` at the same time, so it only reads `F`.
+Several tasks can call it with one `F` at the same time, as
+[`SparseArrays.SparseFactorization`](@ref) describes.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
@@ -1581,7 +1608,8 @@ any factorization multiplies a transposed copy of `C` with `sparse_qmul!`, which
 copies of `C`. A solver that can apply `Q` to the rows of `C` in place defines it, so that a
 product from the right costs no more than the work of `Q`.
 
-Several tasks can call it with one `F` at the same time, so it only reads `F`.
+Several tasks can call it with one `F` at the same time, as
+[`SparseArrays.SparseFactorization`](@ref) describes.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
@@ -1745,7 +1773,8 @@ the LQ factorization `F'` call it, and `logdet` and `logabsdet` call `det`. A so
 defines it for a QR factorization, from the reflectors that it stores `Q` as; without a
 method, `det` throws an `ArgumentError`.
 
-Several tasks can call it with one `F` at the same time, so it only reads `F`.
+Several tasks can call it with one `F` at the same time, as
+[`SparseArrays.SparseFactorization`](@ref) describes.
 
 !!! warning "Experimental"
     The interface for solvers is new in Julia 1.15 and may still change.
@@ -1765,20 +1794,24 @@ end
 """
     SparseArrays.sparse_refactorize!(f, F::SparseArrays.SparseFactorization, A; kws...) -> F
 
-Compute the factorization `f`, one of `lu`, `cholesky` and `ldlt`, of `A` in `F`, reusing its
-memory and, where the solver can, its analysis of the pattern of the matrix that `F`
-factorized. `lu!(F, A)`, `cholesky!(F, A)` and `ldlt!(F, A)` call this for any form of sparse
-matrix `A`, converted with the element and index types of `A` to a `SparseMatrixCSC`, or for
-`cholesky` and `ldlt` a `Hermitian` or complex `Symmetric` of one. `lu!` hands over the full
-matrix also for a `Symmetric` or `Hermitian` `A`, even where `lu` handed the solver the
-wrapper. `A` may be the caller's own matrix, so the method must not change it.
+Compute the factorization `f`, one of `lu`, `cholesky`, `ldlt` and `qr`, of `A` in `F`,
+reusing its memory and, where the solver can, its analysis of the pattern of the matrix that
+`F` factorized. `lu!(F, A)`, `cholesky!(F, A)`, `ldlt!(F, A)` and `qr!(F, A)` call this for
+any form of sparse matrix `A`, converted with the element and index types of `A` to a
+`SparseMatrixCSC`, or for `cholesky` and `ldlt` a `Hermitian` or complex `Symmetric` of one.
+`lu!` and `qr!` hand over the full matrix also for a `Symmetric` or `Hermitian` `A`, even
+where `lu` or `qr` handed the solver the wrapper. `A` may be the caller's own matrix, so
+the method must not change it.
 
 The keywords are those of the call: `check`, and for `lu` `allowsingular`, `q` and for
-`cholesky` and `ldlt` `perm`, as for [`SparseArrays.sparse_factorize`](@ref), and
+`cholesky` and `ldlt` `perm`, as for [`SparseArrays.sparse_factorize`](@ref), for `qr` those
+that the solver takes, and
 `reuse_symbolic::Bool = true`, whether to reuse the analysis of the pattern of the matrix
 that `F` factorized; with `false`, or a given `q` or `perm`, the pattern of `A` is analyzed
 anew. An `A` with another pattern than the one analyzed is analyzed anew too, or refused
-with an error: it is never factorized with the analysis of another pattern. A solver throws
+with an error: it is never factorized with the analysis of another pattern. What a solve
+derived from the factors of the matrix that `F` factorized and kept in `F`, as
+[`SparseArrays.SparseFactorization`](@ref) lets it, is discarded. A solver throws
 an `ArgumentError` for a keyword that it does not take, naming those it takes, with
 [`SparseArrays.throw_solver_keywords`](@ref). SparseArrays never calls it while another task
 uses `F`.
@@ -1800,8 +1833,11 @@ lu!(F::SparseFactorization, A::SparseMaybeWrappedOrView; kws...) = _solverrefact
 cholesky!(F::SparseFactorization, A::SparseMaybeWrappedOrView; kws...) =
     _solverrefactorize!(cholesky, F, A; kws...)
 ldlt!(F::SparseFactorization, A::SparseMaybeWrappedOrView; kws...) = _solverrefactorize!(ldlt, F, A; kws...)
+# LinearAlgebra's `qr!` takes a matrix, which it overwrites with its factorization; this one
+# takes a factorization and the matrix to factorize in it, as `lu!` does
+qr!(F::SparseFactorization, A::SparseMaybeWrappedOrView; kws...) = _solverrefactorize!(qr, F, A; kws...)
 # a matrix in any other form, such as a triangle, is refactorized as the sparse matrix it is
-for f! in (:lu!, :cholesky!, :ldlt!)
+for f! in (:lu!, :cholesky!, :ldlt!, :qr!)
     @eval $f!(F::SparseFactorization, A::AbstractMatrix; kws...) = $f!(F, SparseMatrixCSC(A); kws...)
 end
 

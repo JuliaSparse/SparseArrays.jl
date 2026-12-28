@@ -163,6 +163,10 @@ end
 isdefined(Main, :Quaternions) ||
     Base.include(Main, joinpath(Sys.BINDIR, "..", "share", "julia", "test", "testhelpers", "Quaternions.jl"))
 quaternion_type() = Main.Quaternions.Quaternion
+# the negation, which a Householder reflector needs: LinearAlgebra's copy of the helper
+# defines it, and Base's does not
+hasmethod(-, Tuple{Main.Quaternions.Quaternion{Float64}}) || Core.eval(Main.Quaternions,
+    :(Base.:(-)(q::Quaternion) = Quaternion(-q.s, -q.v1, -q.v2, -q.v3)))
 
 # A statically sized matrix eltype, in the spirit of StaticArrays, whose products and sums
 # fix the result size in the type.
@@ -527,6 +531,8 @@ function SparseArrays.sparse_ldiv!(X::StridedVecOrMat{T}, F::MockQR{T}, B::Strid
         (m == n && X === B || !Base.mightalias(X, B)) || error("not the arrays promised")
     return copyto!(X, op(F.A) \ B)
 end
+SparseArrays.sparse_refactorize!(::typeof(LinearAlgebra.qr), F::MockQR, A::SparseMatrixCSC) =
+    (copyto!(F.A, A); F)
 # its `Q` is that of the dense QR factorization of `A`
 Base.getproperty(F::MockQR, d::Symbol) = d === :Q ? SparseArrays.SparseQ(F) : getfield(F, d)
 function SparseArrays.sparse_qmul!(B::StridedVecOrMat{T}, F::MockQR{T}, op) where {T}

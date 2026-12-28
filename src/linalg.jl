@@ -805,7 +805,10 @@ is treated as zero. As for a dense matrix, `tol` is `max(atol, rtol * σ)`, but 
 `maximum(norm, eachcol(S))` rather than the largest singular value, which lies between `σ`
 and `sqrt(n) * σ` for an `m×n` matrix `S`: the tolerance is approximate, and applies to the
 norms of columns, not to singular values. By default `rtol` is `20 * (m + n) * eps()` when
-`atol` is zero, the default of SPQR, which SuiteSparse.jl provides, and zero otherwise. The
+`atol` is zero, the default of SPQR, which SuiteSparse.jl provides, and zero otherwise;
+where [`SparseArrays.GenericSparseQR`](@ref) is the solver, which factorizes in the element
+type of the matrix, such as `BigFloat`, `eps` is that of this type, and `rtol` is at most
+its square root. The
 keyword `tol` gives the tolerance itself, and cannot be combined with `atol` or `rtol`.
 A view, an adjoint or transpose, or a `Symmetric` or `Hermitian` wrapper of a sparse matrix
 is first copied to a `SparseMatrixCSC`.
@@ -820,24 +823,38 @@ julia> rank(A), rank(A; tol = 1e-8), rank(A; rtol = 1e-8)
 """
 function rank(S::AbstractSparseMatrixCSC; tol = nothing, atol::Union{Real,Nothing} = nothing,
               rtol::Union{Real,Nothing} = nothing)
-    tol = _ranktol(S, tol, atol, rtol)
-    _qrsolves(nothing, S) || _throwrankunsolved(S)
+    # the tolerance is that of the arithmetic, which an abstract eltype does not name
+    T = _storedeltype(S)
+    T === eltype(S) || return rank(convert(SparseMatrixCSC{T,indtype(S)}, S); tol, atol, rtol)
+    solver = _defaultsolver(qr, _solvertype(qr, S))
+    tol = _ranktol(S, tol, atol, rtol, rank_rtol(solver, S))
+    _densedefault(solver) && _throwrankunsolved(S)
     return Int(rank(qr(S; tol)))
 end
+# a matrix whose `qr` is that of a dense copy: one of an abstract eltype, or of a project
+# whose preference names `DenseSolver`
 @noinline _throwrankunsolved(S) =
     throw(ArgumentError(LazyString("no solver computes, for a ", typeof(S), ", the rank-revealing ",
         "`qr` factorization with a tolerance `tol` that `rank` of a sparse matrix takes. ",
-        "Call `rank(Matrix(S))`, or ", _solveralternative(), ".")))
+        "Call `rank(Matrix(S))`", isconcretetype(eltype(S)) ? "" :
+        ", or convert the matrix to a concrete element type", ".")))
 
-# the tolerance `tol` of `qr` from the keywords of `rank`; `nothing` for a keyword not given
-function _ranktol(A::AbstractSparseMatrixCSC, tol, atol, rtol)
+# The default relative tolerance of `rank` where `solver` factorizes `A`: the rule of SPQR,
+# which factorizes every eltype that it takes in double precision. `sparseqr.jl` has the
+# method for `GenericSparseQR`, which factorizes in the eltype of the matrix.
+rank_rtol(solver, A::AbstractMatrix) = 20 * sum(size(A)) * eps()
+
+# the tolerance `tol` of `qr` from the keywords of `rank`; `nothing` for a keyword not
+# given. `default_rtol` is the `rtol` of a call that gives neither `atol` nor `rtol`.
+function _ranktol(A::AbstractSparseMatrixCSC, tol, atol, rtol,
+                  default_rtol::Real = rank_rtol(nothing, A))
     if tol !== nothing
         atol === rtol === nothing ||
             throw(ArgumentError(lazy"`rank` of a $(typeof(A)) takes either `tol` or `atol` and `rtol`, not both: pass `tol` alone, or `atol` and `rtol` alone"))
         return tol
     end
     a = something(atol, 0)
-    r = something(rtol, iszero(a) ? 20 * sum(size(A)) * eps() : 0)
+    r = something(rtol, iszero(a) ? default_rtol : 0)
     # no column norm is computed for a relative tolerance of zero, where an infinite one
     # would make the tolerance NaN
     σ = iszero(r) ? 0.0 : maximum((norm(view(A, :, i)) for i in axes(A, 2)); init=0.0)
@@ -846,6 +863,8 @@ end
 
 # a view, an adjoint or transpose, or a `Symmetric` or `Hermitian` wrapper, through one copy
 rank(A::SparseWrappedOrView; kws...) = rank(SparseMatrixCSC(A); kws...)
+# and so a triangular wrapper, which LinearAlgebra's method has no singular values for
+rank(A::Union{SparseTriangular,SparseAdjOrTransTriangular}; kws...) = rank(sparse(A); kws...)
 
 # cond
 """

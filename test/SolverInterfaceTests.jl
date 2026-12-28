@@ -102,7 +102,7 @@ function bypassed(F::SparseFactorization{T}) where {T}
     TF, V, M, S = typeof(F), Vector{T}, Matrix{T}, SparseMatrixCSC{T,Int}
     calls = ((\, 1, (TF, V)), (\, 1, (TF, M)), (\, 1, (TF, S)), (/, 2, (M, TF)),
              (ldiv!, 1, (TF, M)), (ldiv!, 2, (V, TF, V)), (ldiv!, 2, (M, TF, M)), (rdiv!, 2, (M, TF)),
-             (lu!, 1, (TF, S)), (cholesky!, 1, (TF, S)), (ldlt!, 1, (TF, S)),
+             (lu!, 1, (TF, S)), (cholesky!, 1, (TF, S)), (ldlt!, 1, (TF, S)), (qr!, 1, (TF, S)),
              (lowrankupdate!, 1, (TF, V)), (lowrankdowndate!, 1, (TF, V)),
              (lowrankupdate, 1, (TF, V)), (lowrankdowndate, 1, (TF, V)))
     return unique!(Symbol[nameof(g) for (g, pos, types) in calls if _hashook(g, Tuple{types...}, pos)])
@@ -161,9 +161,9 @@ function test_solver(alg::SparseSolver, f; eltype::Type = Float64, indtype::Type
             @test f(S; alg) \ c ≈ Matrix(S) \ c
         end
         # refactorizing a matrix with the pattern of `A`, where the solver can
-        if F isa SparseFactorization && f !== qr && f !== bunchkaufman &&
+        if F isa SparseFactorization && f !== bunchkaufman &&
            _hashook(SparseArrays.sparse_refactorize!, Tuple{typeof(f),typeof(F),typeof(W)}, 2)
-            f! = f === lu ? lu! : f === cholesky ? cholesky! : ldlt!
+            f! = f === lu ? lu! : f === cholesky ? cholesky! : f === qr ? qr! : ldlt!
             # which leaves that matrix, and a copy of `F`, as they were
             G = hasmethod(copy, Tuple{typeof(F)}) ? copy(F) : nothing
             W2 = _operand(f, doubled(A))
@@ -175,7 +175,7 @@ function test_solver(alg::SparseSolver, f; eltype::Type = Float64, indtype::Type
             # a matrix with another pattern, of as many entries, is analyzed anew or
             # refused: it is not factorized with the analysis of the pattern of `A`
             p = size(A, 1):-1:1
-            W3 = _operand(f, A[p, p], :L)
+            W3 = _operand(f, f === qr ? A[p, :] : A[p, p], :L)
             result_or_nothing(() -> f!(F, W3)) === nothing || @test F \ b ≈ Matrix(W3) \ b
         end
         shared_keyword_tests(alg, f, T, Ti, default)
@@ -251,7 +251,8 @@ function _test_factorization(F::SparseFactorization{T}, A::AbstractMatrix, exact
             @test rdiv!(copy(B'), G) ≈ B' / R
         end
     end
-    # a solve only reads the factorization, so solving again gives the same solution
+    # a solve changes nothing of the factorization that a later one reads, so solving
+    # again gives the same solution
     x = F \ b
     @test exact ? F \ b == x : F \ b ≈ x
     # `F` names every array that it holds among its `LinearAlgebra.aliasparts`, those of
@@ -283,7 +284,7 @@ function _test_factorization(F::SparseFactorization{T}, A::AbstractMatrix, exact
     # the rank is an `Int`, and the solver's estimate is of `F`, `F'` and `transpose(F)`;
     # `sparse_rank` is the name that SparseArrays keeps for the SuiteSparse.jl that Julia ships
     (_hashook(rank, Tuple{typeof(F)}) || _hashook(SparseArrays.sparse_rank, Tuple{typeof(F)})) &&
-        @test rank(F) === rank(F') === rank(D)
+        @test rank(F) === rank(F') === denserank(D)
     _hashook(SparseArrays.rcond, Tuple{typeof(F)}) &&
         @test 0 <= SparseArrays.rcond(F) == SparseArrays.rcond(F') <= 1
     # low-rank updates leave `F` as it was, and a downdate undoes an update; a solver throws
@@ -310,6 +311,11 @@ function _test_factorization(F::SparseFactorization{T}, A::AbstractMatrix, exact
     end
     return nothing
 end
+
+# the rank of a dense matrix, in double precision for an eltype that has no dense `svd`
+denserank(D::Matrix{<:LinearAlgebra.BlasFloat}) = rank(D)
+denserank(D::Matrix{<:Real}) = rank(convert(Matrix{Float64}, D))
+denserank(D::Matrix) = rank(convert(Matrix{ComplexF64}, D))
 
 function _updated(F, b)
     try
