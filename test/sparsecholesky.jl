@@ -14,7 +14,7 @@ module SparseCholeskyTests
 
 using Test
 using SparseArrays
-using SparseArrays: GenericSparseLDLt, SparseCholesky
+using SparseArrays: GenericSparseCholesky, GenericSparseLDLt, SparseCholesky, SparseLU
 using LinearAlgebra
 include("testhelpers.jl")
 
@@ -37,6 +37,15 @@ function indefinite(::Type{T}) where {T}
     end
     for i in 1:16
         A[i, i] = isodd(i) ? T(6 + i) : -T(6 + i)
+    end
+    return A
+end
+
+# the same with a positive diagonal, which makes it positive definite
+function definite(::Type{T}) where {T}
+    A = indefinite(T)
+    for i in 2:2:16
+        A[i, i] = -A[i, i]
     end
     return A
 end
@@ -72,6 +81,31 @@ end
     @test_throws "takes the keywords `check`, `shift`, `perm` and `ordering` of `ldlt`, not `tol`" ldlt(A; tol=1)
 end
 
+@testset "cholesky of a matrix that no other solver takes" begin
+    A = definite(BigFloat)
+    D = Matrix(A)
+    F = @inferred cholesky(A)
+    @test F isa SparseCholesky{BigFloat,Int} && issuccess(F) && isposdef(F)
+    L = F.L
+    @test mismatch(L, LowerTriangular(Matrix(L))) === nothing
+    @test L * F.U ≈ A[F.p, F.p] && F.U == L' && nnz(L) > nnz(tril(A))
+    b = BigFloat.(1:16)
+    @test @inferred(F \ b) ≈ D \ b
+    @test logdet(F) ≈ logdet(D)
+    # a matrix that is not positive definite throws, or with `check = false` fails; `ldlt!`
+    # then computes its LDLᴴ factorization in the same object, and `cholesky!` another
+    N = indefinite(BigFloat)
+    @test isposdef(A) && !isposdef(N)
+    @test_throws PosDefException cholesky(N)
+    G = cholesky(N; check=false)
+    @test !issuccess(G) && !isposdef(G)
+    @test_throws PosDefException G \ b
+    @test ldlt!(G, N) === G && issuccess(G) && !isposdef(G) && G \ b ≈ Matrix(N) \ b
+    @test cholesky!(G, A) === G && isposdef(G) && G \ b ≈ D \ b
+    # a pivoting strategy, which it does not take, makes no dense copy that was not asked for
+    @test_throws "factorize a dense copy with" cholesky(A, RowMaximum())
+end
+
 
 # ---- Forms of the operands ----
 
@@ -92,6 +126,26 @@ end
         for A in (Symmetric(C), Symmetric(C, :L), Symmetric(copy(C')'), Symmetric(view(C, :, 1:4)))
             @test ldlt(A; alg) \ b ≈ Matrix(A) \ b && ldlt!(F, A) \ b ≈ Matrix(A) \ b
         end
+    end
+end
+
+# Each form of a Hermitian matrix is factorized, and refactorized, as the matrix that it stands
+# for, whichever triangle and copy it takes
+@testset "cholesky of every form of a matrix" begin
+    S = sparse(ComplexF64[9 1+im 0 2; 1-im 8 3 0; 0 3 7 1-2im; 2 0 1+2im 6])
+    b = ComplexF64[1, 3im, -1, 4]
+    alg = GenericSparseCholesky()
+    # standard: the transpose of a complex Hermitian matrix, which stays lazy
+    forms = @static COMPREHENSIVE ? sparseforms(S; hermitian=true) : ("transpose of a Hermitian" => transpose(Hermitian(S)),)
+    F = cholesky(S; alg)
+    @test isempty(failingforms(A -> cholesky(A; alg) \ b ≈ Matrix(A) \ b, forms))
+    @test isempty(failingforms(A -> cholesky!(F, A) === F && F \ b ≈ Matrix(A) \ b, forms))
+    @static if COMPREHENSIVE
+        @test isempty(failingforms(A -> isposdef(A) && logdet(A) ≈ logdet(Matrix(A)), forms))
+        # `\` and `factorize` take this factorization of each form, by its values
+        Sb = SparseMatrixCSC{Complex{BigFloat},Int}(S)
+        @test isempty(failingforms(A -> A \ b ≈ Matrix(A) \ b && issuccess(factorize(A)) && eltype(factorize(A)) == eltype(Sb),
+                                   sparseforms(Sb; hermitian=true)))
     end
 end
 
@@ -179,6 +233,75 @@ end
 end
 end
 
+@static if COMPREHENSIVE
+@testset "cholesky: element types, triangles and failures" begin
+    alg = GenericSparseCholesky()
+    # integers and rationals are factorized in floating point, and `Float16` in its own type
+    for (T, S) in ((Int, Float64), (Rational{Int}, Float64), (Float16, Float16), (DualNumber, DualNumber))
+        @test @inferred(cholesky(definite(T); alg)) isa SparseCholesky{S,Int}
+    end
+    # either triangle of a complex Hermitian matrix
+    C = definite(ComplexF64)
+    Cd = Matrix(C)
+    b = complex.(1.0:16, 16:-1.0:1)
+    for uplo in (:U, :L)
+        P = (uplo === :U ? triu(C) + 7 * tril(C, -1) : tril(C) + 7 * triu(C, 1)) + im * I
+        F = cholesky(Hermitian(P, uplo); alg)
+        @test F.L * F.L' ≈ C[F.p, F.p] && all(x -> isreal(x) && real(x) > 0, diag(F.L))
+        @test F \ b ≈ Cd \ b && F' \ b ≈ Cd \ b && transpose(F) \ b ≈ transpose(Cd) \ b
+        @test det(F) ≈ det(Cd) && all(logabsdet(F) .≈ logabsdet(Cd))
+    end
+    F = cholesky(C; alg, perm=16:-1:1)
+    @test F.p == 16:-1:1 && propertynames(F) == (:L, :U, :p, :info)
+    @test_throws "has no `D`" F.D
+    @test occursin("A[p, p] = L * L'", show_plain(F))
+    # as CHOLMOD's gives them, `diag(F)` is the diagonal of L and `sparse(F)` the matrix in
+    # its own order; `cholesky!` refuses a matrix of another size too
+    @test diag(F) == diag(F.L) && nnz(F) == nnz(F.L) && mismatch(sparse(F), Cd; approx=true) === nothing
+    C15 = C[1:15, 1:15]
+    @test_throws "`cholesky!` factorizes a matrix of the size of the factorization" cholesky!(F, C15)
+    @test size(F) == (16, 16) && F \ b ≈ Cd \ b
+    # `shift` factorizes `A + shift*I`, in `cholesky!` too
+    @test cholesky(C; alg, shift=2) \ b ≈ (Cd + 2I) \ b && cholesky!(F, C; shift=2) \ b ≈ (Cd + 2I) \ b
+    @test_throws "`check`, `shift`, `perm` and `ordering` of `cholesky`, not `tol`" cholesky(C; alg, tol=1)
+    @test_throws "`reuse_symbolic` of `cholesky!`, not `tol`" cholesky!(F, C; tol=1)
+    # a factorization in rationals cannot hold a Cholesky factorization, whose square roots
+    # would be rounded into rationals that grow with every operation
+    R = definite(Rational{BigInt})
+    G = ldlt(R; alg=GenericSparseLDLt())
+    @test_throws "does not hold the square roots" cholesky!(G, R)
+    @test issuccess(G) && G.L * G.D * G.L' == R[G.p, G.p]
+    # the second pivot is zero, and one that is NaN is not positive either
+    Z = sparse(BigFloat[4 2 0; 2 1 1; 0 1 3])
+    @test_throws PosDefException(2) cholesky(Z)
+    F = cholesky(Z; check=false)
+    @test !issuccess(F) && mismatch(F.L, LowerTriangular(Matrix(F.L))) === nothing
+    @test_throws PosDefException(2) det(F)
+    # the exception names the row and column of the matrix, and `F.info` the position in `F.p`
+    @test_throws PosDefException(2) cholesky(Z; perm=[3, 1, 2])
+    @test cholesky(Z; perm=[3, 1, 2], check=false).info == 3
+    @test startswith(show_plain(F), "Failed factorization")
+    Zn = Hermitian(sparse(BigFloat[NaN 0; 0 1]))
+    @test !issuccess(cholesky(Zn; check=false))
+    # an infinite pivot is positive, as in a dense factorization, and a determinant that
+    # overflows is infinite
+    V = Hermitian(sparse(Diagonal(ComplexF64[1e200, 1e200, Inf])))
+    @test issuccess(cholesky(V; alg)) && det(cholesky(V; alg)) === complex(Inf)
+    # an element type without square roots has an `ldlt`
+    @test_throws "`ldlt` computes" SparseArrays.sparse_factorize(cholesky, alg, Hermitian(opcount_sparse(sparse([4.0 1; 1 3]))))
+    # an LDLᴴ factorization is positive definite where its `D` is positive
+    @test isposdef(ldlt(definite(BigFloat))) && !isposdef(ldlt(Symmetric(triu(definite(Complex{BigFloat})))))
+    # Hermitian `\`, `factorize` and `det` take this factorization, and the LU factorization of
+    # a matrix that is not positive definite
+    A = definite(BigFloat)
+    @test factorize(Hermitian(A)) isa SparseCholesky{BigFloat,Int} && factorize(A) isa SparseCholesky{BigFloat,Int}
+    b = ones(16)
+    @test (A \ b)::Vector{BigFloat} ≈ Matrix(A) \ b && det(Symmetric(A)) ≈ det(Matrix(A))
+    N = indefinite(BigFloat)
+    @test factorize(N) isa SparseLU{BigFloat,Int} && N \ b ≈ Matrix(N) \ b
+end
+end
+
 
 # ---- Orderings ----
 
@@ -201,6 +324,7 @@ end
     rows[3] = 2
     twice = SparseMatrixCSC(4, 4, SparseArrays.getcolptr(T), rows, nonzeros(T))
     @test_throws "whose column 2 stores row 2 twice" ldlt(Symmetric(twice, :L); alg=GenericSparseLDLt())
+    @test_throws "whose column 2 stores row 2 twice" cholesky(Symmetric(twice, :L); alg=GenericSparseCholesky())
 end
 end
 
@@ -309,6 +433,9 @@ end
     test_solver(GenericSparseLDLt(), ldlt; default=true)
     test_solver(GenericSparseLDLt(), ldlt; eltype=Complex{BigFloat}, indtype=Int32, default=true)
     test_solver(GenericSparseLDLt(), ldlt; eltype=Float32, default=true)
+    test_solver(GenericSparseCholesky(), cholesky; default=true)
+    test_solver(GenericSparseCholesky(), cholesky; eltype=Complex{BigFloat}, indtype=Int32, default=true)
+    test_solver(GenericSparseCholesky(), cholesky; eltype=Float32, default=true)
 end
 end
 end # module

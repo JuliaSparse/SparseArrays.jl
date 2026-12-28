@@ -419,15 +419,15 @@ needs no `Symmetric` wrapper. `factorize(A)` returns the factorization that `\` 
 |:-------|:--------------|:----------------------|
 | diagonal | a division by the diagonal | a `Diagonal` |
 | lower or upper triangular | a substitution | a `LowerTriangular` or an `UpperTriangular` |
-| Hermitian, of floating-point numbers | `cholesky`, and `lu` if `A` is not positive definite | the factorization of `cholesky`, of `ldlt` if `A` is not positive definite, and of `lu` if that fails too |
+| Hermitian, of floating-point numbers | `cholesky`, and `lu` if `A` is not positive definite | the factorization of `cholesky`, of `ldlt` if `A` is not positive definite and the solver of `cholesky` computes it too, as CHOLMOD does, and of `lu` otherwise |
 | square, otherwise | `lu` | the factorization of `lu` |
 | tall | `qr`, for the least-squares solution | the factorization of `qr` |
 | wide | `lq`, for the solution of least norm | the factorization of `lq` |
 
-The Hermitian row applies where a sparse solver computes `cholesky`, which is for
-SuiteSparse.jl's element types; any other Hermitian matrix, such as one of integers or of
-`BigFloat`, takes `lu`. [Choosing a solver](@ref man-sparse-choosing-solver) says which
-solver computes each factorization, and what happens where none does.
+The Hermitian row applies to a matrix of real or complex floating-point numbers of any
+precision, such as `Float64` or `BigFloat`; a Hermitian matrix of integers, of rationals or
+of another number type takes `lu`. [Choosing a solver](@ref man-sparse-choosing-solver) says
+which solver computes each factorization, and what happens where none does.
 
 - `A' \ b` and `transpose(A) \ b` choose in the same way, and so do `b' / A` and `B / A`,
   which solve with the adjoint of `A`.
@@ -774,7 +774,7 @@ every matrix where SuiteSparse.jl is not loaded, the solvers of SparseArrays com
 | Factorization | SuiteSparse.jl | SparseArrays |
 |:--------------|:---------------|:-------------|
 | `lu` | UMFPACK | [`GenericSparseLU`](@ref SparseArrays.GenericSparseLU): sparse, in the element type of the matrix |
-| `cholesky` | CHOLMOD | `DenseSolver`: a dense factorization of a dense copy |
+| `cholesky` | CHOLMOD | [`GenericSparseCholesky`](@ref SparseArrays.GenericSparseCholesky): sparse, in the element type of the matrix, or in floating point for integers and rationals |
 | `ldlt` | CHOLMOD | [`GenericSparseLDLt`](@ref SparseArrays.GenericSparseLDLt): sparse, for any element type with division, also for a complex symmetric matrix |
 | `qr`, and `lq` through it | SPQR | `DenseSolver` |
 | `bunchkaufman` | none | `DenseSolver`, for every matrix |
@@ -941,6 +941,7 @@ SparseArrays.FixedSparseVector
 ```@docs
 SparseArrays.GenericSparseLU
 SparseArrays.GenericSparseLDLt
+SparseArrays.GenericSparseCholesky
 SparseArrays.DenseSolver
 SparseArrays.rcond
 SparseArrays.sparse_workspace

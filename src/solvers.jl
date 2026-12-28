@@ -289,12 +289,11 @@ function _defaultsolver(f::F, ::Type{MT}, preferred::Union{Nothing,SparseSolver}
     return solver === nothing ? _builtinsolver(f, MT) : solver
 end
 # The default solvers of SparseArrays, after SuiteSparse.jl's, a method for each
-# factorization; one without a method has none. A matrix whose default solver is one of
-# them, which `has_builtin_default` tells, keeps `sparselu` in `\`, `factorize` and `det`.
+# factorization; one without a method has none.
 _builtinsolver(f, ::Type) = nothing
 _builtinsolver(::typeof(lu), ::Type{<:SparseMatrixCSC}) = GenericSparseLU()
 _builtinsolver(f::typeof(ldlt), ::Type{MT}) where {MT} = solver_or_fallback(f, GenericSparseLDLt(), nothing, MT)
-_builtinsolver(::typeof(cholesky), ::Type) = DenseSolver()
+_builtinsolver(f::typeof(cholesky), ::Type{MT}) where {MT} = solver_or_fallback(f, GenericSparseCholesky(), nothing, MT)
 _builtinsolver(::typeof(qr), ::Type) = DenseSolver()
 _builtinsolver(::typeof(bunchkaufman), ::Type) = DenseSolver()
 # `solver` where it takes a matrix of type `MT`, and `fallback` otherwise
@@ -302,12 +301,15 @@ solver_or_fallback(f::F, solver::SparseSolver, fallback, ::Type{MT}) where {F,MT
     sparse_matrixtype(f, solver, MT) === nothing ? fallback : solver
 # whether `solver` is none of those that factorize a matrix as a sparse one
 _densedefault(solver) = solver === nothing || solver isa DenseSolver
-# Whether `solver` is one of SparseArrays' own, or none: each solver of SparseArrays adds a
-# method beside its type.
-is_builtin_solver(solver) = false
-is_builtin_solver(::Nothing) = true
-# whether `f` of a matrix of type `MT` has no default solver other than SparseArrays' own
-has_builtin_default(f::F, ::Type{MT}) where {F,MT} = is_builtin_solver(_defaultsolver(f, MT))
+# Whether the default solver of `f` for a matrix of type `MT` is the one that SparseArrays
+# falls back on, or none, for which `lu_widens` in `solve.jl` asks whether the full matrix of a
+# `Symmetric` or `Hermitian` one has another with `Int` indices. The route of `\`, `factorize`
+# and the determinants does not ask this: it takes the solver that `_defaultsolver` resolves
+# to, whichever it is.
+function own_default(f::F, ::Type{MT}) where {F,MT}
+    solver = _defaultsolver(f, MT)
+    return solver === _builtinsolver(f, MT) || solver isa DenseSolver
+end
 
 # ---- The project's default solvers ----
 
@@ -606,7 +608,7 @@ _unsolved(f, A; kws...) =
 SparseArrays' solver that factorizes a dense copy of a sparse matrix by LinearAlgebra's
 method for a `Matrix`, and returns its factorization, such as a `Cholesky` of a `Matrix`: it
 computes `lu`, `cholesky`, `qr` and `bunchkaufman`, of any element type that those methods
-take. It is the default solver of `cholesky`, `qr` and `bunchkaufman` of a matrix that no
+take. It is the default solver of `qr` and `bunchkaufman` of a matrix that no
 other solver takes, and `lq` of a matrix whose `qr` it computes is LinearAlgebra's `lq` of a
 dense copy. It does not compute `ldlt`, which LinearAlgebra has no method for.
 
@@ -645,7 +647,6 @@ true
 ```
 """
 struct DenseSolver <: SparseSolver end
-is_builtin_solver(::DenseSolver) = true
 sparse_matrixtype(::Union{typeof(lu),typeof(qr)}, ::DenseSolver, ::Type{MT}) where {MT<:SparseMatrixCSC} = MT
 sparse_matrixtype(::Union{typeof(cholesky),typeof(bunchkaufman)}, ::DenseSolver,
                   ::Type{MT}) where {MT<:HermOrSym{<:Any,<:SparseMatrixCSC}} = MT

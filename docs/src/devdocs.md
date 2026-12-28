@@ -171,6 +171,28 @@ true
 SparseArrays.sparse_solver_default
 ```
 
+Every function of SparseArrays that factorizes a sparse matrix asks one resolver for the
+solver, with the type of the matrix: the solver that the project names, where it takes the
+matrix, or else the one that `sparse_solver_default` returns, or else SparseArrays' own. So
+a solver is taken by all of them, or by none:
+
+- `lu(A)`, `cholesky(A)`, `ldlt(A)`, `qr(A)` and `bunchkaufman(A)` take the solver of that
+  factorization, and so do the functions that one factorization defines: `isposdef(A)` is
+  that of `cholesky`, `rank(A)` of `qr`, and `det(A)` of `lu`.
+- `A \ b`, `factorize(A)` and `cond(A, p)` of a square matrix that is neither diagonal nor
+  triangular, and `det`, `logdet` and `logabsdet` of a `Symmetric` or `Hermitian` one, take
+  the factorization that [the manual tabulates](@ref man-sparse-linear-systems). A Hermitian
+  matrix of real or complex floating-point numbers takes the Cholesky factorization, by the
+  solver of `cholesky`, with `check = false`; where it fails, `factorize` takes the LDLᵀ
+  factorization if that solver computes `ldlt` of the matrix too; and where that fails, or
+  is not tried, the LU factorization of the full matrix, by the solver of `lu`. Any other
+  square matrix takes that LU factorization at once.
+
+The matrix is converted to the type that the solver's `sparse_matrixtype` returns, whoever
+calls: a solver of `cholesky` that takes `Int32` indices only is handed a copy with `Int32`
+indices by `A \ b` as by `cholesky(A)`. Nothing else decides the solver of a call: not
+whether it is one of SparseArrays' own, nor the index type that it keeps.
+
 ## [The version of the interface](@id man-sparse-interface-version)
 
 The interfaces of this page have one version, an integer, which

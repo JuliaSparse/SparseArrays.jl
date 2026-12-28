@@ -124,11 +124,11 @@ end
     @test_throws "computes without keywords, not `tol`" lq(sparse(Meters.([1 3 5; 2 4 6])); tol=0.1)
 end
 
-@testset "a matrix that no solver takes is factorized as a dense copy" begin
+@testset "a factorization that no sparse solver computes is that of a dense copy" begin
     D = BigFloat[4 1 0; 1 3 1; 0 1 5]
     A = sparse(D)
-    F = @inferred cholesky(A)
-    @test F isa Cholesky{BigFloat,Matrix{BigFloat}} && F.U == cholesky(D).U
+    F = @inferred cholesky(A; alg=DenseSolver(), pivot=RowMaximum())
+    @test F isa CholeskyPivoted{BigFloat,Matrix{BigFloat}} && F.p == cholesky(D, RowMaximum()).p
     F = @inferred qr(A[:, 1:2])
     @test F isa QR{BigFloat,Matrix{BigFloat}} && F.R == qr(D[:, 1:2]).R
     F = @inferred lq(A[1:2, :])
@@ -148,8 +148,11 @@ end
     # itself could not be solved with
     W = SparseMatrixCSC{Float64,Int16}(sparse([1.0 0 2; 0 3 4]))
     @test W \ [1.0, 2.0] ≈ Matrix(W) \ [1.0, 2.0]
-    # `DenseSolver` is that default solver, and factorizes any matrix as `alg`
-    @test SparseArrays._defaultsolver(cholesky, Hermitian{BigFloat,typeof(A)}) === DenseSolver()
+    # `cholesky` of a matrix of an abstract eltype is that of the values stored, and a dense copy
+    # is factorized where `DenseSolver` is asked for
+    @test SparseArrays._builtinsolver(cholesky, Hermitian{Real,SparseMatrixCSC{Real,Int}}) === nothing
+    R = SparseMatrixCSC{Real,Int}(A)
+    @test cholesky(R) isa SparseArrays.SparseCholesky{BigFloat,Int}
     S = sparse(Float64.(D))
     F = @inferred cholesky(S; alg=DenseSolver())
     @test F isa Cholesky{Float64,Matrix{Float64}} && F.U == cholesky(Float64.(D)).U
@@ -160,22 +163,20 @@ end
         @test bunchkaufman(S; alg=DenseSolver()) isa BunchKaufman{Float64,Matrix{Float64}}
         @test_throws "DenseSolver does not compute the `ldlt`" ldlt(S; alg=DenseSolver())
         @test_throws "computes without keywords, not `tol`" qr(S; alg=DenseSolver(), tol=0.1)
-        @test_throws "`DenseSolver` takes the keywords `check`, `pivot` and `tol`" cholesky(A; tol=0.1, shift=1)
+        @test_throws "`DenseSolver` takes the keywords `check`, `pivot` and `tol`" cholesky(A; alg=DenseSolver(), tol=0.1, shift=1)
         @test cholesky(A; alg=DenseSolver(), pivot=RowMaximum(), tol=0.0) isa CholeskyPivoted{BigFloat,Matrix{BigFloat}}
         R = sparse(BigFloat[1 2; 2 4])
         @test !issuccess(lu(R; alg=DenseSolver(), pivot=RowMaximum(), check=false))
         # pivoting strategies, the wrappers that LinearAlgebra's copies keep, and its errors
-        F = @inferred cholesky(A; alg=DenseSolver(), pivot=RowMaximum())
-        @test F isa CholeskyPivoted{BigFloat,Matrix{BigFloat}} && F.p == cholesky(D, RowMaximum()).p
         F = @inferred qr(A[:, 1:2]; alg=DenseSolver(), pivot=ColumnNorm())
         @test F isa QRPivoted{BigFloat,Matrix{BigFloat}} && F.R == qr(D[:, 1:2], ColumnNorm()).R
-        @test cholesky(Hermitian(A, :L)).L == cholesky(Hermitian(D, :L)).L
+        @test cholesky(Hermitian(A, :L); alg=DenseSolver()).L == cholesky(Hermitian(D, :L)).L
         @test isposdef(A) && !isposdef(-A)
         @test_throws PosDefException cholesky(-A)
         F = bunchkaufman(Hermitian(A, :L), true)
         @test F isa BunchKaufman{BigFloat,Matrix{BigFloat}} && F.D == bunchkaufman(Hermitian(D, :L), true).D
         X = sparse(DualNumber.(D))
-        @test cholesky(X) isa Cholesky{DualNumber,Matrix{DualNumber}}
+        @test cholesky(X; alg=DenseSolver()) isa Cholesky{DualNumber,Matrix{DualNumber}}
         @test lq(X[1:2, :]) isa LQ{DualNumber,Matrix{DualNumber}}
     end
 end
@@ -232,12 +233,6 @@ end
     @test SparseArrays._defaultsolver(lu, MT, MockSolver()) === MockSolver()
     @test SparseArrays._defaultsolver(lu, SparseMatrixCSC{ComplexF64,Int}, MockSolver()) ===
         SparseArrays._defaultsolver(lu, SparseMatrixCSC{ComplexF64,Int}, nothing)
-    # every solver that SparseArrays falls back on after those says that it is one of its own
-    BT = SparseMatrixCSC{BigFloat,Int}
-    @test all(SparseArrays.is_builtin_solver(SparseArrays._builtinsolver(f, T))
-              for f in (lu, cholesky, ldlt, qr, bunchkaufman),
-                  T in (MT, BT, SparseMatrixCSC{Float64,Int16}, Hermitian{BigFloat,BT},
-                        Symmetric{Complex{BigFloat},SparseMatrixCSC{Complex{BigFloat},Int}}))
     @static if COMPREHENSIVE
         for (key, name, msg) in (("lu", "GenericSparseLU", "must name a solver type with its module"),
                                  ("lu", 1, "must name a solver type with its module"),
@@ -254,11 +249,34 @@ end
         @test SparseArrays._defaultsolver(cholesky, HT, GenericSparseLU()) ===
             SparseArrays._defaultsolver(cholesky, HT, nothing)
         # `factorize` refactorizes a `cholesky` that failed as LDLᵀ only where the solver of
-        # `cholesky` computes `ldlt` too
+        # `cholesky` computes `ldlt` too; SparseArrays' own does not, and takes the LU
+        # factorization, which pivots
         H = Hermitian(sparse([1.0 2; 2 1]))
         @test SparseArrays.ldlt_refactorizes(MockSolver(), H)
         @test !SparseArrays.ldlt_refactorizes(DenseSolver(), H)
+        @test !SparseArrays.ldlt_refactorizes(SparseArrays.GenericSparseCholesky(), H)
     end
+end
+
+# `\`, `factorize` and the determinants take the Cholesky factorization of a Hermitian matrix
+# from the solver that `cholesky` resolves to, here one that takes `Int32` indices only
+@testset "every caller takes the solver of `cholesky`" begin
+    D = [4.0 1 0; 1 3 1; 0 1 2]
+    A = sparse(MockFloat.(D))
+    b = [5.0, 5, 3]
+    @test SparseArrays.hermitian_solver(A) === SparseArrays.hermitian_solver(Symmetric(A)) ===
+        SparseArrays._defaultsolver(cholesky, typeof(Hermitian(A)))
+    @test cholesky(A) isa MockLU{Float64,Int32}
+    MOCK_LDIV_COLUMNS[] = 0
+    @test A \ b ≈ D \ b && MOCK_LDIV_COLUMNS[] == 1
+    @test Symmetric(A) \ [b b] ≈ D \ [b b] && MOCK_LDIV_COLUMNS[] == 2
+    @test factorize(A) isa MockLU{Float64,Int32} && factorize(Hermitian(A)) isa MockLU{Float64,Int32}
+    d, s = logabsdet(Symmetric(A))
+    @test (Float64(d), Float64(s)) == logabsdet(cholesky(A))
+    # an eltype that is not of floating-point numbers takes the LU factorization at once
+    @test SparseArrays.hermitian_solver(sparse(Rational{BigInt}.(D))) === nothing
+    @test !SparseArrays.own_default(cholesky, typeof(Hermitian(A)))
+    @test SparseArrays.own_default(lu, SparseMatrixCSC{BigFloat,Int})
 end
 
 @testset "Symmetric and Hermitian matrices without a default solver" begin

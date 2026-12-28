@@ -66,8 +66,8 @@ compatibility; those are not constants, so new code uses
 `SuiteSparse.CHOLMOD`. SparseArrays loads it also while a `juliac` app is compiled, which
 bundles the libraries of the packages in its manifest only, so an app that calls the solvers
 adds SuiteSparse.jl to its project. If it cannot be loaded,
-`lu` and `\` of a square matrix take `sparselu`, whose blocks the minimum degree orderings
-of `minimumdegree.jl` order.
+`lu`, `cholesky` and `\` of a square matrix take the factorizations written in Julia, which
+the minimum degree orderings of `minimumdegree.jl` order.
 
 The tests here must pass whether or not SuiteSparse.jl is loaded. A test of a sparse `lu`,
 `qr`, `cholesky`, `ldlt` or `factorize` of a floating-point, integer or rational eltype, of
@@ -92,8 +92,8 @@ takes; `minimumdegree.jl` holds the minimum degree orderings, the default ones w
 SuiteSparse.jl gives none;
 `symbolic.jl` holds the symbolic analysis that the factorizations written in Julia
 share: elimination trees, column counts, symmetric patterns and the fill-reducing order of
-a whole matrix; `sparsecholesky.jl` holds the factorization of `ldlt` written in Julia, with
-its solver and its factorization type;
+a whole matrix; `sparsecholesky.jl` holds the factorizations of `ldlt` and `cholesky` written
+in Julia, with their solvers and their factorization type;
 `linalg.jl` holds `dot`, `kron`, norms and the LinearAlgebra wrappers; the shared dispatch
 aliases live in `SparseArrays.jl`.
 
