@@ -27,21 +27,31 @@ kernels, as methods of the functions on this page, and defines no method of a fu
 LinearAlgebra for a sparse matrix. SuiteSparse.jl, and the solvers of SparseArrays itself,
 plug in this way.
 
+The matrix is a `SparseMatrixCSC` in the memory of the host, and so are the arrays that a
+kernel solves with, which [`SparseArrays.sparse_ldiv!`](@ref) describes. A solver whose
+matrices are on a device, or distributed over processes, has matrix types of its own, and is
+outside this interface.
+
 ## [Adding a solver](@id man-sparse-solvers)
 
 A solver is a subtype of [`SparseArrays.SparseSolver`](@ref) with two methods:
 [`SparseArrays.sparse_matrixtype`](@ref) says which matrices it takes, and in which element
 and index types, and [`SparseArrays.sparse_factorize`](@ref) factorizes one. This solver
-computes the LU factorization of a small sparse matrix as a dense one:
+computes the LU factorization of a small sparse matrix as a dense one. It takes a matrix of
+`Float64`, and one of `Int`, which is converted. It names the element types that it takes:
+with `<:Real` in their place, a matrix of `BigFloat` would be rounded to `Float64` without
+a word.
 
 ```jldoctest solver
 julia> struct SmallSolver <: SparseArrays.SparseSolver end
 
 julia> SparseArrays.sparse_matrixtype(::typeof(lu), ::SmallSolver,
-               ::Type{<:SparseMatrixCSC{<:Real,Ti}}) where {Ti} = SparseMatrixCSC{Float64,Ti}
+               ::Type{<:SparseMatrixCSC{<:Union{Float64,Int},Ti}}) where {Ti} = SparseMatrixCSC{Float64,Ti}
 
-julia> SparseArrays.sparse_factorize(::typeof(lu), ::SmallSolver, A; kws...) =
-               lu(Matrix(A); kws...)
+julia> function SparseArrays.sparse_factorize(f::typeof(lu), alg::SmallSolver, A; check::Bool = true, kws...)
+           isempty(kws) || SparseArrays.throw_solver_keywords(f, alg, kws, (:check,))
+           return lu(Matrix(A); check)
+       end
 
 julia> A = sparse([2 1 0; 0 3 1; 1 0 4]);
 
@@ -53,6 +63,9 @@ julia> F \ [3, 4, 5]
  1.0
  1.0
  1.0
+
+julia> SparseArrays.sparse_matrixtype(lu, SmallSolver(), SparseMatrixCSC{BigFloat,Int}) === nothing
+true
 ```
 
 ```@docs
@@ -66,10 +79,13 @@ SparseArrays.throw_solver_keywords
 
 A solver may return a factorization of any type, which then needs its own methods of `\`,
 `ldiv!`, `size` and `issuccess`. One that subtypes
-[`SparseArrays.SparseFactorization`](@ref) needs `size` and one kernel,
-[`SparseArrays.sparse_ldiv!`](@ref), and each optional method listed with that type gives
-it more. Here the solver above returns such a factorization, and SparseArrays solves with
-its adjoint, from the right, and with a sparse right-hand side:
+[`SparseArrays.SparseFactorization`](@ref) needs `size`, one kernel,
+[`SparseArrays.sparse_ldiv!`](@ref), and the `LinearAlgebra.aliasparts` that the kernel
+asks for, which name every array that it holds, and each optional method listed with that
+type gives it more; that type also says which functions of LinearAlgebra a factorization
+defines, and which it leaves to SparseArrays. Here a second solver, for the same matrices,
+returns such a factorization, and SparseArrays solves with its adjoint, from the right, and
+with a sparse right-hand side:
 
 ```jldoctest solver
 julia> struct SmallLU{T,Ti} <: SparseArrays.SparseFactorization{T,Ti}
@@ -78,12 +94,22 @@ julia> struct SmallLU{T,Ti} <: SparseArrays.SparseFactorization{T,Ti}
 
 julia> Base.size(F::SmallLU) = size(F.lu)
 
+julia> LinearAlgebra.aliasparts(F::SmallLU) = (F.lu.factors, F.lu.ipiv)
+
 julia> SparseArrays.sparse_ldiv!(X, F::SmallLU, B, op) = ldiv!(X, op(F.lu), B);
 
-julia> SparseArrays.sparse_factorize(::typeof(lu), ::SmallSolver, A::SparseMatrixCSC{T,Ti};
-               kws...) where {T,Ti} = SmallLU{T,Ti}(lu(Matrix(A); kws...));
+julia> struct SmallLUSolver <: SparseArrays.SparseSolver end
 
-julia> F = lu(A; alg = SmallSolver()); typeof(F)
+julia> SparseArrays.sparse_matrixtype(f::typeof(lu), ::SmallLUSolver, ::Type{MT}) where {MT} =
+           SparseArrays.sparse_matrixtype(f, SmallSolver(), MT)
+
+julia> function SparseArrays.sparse_factorize(f::typeof(lu), alg::SmallLUSolver, A::SparseMatrixCSC{T,Ti};
+                                             check::Bool = true, kws...) where {T,Ti}
+           isempty(kws) || SparseArrays.throw_solver_keywords(f, alg, kws, (:check,))
+           return SmallLU{T,Ti}(lu(Matrix(A); check))
+       end
+
+julia> F = lu(A; alg = SmallLUSolver()); typeof(F)
 SmallLU{Float64, Int64}
 
 julia> F' \ [3, 4, 5] ≈ [1, 1, 1]
@@ -102,10 +128,6 @@ SparseArrays.sparse_ldiv!
 SparseArrays.sparse_ldiv
 SparseArrays.sparse_ldiv_widens
 SparseArrays.sparse_refactorize!
-SparseArrays.sparse_logabsdet
-SparseArrays.sparse_det
-SparseArrays.sparse_rank
-SparseArrays.sparse_rcond
 SparseArrays.SparseQ
 SparseArrays.sparse_qmul!
 SparseArrays.sparse_rmulq!
@@ -120,30 +142,95 @@ The workspace of a solve, [`SparseArrays.sparse_workspace`](@ref), and the estim
 
 ## [Default solvers](@id man-sparse-default-solvers)
 
-A solver is the default one for a matrix where a method of
-[`SparseArrays.sparse_solver_default`](@ref) returns it, which also says what more is asked
-of it and which package may add such a method. A project that
-[names a solver](@ref man-sparse-default-solver) as its default asks the same of it.
+The default solver of a matrix is chosen by tier: the solver that the project names, then
+that of the package that defines the element type of the matrix, then SuiteSparse.jl's, then
+one of SparseArrays. A package makes its solver the default for the matrices of a number
+type of its own with one method of [`SparseArrays.sparse_solver_default`](@ref):
+
+```julia
+SparseArrays.sparse_solver_default(::typeof(lu), ::Type{<:SparseMatrixCSC{MyNumber}}) = MySolver()
+```
+
+Each tier is asked on its own, so the method competes with no other package's: however the
+type of the matrix is written, it is neither ambiguous with SuiteSparse.jl's default nor
+passed over for it. The docstring also says what more is asked of a default solver, and a
+project that [names a solver](@ref man-sparse-default-solver) as its default asks the same
+of it. For that, the factorization above takes two more methods, which give `issuccess` and
+the determinants of `F`, `F'` and `transpose(F)`:
+
+```jldoctest solver
+julia> LinearAlgebra.issuccess(F::SmallLU) = issuccess(F.lu)
+
+julia> LinearAlgebra.logabsdet(F::SmallLU) = logabsdet(F.lu)
+
+julia> det(F') ≈ det(Matrix(A))
+true
+```
 
 ```@docs
 SparseArrays.sparse_solver_default
 ```
 
+## [The version of the interface](@id man-sparse-interface-version)
+
+The interfaces of this page have one version, an integer, which
+[`SparseArrays.sparse_solver_interface`](@ref) returns. A package states the version that
+its solvers are written for with a method of that function, and SparseArrays refuses a
+solver of another version where a factorization is asked of it, with one error that names
+both versions:
+
+```jldoctest solver
+julia> SparseArrays.sparse_solver_interface(::Union{SmallSolver,SmallLUSolver}) = 1
+
+julia> SparseArrays.sparse_solver_interface() in SparseArrays.sparse_solver_interface(SmallSolver())
+true
+```
+
+The version is raised by one when a package that is written for the version before it can
+stop working:
+
+* a function or a type of this page is removed or renamed;
+* SparseArrays calls a method with other arguments, or expects another result of it;
+* a method may rely on less than it could, such as the form of the matrix that
+  `sparse_factorize` is handed or the arrays that `sparse_ldiv!` is.
+
+It stays as it is where every such package keeps working: for a new function, for a new
+optional method, which has a fallback, for a new keyword that solvers share, and for a
+function of LinearAlgebra that SparseArrays newly gives a factorization from the methods
+that it has.
+
+A package that supports a Julia on each side of a change states both versions, as the range
+`1:2`, and chooses between its definitions by `SparseArrays.sparse_solver_interface()`. One
+whose definitions would not load with another version, or that provides an ordering and no
+solver, compares that with the version it is written for as it is loaded, and throws an
+error that names both, as SuiteSparse.jl does.
+
+```@docs
+SparseArrays.sparse_solver_interface
+```
+
 ## [Testing a solver](@id man-sparse-solver-tests)
 
 SparseArrays ships tests of what this page asks of a solver, which a package runs on its
-own solver from its test suite. `test_solver` builds small matrices of the element and index
-types given, factorizes them with the solver, and tests the factorization, each optional
-method that it defines, and, with `default = true`, what is asked of a default solver.
-`test_factorization(F, A)` tests a factorization `F` of the matrix `A` made in any other way.
+own solver from its test suite. `test_solver` builds small matrices of integers, in the
+element and index types given, factorizes them with the solver, and tests the factorization,
+each optional method that it defines, and, with `default = true`, what is asked of a default
+solver. `test_factorization(F, A)` tests a factorization `F` of the matrix `A` made in any
+other way. The two solvers of this page pass them:
 
-```julia
-using SparseArrays, LinearAlgebra, Test
-include(joinpath(pkgdir(SparseArrays), "test", "SolverInterfaceTests.jl"))
-using .SolverInterfaceTests
+```jldoctest solver; filter = r"\|.*"
+julia> using Test
 
-test_solver(MySolver(), lu)
-test_solver(MySolver(), cholesky; eltype = ComplexF64, indtype = Int32, default = true)
+julia> include(joinpath(pkgdir(SparseArrays), "test", "SolverInterfaceTests.jl"));
+
+julia> using .SolverInterfaceTests
+
+julia> @testset "the solvers of this page" begin
+           test_solver(SmallSolver(), lu)
+           test_solver(SmallLUSolver(), lu; eltype = Int, indtype = Int32, default = true)
+       end;
+Test Summary:            | Pass  Total  Time
+the solvers of this page |   68     68  8.2s
 ```
 
 ## [Adding an ordering](@id man-sparse-orderings)

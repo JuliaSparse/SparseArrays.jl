@@ -76,6 +76,19 @@ using Main.SolverInterfaceTests
     end
 end
 
+@testset "default solvers by tier" begin
+    S = SparseMatrixCSC{Float64,Int}
+    M = SparseMatrixCSC{Meters,Int}
+    # the solver of a library is the default for every matrix that it takes, after the solver
+    # of the package that defines the eltype, which the library's also takes, and before
+    # SparseArrays' own, which this factorization has none of
+    @test @inferred(SparseArrays._defaultsolver(mockfactorization, S)) === MockSolver()
+    @test @inferred(SparseArrays._defaultsolver(mockfactorization, M)) === MockSymmetricSolver()
+    @test @inferred(SparseArrays._defaultsolver(mockfactorization, SparseMatrixCSC{ComplexF64,Int})) === nothing
+    # the project's solver comes before both
+    @test SparseArrays._defaultsolver(mockfactorization, M, MockSolver()) === MockSolver()
+end
+
 @testset "a matrix that the solver does not take" begin
     A = sparse([1 2; 3 4])
     @test sparse_matrixtype(lu, MockSolver(), SparseMatrixCSC{ComplexF64,Int}) === nothing
@@ -142,6 +155,20 @@ end
     end
 end
 
+@testset "the version of the interface" begin
+    A = sparse([2.0 1; 1 3])
+    v = SparseArrays.sparse_solver_interface()
+    # a solver states the versions that it is written for, and one that states none is
+    # written for the first
+    @test SparseArrays.sparse_solver_interface(MockSolver()) == 1
+    @test (@inferred lu(A; alg=MockVersionSolver{v:v+1}())) isa LU
+    # a solver of another version is refused where it is chosen, with both versions
+    msg = "MockVersionSolver{$(v + 1)}` is written for version $(v + 1) of SparseArrays' " *
+        "interface for solvers, and this SparseArrays implements version $v."
+    @test_throws msg lu(A; alg=MockVersionSolver{v + 1}())
+    @test_throws ArgumentError lu(A; alg=MockVersionSolver{0:v-1}())
+end
+
 @testset "a factorization that solves through sparse_ldiv!" begin
     D = [4.0 1 0; 2 3 1; 0 1 5]
     F = MockLU(sparse(D))
@@ -164,7 +191,7 @@ end
         @test sparse(B') / G isa SparseMatrixCSC && sparse(B') / G ≈ B' / M
     end
     @test transpose(F)' === F && size(F', 1) == 3 && size(F, 3) == 1
-    # the determinants of `F`, `F'` and `transpose(F)`, from `sparse_logabsdet`
+    # the determinants of `F`, `F'` and `transpose(F)`, from `logabsdet` of `F`
     Dc = D + im * [0 1 0; 0 0 1; 1 0 0]
     Fc = MockLU(sparse(Dc))
     for (G, M) in ((Fc, Dc), (Fc', Dc'), (transpose(Fc), transpose(Dc)))
@@ -172,7 +199,7 @@ end
     end
     @test logdet(F') ≈ logdet(D) && issuccess(F') && issuccess(transpose(F))
     @test_throws "does not compute its determinant" det(MockQR(sparse(D)))
-    # the rank from `sparse_rank`, and the solver's estimate from `sparse_rcond`
+    # the rank and the solver's estimate, from the methods of `rank` and `rcond` for `F`
     G = MockQR(SparseMatrixCSC{Float64,Int32}([1.0 2; 2 4; 0 1e-20]))
     @test @inferred(rank(G)) === rank(G') === rank(transpose(G)) === 1
     @test_throws "does not reveal the rank" rank(F')
@@ -423,12 +450,12 @@ end
 # They test what the testsets above already do, so they run in comprehensive mode only.
 @static if COMPREHENSIVE
 @testset "the tests of the interface that a solver's package runs" begin
-    test_solver(GenericSparseLU(), lu; default=true)
-    test_solver(GenericSparseLU(), lu; eltype=Complex{BigFloat}, indtype=Int32, default=true)
+    test_solver(GenericSparseLU(), lu; default=true, exact=true)
+    test_solver(GenericSparseLU(), lu; eltype=Complex{BigFloat}, indtype=Int32, default=true, exact=true)
     D = [4.0 1 0; 2 3 1; 0 1 5]
-    test_factorization(MockLU(sparse(D)), D)
+    test_factorization(MockLU(sparse(D)), D; exact=true)
     D = [1.0 0; 0 3; 4 1]
-    test_factorization(MockQR(sparse(D)), D)
+    test_factorization(MockQR(sparse(D)), D; exact=true)
 end
 end
 

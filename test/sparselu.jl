@@ -257,6 +257,15 @@ end
     Bre = [1.0 2; 0 1]
     @test_throws InexactError ldiv!(sparselu(sparse(ComplexF64[1 0; 0 im])), Bre)
     @test Bre == [1.0 2; 0 1]
+    # an output that is one of the index arrays of `F` is refused, as one that is its values
+    # is: the solution in integers was written over the row permutation, and `F` solved
+    # another system afterwards
+    A = sparse([2.0 1 0; 0 2 0; 1 0 2])
+    F = sparselu(A)
+    b = A * [1, 2, 3]
+    @test_throws ArgumentError ldiv!(F.p, F, b)
+    @test_throws ArgumentError ldiv!(F', F.q)
+    @test (F.p, F.q) == ([3, 1, 2], [3, 1, 2]) && F \ b == [1, 2, 3]
 end
 
 @testset "sparselu: permuted triangular matrices and runs of 1×1 blocks" begin

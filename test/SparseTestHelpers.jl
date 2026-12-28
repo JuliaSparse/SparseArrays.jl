@@ -13,9 +13,10 @@ export COMPREHENSIVE, STD_ELTYPES, itypes, core_itypes, eachvalue, pairwise,
     DualNumber, MockSolver, MockFactorization, MockLU, MockQR, MockWidening,
     MockSymmetricOrdering, MockColumnOrdering,
     MockSymmetricSolver, MockWorkspace, OneSided, Tagged, CustomType, UndefElt, Positive,
-    check_trisolve, check_scalar_broadcast, allocated_bytes,
+    check_trisolve, check_scalar_broadcast, allocated_bytes, MockVersionSolver,
     show_plain, show_contents,
-    mismatch, fixture, fixturevec, fixturepair, fixturedense, fixturestrided, FIXTURE_SHAPES
+    mismatch, fixture, fixturevec, fixturepair, fixturedense, fixturestrided, FIXTURE_SHAPES,
+    mockfactorization
 
 using Test
 using LinearAlgebra: LinearAlgebra
@@ -322,6 +323,13 @@ SparseArrays.sparse_factorize(f, ::MockSolver, A; kws...) =
 # the default for, as SPQR's default for `qr` does not take `BigFloat`
 SparseArrays.sparse_solver_default(::typeof(LinearAlgebra.qr), ::Type{<:SparseMatrixCSC{Meters}}) = MockSolver()
 
+# A solver that is written for the versions `V` of the interface for solvers
+struct MockVersionSolver{V} <: SparseArrays.SparseSolver end
+SparseArrays.sparse_solver_interface(::MockVersionSolver{V}) where {V} = V
+SparseArrays.sparse_matrixtype(::typeof(LinearAlgebra.lu), ::MockVersionSolver,
+    ::Type{MT}) where {MT<:SparseMatrixCSC} = MT
+SparseArrays.sparse_factorize(f, ::MockVersionSolver, A; kws...) = LinearAlgebra.lu(Matrix(A))
+
 # A solver whose `lu` takes a `Symmetric` or `Hermitian` real matrix as it is, and any other
 # real matrix as the full one
 struct MockSymmetricSolver <: SparseArrays.SparseSolver end
@@ -333,6 +341,18 @@ SparseArrays.sparse_matrixtype(::typeof(LinearAlgebra.lu), ::MockSymmetricSolver
 SparseArrays.sparse_factorize(f, ::MockSymmetricSolver, A; kws...) =
     MockFactorization{Float64,typeof(f),typeof(A),typeof(values(kws))}(f, A, values(kws))
 
+# A factorization of the tests' own, which has a default solver in each tier that a package
+# declares one in, so that no test changes the default solver of a factorization that
+# another computes: `MockSolver` for every matrix that it takes, as SuiteSparse.jl's solvers
+# are, and `MockSymmetricSolver` for a matrix of `Meters`, the eltype that the tests own.
+# Both take that matrix.
+function mockfactorization end
+SparseArrays.sparse_matrixtype(::typeof(mockfactorization), ::Union{MockSolver,MockSymmetricSolver},
+    ::Type{MT}) where {MT<:SparseMatrixCSC{<:Union{Real,Meters}}} = MT
+SparseArrays.sparse_solver_default(::typeof(mockfactorization)) = MockSolver()
+SparseArrays.sparse_solver_default(::typeof(mockfactorization),
+    ::Type{<:AbstractSparseMatrixCSC{Meters}}) = MockSymmetricSolver()
+
 # A factorization that solves through `SparseArrays.sparse_ldiv!` with a dense `lu`, and
 # checks that it is handed the arrays that the interface promises.
 mutable struct MockLU{T,Ti,F} <: SparseArrays.SparseFactorization{T,Ti}
@@ -341,7 +361,7 @@ end
 MockLU(A::SparseMatrixCSC{T,Ti}) where {T,Ti} =
     (F = LinearAlgebra.lu(Matrix(A)); MockLU{T,Ti,typeof(F)}(F))
 Base.size(F::MockLU) = size(F.lu)
-LinearAlgebra.aliasparts(F::MockLU) = (F.lu.factors,)
+LinearAlgebra.aliasparts(F::MockLU) = LinearAlgebra.aliasparts(F.lu)
 function SparseArrays.sparse_ldiv!(X::StridedVecOrMat{T}, F::MockLU{T}, B::StridedVecOrMat{T}, op) where {T}
     size(X) == size(B) && (X === B || !Base.mightalias(X, B)) &&
         all(Y -> (size(Y, 1) <= 1 || stride(Y, 1) == 1) &&
@@ -349,8 +369,8 @@ function SparseArrays.sparse_ldiv!(X::StridedVecOrMat{T}, F::MockLU{T}, B::Strid
     X === B || copyto!(X, B)
     return LinearAlgebra.ldiv!(op(F.lu), X)
 end
-SparseArrays.sparse_logabsdet(F::MockLU) = LinearAlgebra.logabsdet(F.lu)
-SparseArrays.sparse_rcond(F::MockLU) = (d = abs.(LinearAlgebra.diag(F.lu.U)); minimum(d) / maximum(d))
+LinearAlgebra.logabsdet(F::MockLU) = LinearAlgebra.logabsdet(F.lu)
+SparseArrays.rcond(F::MockLU) = (d = abs.(LinearAlgebra.diag(F.lu.U)); minimum(d) / maximum(d))
 LinearAlgebra.issuccess(F::MockLU) = LinearAlgebra.issuccess(F.lu)
 function SparseArrays.sparse_refactorize!(::typeof(LinearAlgebra.lu), F::MockLU{T},
                                           A::SparseMatrixCSC) where {T}
@@ -388,7 +408,7 @@ LinearAlgebra.Factorization{S}(F::MockQR{<:Any,Ti}) where {S,Ti} = MockQR{S,Ti}(
 LinearAlgebra.Factorization{T}(F::MockQR{T}) where {T} = F
 Base.size(F::MockQR) = size(F.A)
 LinearAlgebra.aliasparts(F::MockQR) = (F.A,)
-SparseArrays.sparse_rank(F::MockQR{<:Any,Ti}) where {Ti} = Ti(LinearAlgebra.rank(F.A))
+LinearAlgebra.rank(F::MockQR) = LinearAlgebra.rank(F.A)
 function SparseArrays.sparse_ldiv!(X::StridedVecOrMat{T}, F::MockQR{T}, B::StridedVecOrMat{T}, op) where {T}
     m, n = size(op(F.A))
     size(B, 1) == m && size(X, 1) == n && size(X, 2) == size(B, 2) &&
@@ -401,7 +421,8 @@ function SparseArrays.sparse_qmul!(B::StridedVecOrMat{T}, F::MockQR{T}, op) wher
     size(B, 1) == size(F, 1) && (size(B, 1) <= 1 || stride(B, 1) == 1) || error("not the array promised")
     return LinearAlgebra.lmul!(op(LinearAlgebra.qr(F.A).Q), B)
 end
-function SparseArrays.sparse_rmulq!(C::StridedMatrix{T}, F::MockQR{T}, op) where {T}
+# with the signature that the docstring gives it
+function SparseArrays.sparse_rmulq!(C, F::MockQR{T}, op) where {T}
     size(C, 2) == size(F, 1) && (size(C, 1) <= 1 || stride(C, 1) == 1) || error("not the array promised")
     return LinearAlgebra.rmul!(C, op(LinearAlgebra.qr(F.A).Q))
 end
