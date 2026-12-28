@@ -715,8 +715,6 @@ true
 """
 struct GenericSparseLU <: SparseSolver end
 
-is_builtin_solver(::GenericSparseLU) = true
-
 sparse_matrixtype(::typeof(lu), ::GenericSparseLU, ::Type{MT}) where {MT<:SparseMatrixCSC} =
     isconcretetype(eltype(MT)) ? anycsctype(MT) : nothing
 refactorizetype(::SparseLU, ::Type{MT}) where {MT} = anycsctype(MT)
@@ -2255,3 +2253,7 @@ function _isoddperm(p::Vector{<:Integer})
     end
     return odd
 end
+
+# `det` of the `Symmetric` or `Hermitian` matrix `A` from its LU factorization: the product of
+# the pivots, rather than the exponential of `logabsdet(F)`, see `_symherm_det` in `solve.jl`
+_symherm_det(A, F::SparseLU) = _symherm_real(A, det(F))
