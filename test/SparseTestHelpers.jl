@@ -11,7 +11,8 @@ export COMPREHENSIVE, STD_ELTYPES, itypes, core_itypes, eachvalue, pairwise,
     opcount_sparse, CountedReads, hasunionlocal, quaternion_type, SimpleSMatrix,
     NonCSCSparse, LegacyCSC, ForeignCSC, ConcatArray, KeysVector, AllBut, MockTropical, Variable, Expression, Meters,
     DualNumber, MockSolver, MockFactorization, MockLU, MockQR, MockWidening,
-    MockSymmetricOrdering, MockColumnOrdering,
+    MockSymmetricOrdering, MockColumnOrdering, MockMethodlessOrdering, MockKindlessOrdering,
+    MockGivenOrdering,
     MockSymmetricSolver, MockWorkspace, OneSided, Tagged, CustomType, UndefElt, Positive,
     check_trisolve, check_scalar_broadcast, allocated_bytes, MockVersionSolver,
     show_plain, show_contents,
@@ -558,10 +559,15 @@ struct MockSymmetricOrdering{R} <: SparseArrays.SymmetricOrdering
     valid::Bool
 end
 struct MockColumnOrdering <: SparseArrays.ColumnOrdering end
+# An ordering that defines no method of `SparseArrays.ordering_permute!`
+struct MockMethodlessOrdering <: SparseArrays.SymmetricOrdering end
+# An ordering of neither kind, symmetric or column, which no factorization can apply
+struct MockKindlessOrdering <: SparseArrays.SparseOrdering end
 function mockorder!(perm::Vector{Int}, colptr::Vector{Int}, rowval::Vector{Int})
     n = length(perm)
     length(colptr) == n + 1 && colptr[1] == 1 && issorted(colptr) &&
-        all(i -> 1 <= i <= n, view(rowval, 1:(colptr[n + 1] - 1))) || error("not the pattern promised")
+        all(i -> 1 <= i <= n, view(rowval, 1:(colptr[n + 1] - 1))) &&
+        all(j -> allunique(view(rowval, colptr[j]:(colptr[j + 1] - 1))), 1:n) || error("not the pattern promised")
     perm .= n:-1:1
     return perm
 end
@@ -573,6 +579,12 @@ function SparseArrays.ordering_permute!(perm::Vector{Int}, ord::MockSymmetricOrd
 end
 SparseArrays.ordering_permute!(perm::Vector{Int}, ::MockColumnOrdering, colptr::Vector{Int}, rowval::Vector{Int}) =
     (mockorder!(perm, colptr, rowval); missing)
+# A column ordering that takes the columns of a block in the order it holds
+struct MockGivenOrdering <: SparseArrays.ColumnOrdering
+    order::Vector{Int}
+end
+SparseArrays.ordering_permute!(perm::Vector{Int}, ord::MockGivenOrdering, colptr::Vector{Int}, rowval::Vector{Int}) =
+    (copyto!(perm, ord.order); missing)
 
 # A dual number of forward-mode automatic differentiation, the value `v` with its derivative
 # `d`: a `Real` that is not an `AbstractFloat` and whose `float` is itself, as

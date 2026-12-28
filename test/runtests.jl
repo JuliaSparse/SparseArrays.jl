@@ -9,7 +9,7 @@ using Test, LinearAlgebra, SparseArrays
 testfiles = ["allowscalar.jl", "fixed.jl", "higherorderfns.jl",
              "sparsematrix.jl", "constructors.jl", "indexing.jl", "reductions.jl",
              "sparsevector.jl", "issues.jl", "linalg.jl", "matmul.jl",
-             "triangular.jl", "concatenation.jl", "btfperm.jl", "sparselu.jl",
+             "triangular.jl", "concatenation.jl", "btfperm.jl", "symbolic.jl", "sparselu.jl",
              "solvers.jl", "ambiguous.jl", "aqua.jl"]
 
 # Read the command line only when this file runs as the program (`Pkg.test` or

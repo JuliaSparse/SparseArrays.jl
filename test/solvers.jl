@@ -220,6 +220,9 @@ end
     @test_throws "NotLoaded is not loaded" SparseArrays._resolve(lu, s)
     s = SparseArrays._NamedSolver("SparseArrays.GenericSparseLU", [:SparseArrays, :GenericSparseLU], nothing)
     @test SparseArrays._resolve(lu, s) === GenericSparseLU()
+    # a key that SparseArrays does not have, such as a misspelt one, is a warning at load
+    @test_logs (:warn, r"ignores the preference `luu`") SparseArrays.checkpreferences(prefs("luu" => "A.B", "qr" => "A.B"))
+    @test_logs SparseArrays.checkpreferences(prefs("qr" => "A.B"))
     # it is the default only for the matrices it takes
     @test SparseArrays._takes(lu, GenericSparseLU(), SparseMatrixCSC{Float64,Int}) === GenericSparseLU()
     @test SparseArrays._takes(lu, GenericSparseLU(), SparseMatrixCSC{Any,Int}) === nothing
@@ -228,6 +231,12 @@ end
     @test SparseArrays._defaultsolver(lu, MT, MockSolver()) === MockSolver()
     @test SparseArrays._defaultsolver(lu, SparseMatrixCSC{ComplexF64,Int}, MockSolver()) ===
         SparseArrays._defaultsolver(lu, SparseMatrixCSC{ComplexF64,Int}, nothing)
+    # every solver that SparseArrays falls back on after those says that it is one of its own
+    BT = SparseMatrixCSC{BigFloat,Int}
+    @test all(SparseArrays.is_builtin_solver(SparseArrays._builtinsolver(f, T))
+              for f in (lu, cholesky, ldlt, qr, bunchkaufman),
+                  T in (MT, BT, SparseMatrixCSC{Float64,Int16}, Hermitian{BigFloat,BT},
+                        Symmetric{Complex{BigFloat},SparseMatrixCSC{Complex{BigFloat},Int}}))
     @static if COMPREHENSIVE
         for (key, name, msg) in (("lu", "GenericSparseLU", "must name a solver type with its module"),
                                  ("lu", 1, "must name a solver type with its module"),
@@ -277,6 +286,8 @@ end
     @test !issuccess(lu(S; alg=GenericSparseLU(), check=false))
     # a keyword of another solver
     @test_throws "takes the keywords `check`" lu(A; alg=GenericSparseLU(), control=zeros(20))
+    # a solver as an argument
+    @test_throws "as the keyword `alg`" lu(A, GenericSparseLU())
     # the error that every solver throws for a keyword that it does not take
     @test_throws "`MockSolver` takes the keywords `check` and `tol` of `lu`, not `q`" SparseArrays.throw_solver_keywords(
         lu, MockSolver(), (; q=1), (:check, :tol))
@@ -292,6 +303,9 @@ end
         Z = sparse(Complex{Rational{Int}}[-1 0; 0 0])
         @test logdet(lu(Z; alg=GenericSparseLU(), check=false)) === log(complex(0.0))
         @test lu(A; alg=GenericSparseLU(), allowsingular=false, tol=1).p == F.p
+        for f in (cholesky, ldlt, qr, bunchkaufman)
+            @test_throws "as the keyword `alg`" f(Symmetric(A), SparseArrays.DenseSolver())
+        end
     end
     @test_throws ArgumentError cholesky(view(A, :, 1:3); alg=GenericSparseLU())
 end

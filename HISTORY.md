@@ -84,7 +84,9 @@ Changes on `main` that no release branch has yet.
   double precision unless the matrix was triangular ([#1271]).
 * **New:** An experimental interface for sparse solvers: `lu`, `cholesky`, `ldlt`, `qr` and
   `bunchkaufman` of a sparse matrix take a solver from any package as the keyword `alg`, and
-  `sparselu` an ordering as `ordering`. A project chooses the default solver of each
+  `sparselu` an ordering as `ordering`. Where SuiteSparse.jl is not loaded to give AMD and
+  COLAMD, the solvers written in Julia order with minimum degree orderings written in Julia
+  too. A project chooses the default solver of each
   factorization with a preference of SparseArrays, which `\`, `factorize` and the
   determinants take too. `SparseArrays.GenericSparseLU`, which
   computes `sparselu`, is the solver of `lu` for a matrix that no other solver takes, with

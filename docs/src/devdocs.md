@@ -239,8 +239,10 @@ Sparse solvers written in Julia order the columns of a matrix to reduce the fill
 factors, as [`SparseArrays.sparselu`](@ref) orders each of its diagonal blocks. An ordering
 is a subtype of [`SparseArrays.SymmetricOrdering`](@ref) or of
 [`SparseArrays.ColumnOrdering`](@ref) with a method of
-[`SparseArrays.ordering_permute!`](@ref), which orders a pattern. This one takes the columns
-with the fewest entries first:
+[`SparseArrays.ordering_permute!`](@ref), which orders a pattern and returns what its
+docstring asks for, here `missing`. An ordering object is taken by the solvers written in
+Julia; the solver of a library takes the orderings of its library. This one takes the
+columns with the fewest entries first:
 
 ```jldoctest solver
 julia> struct FewestFirst <: SparseArrays.ColumnOrdering end
@@ -259,6 +261,11 @@ julia> nnz(lu(A; alg = SparseArrays.GenericSparseLU(), ordering = :natural).L)
 julia> nnz(lu(A; alg = SparseArrays.GenericSparseLU(), ordering = FewestFirst()).L)
 39
 ```
+
+SparseArrays has one ordering of each kind itself, minimum degree orderings written in
+Julia, which its solvers take where the caller names none. A package that provides others
+does not replace them: only SuiteSparse.jl does, with AMD and COLAMD, and a caller names any
+other as the keyword `ordering`.
 
 ```@docs
 SparseArrays.SparseOrdering
