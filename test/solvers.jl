@@ -111,8 +111,9 @@ end
     @test_throws "is not symmetric or Hermitian" cholesky(view(A, :, 1:2); alg=MockSolver())
     @test_throws DimensionMismatch cholesky(view(A, :, 1:1); alg=MockSolver())
     @test_throws TypeError lu(A; alg=lu)
-    # an eltype that no solver takes
-    @test_throws "no solver computes the `ldlt` factorization" ldlt(Meters.(A))
+    # an eltype that stays abstract once it is that of the values stored
+    M = SparseMatrixCSC{Any,Int}(2, 2, [1, 1, 1], Int[], Any[])
+    @test_throws "no solver computes the `ldlt` factorization" ldlt(M)
     # loading a solver does not make it the default
     @test !(sparse_solver_default(lu, typeof(A)) isa MockSolver)
     # a default solver that does not take the matrix is passed over, for SparseArrays' own
@@ -252,6 +253,11 @@ end
         @test SparseArrays._defaultsolver(cholesky, HT, MockSolver()) === MockSolver()
         @test SparseArrays._defaultsolver(cholesky, HT, GenericSparseLU()) ===
             SparseArrays._defaultsolver(cholesky, HT, nothing)
+        # `factorize` refactorizes a `cholesky` that failed as LDLᵀ only where the solver of
+        # `cholesky` computes `ldlt` too
+        H = Hermitian(sparse([1.0 2; 2 1]))
+        @test SparseArrays.ldlt_refactorizes(MockSolver(), H)
+        @test !SparseArrays.ldlt_refactorizes(DenseSolver(), H)
     end
 end
 
