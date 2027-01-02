@@ -197,9 +197,10 @@ function _unaliasarg(C::SparseVecOrMat, A::SparseVecOrMat)
     Cbuffers = _storagebuffers(C)
     # A read-only pattern is safe from a fixed C, which keeps its own. A writable C can
     # share it all the same (`move_fixed`), and `unaliascopy` would keep sharing it.
-    _is_fixed(A) && !_is_fixed(C) && any(b -> b isa ReadOnly && _aliasesbuffers(Cbuffers, parent(b)), _storagebuffers(A)) &&
+    # `@inline`: called out of line, `any` takes its closure as a `Function` and allocates it.
+    _is_fixed(A) && !_is_fixed(C) && (@inline any(b -> b isa ReadOnly && _aliasesbuffers(Cbuffers, parent(b)), _storagebuffers(A))) &&
         return move_fixed(_unaliasedcopy(A))
-    aliased = any(_storagebuffers(A)) do b
+    aliased = @inline any(_storagebuffers(A)) do b
         b isa ReadOnly ? false : isempty(b) ? any(c -> c === b, Cbuffers) : Base.mightalias(C, b)
     end
     return aliased ? Base.unaliascopy(A) : A
