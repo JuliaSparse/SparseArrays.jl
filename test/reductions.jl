@@ -708,6 +708,12 @@ end
         @test @inferred(along(count, transpose(b), dims)) isa Array{Int}
         @test @inferred(sparseany(transpose(b), dims)) isa AbstractSparseArray{Bool}
     end
+    # the default `dims = :` reaches the kernels as a `Colon`, not as the `Function` it also is (#1365)
+    @test !any(Iterators.flatten(Base.specializations(m) for fn in (Base._mapreduce_dim, SparseArrays._mapreduce_dim_sparse)
+                                 for m in methods(fn))) do s
+        p = Base.unwrap_unionall(s.specTypes).parameters
+        p[end] === Function && p[5] <: AbstractSparseArray
+    end
     # hypersparse: only the rows that store something are visited, and each of them, the last
     # one included, folds two entries into one
     A = sparse([5, 10^6, 5, 10^6], [1, 2, 3, 3], [1.0, 2.0, 3.0, 4.0], 10^6, 3)

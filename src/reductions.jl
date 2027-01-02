@@ -258,24 +258,26 @@ end
 # nnz(A) + length(result) rather than to length(A). Base's `sum`, `prod`, `maximum` and
 # `minimum` forward unknown keywords to `mapreduce`, so the `mapreduce` method serves them all; `any`,
 # `all` and `count` do not and get their own methods below. A view without compressed storage
-# is reduced as its copy.
+# is reduced as its copy. `dims::D` compiles each method for the type of `dims`, as Base does: the
+# default `:` is a `Function`, which is not specialized on otherwise, and the kernels would then
+# be compiled to iterate a function (#1365).
 for T in (:SparseMatrixCSCOrSubArray, :(AdjOrTrans{<:Any,<:SparseMatrixCSCOrColumnSubset}), :SparseVectorOrView,
           :AdjOrTransSparseVectorOrView)
-    @eval Base.@constprop :aggressive function Base.mapreduce(f, op, A::$T; dims=:, init=Base._InitialValue(), sparse::Bool=false)
+    @eval Base.@constprop :aggressive function Base.mapreduce(f, op, A::$T; dims::D=:, init=Base._InitialValue(), sparse::Bool=false) where {D}
         sparse || return Base._mapreduce_dim(f, op, init, _compressed(A), dims)
         dims === (:) && throw(ArgumentError("a sparse result needs a reduction along a dimension, pass `dims`"))
         return _mapreduce_dim_sparse(f, op, init, _compressed(A), dims)
     end
     for (fname, _fname, op) in ((:any, :_any, :(Base.or_any)), (:all, :_all, :(Base.and_all)))
         @eval begin
-            Base.$fname(A::$T; dims=:, sparse::Bool=false) = Base.$fname(identity, A; dims, sparse)
-            Base.@constprop :aggressive Base.$fname(f, A::$T; dims=:, sparse::Bool=false) =
+            Base.$fname(A::$T; dims::D=:, sparse::Bool=false) where {D} = Base.$fname(identity, A; dims, sparse)
+            Base.@constprop :aggressive Base.$fname(f, A::$T; dims::D=:, sparse::Bool=false) where {D} =
                 sparse ? mapreduce(f, $op, A; dims, sparse) : Base.$_fname(f, _compressed(A), dims)
         end
     end
     @eval begin
-        Base.count(A::$T; dims=:, init=0, sparse::Bool=false) = count(identity, A; dims, init, sparse)
-        Base.@constprop :aggressive Base.count(f, A::$T; dims=:, init=0, sparse::Bool=false) =
+        Base.count(A::$T; dims::D=:, init=0, sparse::Bool=false) where {D} = count(identity, A; dims, init, sparse)
+        Base.@constprop :aggressive Base.count(f, A::$T; dims::D=:, init=0, sparse::Bool=false) where {D} =
             sparse ? mapreduce(Base._bool(f), Base.add_sum, A; dims, init, sparse) : Base._count(f, _compressed(A), dims, init)
     end
 end
@@ -290,7 +292,7 @@ _count_total(init, n, len) = iszero(len) ? init : (v = Base.add_sum(init, false)
 # commutative only where it is known to be, so the mapped values keep the order of the elements.
 # A reduction along a dimension, an empty array and a shape mismatch are left to Base's method.
 for T in (:SparseVectorOrView, :SparseMatrixCSCOrColumnSubset)
-    @eval function Base.mapreduce(f::F, op::G, A::$T, B::$T; dims=:, init=Base._InitialValue(), kw...) where {F,G}
+    @eval function Base.mapreduce(f::F, op::G, A::$T, B::$T; dims::D=:, init=Base._InitialValue(), kw...) where {F,G,D}
         (dims === (:) && isempty(kw) && size(A) == size(B) && !iszero(widelength(A))) ||
             return reduce(op, map(f, A, B); dims, init, kw...)
         return _commutes(f, op, eltype(A), eltype(B)) ? _mapreduce_unordered(f, op, init, A, B) :
